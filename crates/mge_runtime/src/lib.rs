@@ -18,12 +18,13 @@ pub use mge_format as format;
 
 pub mod assets;
 pub mod components;
-pub mod paths;
-pub mod shader_material;
+pub mod mipmaps;
+mod paths;
 #[cfg(feature = "avian2d")]
 mod physics2d;
 #[cfg(feature = "avian3d")]
 mod physics3d;
+pub mod shader_material;
 mod spawn;
 mod tilemap;
 
@@ -71,8 +72,10 @@ impl Default for MgePlugin {
 impl Plugin for MgePlugin {
     fn build(&self, app: &mut App) {
         // needs the renderer, headless apps only get the asset type
+        bevy::asset::embedded_asset!(app, "surface.wesl");
         if app.is_plugin_added::<bevy::pbr::PbrPlugin>() {
             app.add_plugins(MaterialPlugin::<MgeShaderMaterial>::default());
+            mipmaps::plugin(app);
         } else {
             app.init_asset::<MgeShaderMaterial>();
         }

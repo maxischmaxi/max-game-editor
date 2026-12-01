@@ -3794,6 +3794,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -4300,6 +4302,7 @@ dependencies = [
  "bevy_egui",
  "egui-phosphor",
  "egui_dock",
+ "image",
  "mge_format",
  "mge_runtime",
  "rfd",

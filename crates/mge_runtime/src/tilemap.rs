@@ -107,7 +107,10 @@ fn sync_tilemaps(
         let mut kept = HashMap::default();
         for chunk in &def.chunks {
             if chunk.tiles.len() != count {
-                warn!("tile chunk {} has the wrong amount of tiles", chunk.position);
+                warn!(
+                    "tile chunk {} has the wrong amount of tiles",
+                    chunk.position
+                );
                 continue;
             }
             let data = || {

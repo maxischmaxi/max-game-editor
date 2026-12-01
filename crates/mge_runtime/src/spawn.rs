@@ -219,14 +219,10 @@ impl Spawner<'_, '_> {
                 };
             }
             ComponentDef::Camera(camera) => {
-                self.commands
-                    .entity(entity)
-                    .insert(MgeCamera(*camera));
+                self.commands.entity(entity).insert(MgeCamera(*camera));
             }
             ComponentDef::RigidBody(body) => {
-                self.commands
-                    .entity(entity)
-                    .insert(MgeRigidBody(*body));
+                self.commands.entity(entity).insert(MgeRigidBody(*body));
             }
             ComponentDef::PrefabInstance(instance) => {
                 self.commands
@@ -343,7 +339,7 @@ impl Spawner<'_, '_> {
 }
 
 fn build_mesh(shape: &MeshShape) -> Mesh {
-    match *shape {
+    let mut mesh: Mesh = match *shape {
         MeshShape::Cuboid { size } => Cuboid::from_size(size).into(),
         MeshShape::Sphere { radius } => Sphere::new(radius).into(),
         // height is the full height including both caps
@@ -353,7 +349,12 @@ fn build_mesh(shape: &MeshShape) -> Mesh {
         MeshShape::Cylinder { radius, height } => Cylinder::new(radius, height).into(),
         MeshShape::Plane { size } => Plane3d::default().mesh().size(size.x, size.y).into(),
         MeshShape::Asset { .. } => unreachable!("asset meshes are loaded, not built"),
+    };
+    // normal maps need tangents
+    if let Err(error) = mesh.generate_tangents() {
+        warn!("no tangents for a {shape:?}: {error}");
     }
+    mesh
 }
 
 pub(crate) fn transform_of(def: &TransformDef) -> Transform {

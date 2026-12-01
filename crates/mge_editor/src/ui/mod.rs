@@ -2,6 +2,7 @@
 
 mod assets;
 mod hierarchy;
+mod import;
 mod inspector;
 mod material;
 
@@ -19,7 +20,7 @@ use mge_format::{
 
 use crate::{
     recent::{Pick, ProjectDialog, Recent, display_name, relaunch},
-    state::{Doomed, Editor, Leave},
+    state::{Doomed, Editor, ImportPick, Leave},
     theme,
 };
 
@@ -108,6 +109,7 @@ fn ui(
         .show_inside(&mut root, &mut Tabs { editor });
     messages_window(ctx, editor);
     confirm_dialog(ctx, editor);
+    import::dialog(ctx, editor);
     leave_dialog(ctx, editor);
     Ok(())
 }
@@ -405,7 +407,10 @@ fn file_menu(ui: &mut egui::Ui, editor: &mut Editor) {
         editor.export_requested = true;
     }
     if item(ui, true, "Import Files…", "") {
-        editor.import_requested = true;
+        editor.import_requested = Some(ImportPick::Files);
+    }
+    if item(ui, true, "Import Folder…", "") {
+        editor.import_requested = Some(ImportPick::Folder);
     }
     ui.separator();
     if item(ui, true, "Quit", "") {
@@ -934,6 +939,23 @@ mod tests {
             }
         });
         assert!(!found.is_empty());
+    }
+
+    #[test]
+    fn the_import_dialog_uses_no_id_twice() {
+        let root = std::env::temp_dir().join(format!("mge_editor_import_ids_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let source = root.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        for file in ["a_Color.png", "a_Roughness.png", "b_Color.png", "b_NormalDX.png", "c.glb", "d.txt"] {
+            std::fs::write(source.join(file), b"x").unwrap();
+        }
+        let project = Project::open(&root.join("project")).unwrap();
+        let mut plan = crate::import_plan::plan(&[source], &project);
+        assert_eq!(plan.sets.len(), 2);
+        let ctx = context();
+        let found = clashes(&ctx, |ui| import::body(ui, &mut plan));
+        assert!(found.is_empty(), "{}", found.join("\n"));
     }
 
     #[test]

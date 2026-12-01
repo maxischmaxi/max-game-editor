@@ -6,7 +6,7 @@ use bevy::math::Vec4;
 use bevy_egui::egui::{self, DragValue};
 use mge_format::{
     AlphaModeDef, AssetRef, CustomMaterialDef, MAX_SHADER_PARAMS, MAX_SHADER_TEXTURES,
-    MaterialDef, ShaderParam, ShaderTexture, StandardMaterialDef,
+    BlendDef, MaterialDef, ShaderParam, ShaderTexture, StandardMaterialDef,
 };
 
 use super::inspector::{Catalog, choice, color, grid, pick, pick_required, row};
@@ -82,19 +82,27 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, index: usize) {
     }
 
     match &mut after {
-        MaterialDef::Standard(standard) => standard_ui(ui, standard, &catalog),
+        MaterialDef::Standard(standard) => standard_ui(ui, standard, &catalog, true),
         MaterialDef::Custom(custom) => custom_ui(ui, custom, &catalog),
     }
 
     if after != before {
-        if discriminant(&after) != discriminant(&before) {
+        // both swap the kind of material the preview has to spawn
+        let shader_swapped = after.base().needs_surface_shader() != before.base().needs_surface_shader();
+        if discriminant(&after) != discriminant(&before) || shader_swapped {
             editor.rebuild_after_reload = true;
         }
         editor.project.set_material(index, after);
     }
 }
 
-fn standard_ui(ui: &mut egui::Ui, material: &mut StandardMaterialDef, catalog: &Catalog) {
+/// Variation needs the built-in shader, a shader material brings its own.
+fn standard_ui(
+    ui: &mut egui::Ui,
+    material: &mut StandardMaterialDef,
+    catalog: &Catalog,
+    variation: bool,
+) {
     let images = &catalog.images;
     grid(ui, "standard", |ui| {
         row(ui, "base color", |ui| color(ui, &mut material.base_color));
@@ -146,6 +154,113 @@ fn standard_ui(ui: &mut egui::Ui, material: &mut StandardMaterialDef, catalog: &
             ui.checkbox(&mut material.unlit, "");
         });
     });
+
+    ui.separator();
+    theme::section(ui, "Tiling");
+    let triplanar = variation && material.triplanar.enabled;
+    grid(ui, "tiling", |ui| {
+        let uv = &mut material.uv;
+        row(ui, "tiling", |ui| {
+            let hint = if triplanar {
+                "Repeats of the textures per world unit"
+            } else {
+                "Repeats of the textures across the surface"
+            };
+            ui.add(DragValue::new(&mut uv.tiling.x).speed(0.05).prefix("x ")).on_hover_text(hint);
+            ui.add(DragValue::new(&mut uv.tiling.y).speed(0.05).prefix("y ")).on_hover_text(hint);
+        });
+        row(ui, "offset", |ui| {
+            ui.add(DragValue::new(&mut uv.offset.x).speed(0.01).prefix("x "));
+            ui.add(DragValue::new(&mut uv.offset.y).speed(0.01).prefix("y "));
+        });
+        row(ui, "rotation", |ui| {
+            ui.add(DragValue::new(&mut uv.rotation).speed(1.0).suffix("°"));
+        });
+    });
+    if !variation {
+        return;
+    }
+
+    grid(ui, "triplanar", |ui| {
+        let triplanar = &mut material.triplanar;
+        row(ui, "triplanar", |ui| {
+            ui.checkbox(&mut triplanar.enabled, "").on_hover_text(
+                "Lays the textures along the world axes instead of the uvs of the mesh, \
+                 without stretching or seams",
+            );
+        });
+        if triplanar.enabled {
+            row(ui, "edge sharpness", |ui| unit(ui, &mut triplanar.sharpness));
+        }
+    });
+
+    ui.separator();
+    theme::section(ui, "Detail");
+    grid(ui, "detail", |ui| {
+        let detail = &mut material.detail;
+        row(ui, "detail color", |ui| pick(ui, "detail color", &mut detail.color_texture, images));
+        row(ui, "detail normal", |ui| pick(ui, "detail normal", &mut detail.normal_texture, images));
+        if detail.active() {
+            row(ui, "detail tiling", |ui| {
+                let hint = "Repeats of the detail textures per tile";
+                ui.add(DragValue::new(&mut detail.tiling.x).speed(0.1).prefix("x ")).on_hover_text(hint);
+                ui.add(DragValue::new(&mut detail.tiling.y).speed(0.1).prefix("y ")).on_hover_text(hint);
+            });
+            if detail.color_texture.is_some() {
+                row(ui, "color strength", |ui| unit(ui, &mut detail.color_strength));
+            }
+            if detail.normal_texture.is_some() {
+                row(ui, "normal strength", |ui| {
+                    ui.add(egui::Slider::new(&mut detail.normal_strength, 0.0..=2.0));
+                });
+            }
+            row(ui, "fade distance", |ui| {
+                ui.add(DragValue::new(&mut detail.fade_distance).speed(0.5).range(0.0..=10000.0))
+                    .on_hover_text("Distance at which the detail is gone, 0 keeps it everywhere");
+            });
+        }
+    });
+
+    ui.separator();
+    theme::section(ui, "Variation");
+    grid(ui, "variation", |ui| {
+        let variation = &mut material.variation;
+        row(ui, "stochastic", |ui| {
+            ui.checkbox(&mut variation.stochastic, "")
+                .on_hover_text("Shifts the textures randomly per patch to hide the repetition");
+        });
+        if variation.stochastic {
+            row(ui, "patch size", |ui| {
+                ui.add(egui::Slider::new(&mut variation.patch_size, 0.05..=4.0).logarithmic(true))
+                    .on_hover_text("Size of a patch in tiles");
+            });
+            row(ui, "blend sharpness", |ui| unit(ui, &mut variation.blend_sharpness));
+        }
+        row(ui, "macro strength", |ui| {
+            ui.add(egui::Slider::new(&mut variation.macro_strength, 0.0..=1.0))
+                .on_hover_text("Large patches of different brightness, seen from far away");
+        });
+        if variation.macro_strength > 0.0 {
+            row(ui, "macro size", |ui| {
+                ui.add(egui::Slider::new(&mut variation.macro_size, 0.5..=100.0).logarithmic(true))
+                    .on_hover_text("Size of the brightness patches in world units");
+            });
+        }
+    });
+    // only these two read a texture more than once
+    if material.variation.stochastic || material.triplanar.enabled {
+        grid(ui, "blend", |ui| {
+            row(ui, "blending", |ui| {
+                let current = match material.blend {
+                    BlendDef::Dithered => "dithered",
+                    BlendDef::Smooth => "smooth",
+                };
+                choice(ui, current, &mut material.blend, || {
+                    vec![("dithered", BlendDef::Dithered), ("smooth", BlendDef::Smooth)]
+                });
+            });
+        });
+    }
 }
 
 fn custom_ui(ui: &mut egui::Ui, material: &mut CustomMaterialDef, catalog: &Catalog) {
@@ -217,7 +332,7 @@ fn custom_ui(ui: &mut egui::Ui, material: &mut CustomMaterialDef, catalog: &Cata
 
     ui.separator();
     theme::section(ui, "Standard inputs");
-    standard_ui(ui, &mut material.base, catalog);
+    standard_ui(ui, &mut material.base, catalog, false);
 }
 
 fn unit(ui: &mut egui::Ui, value: &mut f32) {

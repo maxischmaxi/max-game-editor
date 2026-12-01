@@ -394,7 +394,9 @@ fn level_2d() -> MapDef {
     add(
         "camera",
         Vec3::new(0.0, 2.0, 10.0),
-        vec![ComponentDef::Camera(CameraDef::Orthographic { height: 14.0 })],
+        vec![ComponentDef::Camera(CameraDef::Orthographic {
+            height: 14.0,
+        })],
     );
 
     MapDef {

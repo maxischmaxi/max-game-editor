@@ -1,7 +1,7 @@
-//! Work around project files: import dialog, dropped files and material autosave.
+//! Work around project files: import, dropped files and material autosave.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Mutex,
         mpsc::{Receiver, TryRecvError, channel},
@@ -10,11 +10,14 @@ use std::{
 };
 
 use bevy::{asset::AssetPath, prelude::*, window::FileDragAndDrop};
+use mge_format::{AssetRef, MaterialDef, Rgba, StandardMaterialDef};
 use mge_runtime::MgeMaterial;
 
 use crate::{
     PROJECT_SOURCE,
-    state::{Editor, Sync},
+    import_plan::{self, Plan, Role, Step},
+    project::Result,
+    state::{Editor, ImportPick, Sync},
 };
 
 /// Pause after the last edit before a material is written.
@@ -31,36 +34,192 @@ pub fn plugin(app: &mut App) {
     );
 }
 
-fn import(editor: &mut Editor, files: Vec<PathBuf>) {
-    let mut imported = 0;
-    for file in &files {
-        match editor.project.import(file) {
-            Ok(_) => imported += 1,
-            Err(error) => {
-                editor.status = format!("could not import {}: {error}", file.display());
-                return;
+/// Grayscale picture with its size.
+fn gray(path: &Path) -> Result<image::GrayImage> {
+    Ok(image::open(path)?.into_luma8())
+}
+
+/// Turns a DirectX normal map into the OpenGL layout.
+fn flip_green(source: &Path, target: &Path) -> Result<()> {
+    let mut picture = image::open(source)?.into_rgb8();
+    for pixel in picture.pixels_mut() {
+        pixel.0[1] = 255 - pixel.0[1];
+    }
+    picture.save(target)?;
+    Ok(())
+}
+
+/// Writes roughness into green and metalness into blue, as glTF does.
+fn pack(roughness: Option<&Path>, metalness: Option<&Path>, target: &Path) -> Result<()> {
+    let roughness = roughness.map(gray).transpose()?;
+    let mut metalness = metalness.map(gray).transpose()?;
+    let (width, height) = roughness
+        .as_ref()
+        .or(metalness.as_ref())
+        .map(|picture| picture.dimensions())
+        .ok_or("nothing to pack")?;
+    if let Some(picture) = &mut metalness
+        && picture.dimensions() != (width, height)
+    {
+        *picture = image::imageops::resize(
+            picture,
+            width,
+            height,
+            image::imageops::FilterType::Triangle,
+        );
+    }
+    let packed = image::RgbImage::from_fn(width, height, |x, y| {
+        image::Rgb([
+            255,
+            roughness.as_ref().map_or(255, |picture| picture.get_pixel(x, y).0[0]),
+            metalness.as_ref().map_or(0, |picture| picture.get_pixel(x, y).0[0]),
+        ])
+    });
+    packed.save(target)?;
+    Ok(())
+}
+
+/// Material that uses the enabled textures of a set.
+fn set_material(plan: &Plan, set: usize) -> Option<StandardMaterialDef> {
+    let texture = |role| plan.texture(set, role).map(|item| AssetRef::new(item.target.clone()));
+    let mut def = StandardMaterialDef {
+        base_color_texture: texture(Role::BaseColor),
+        normal_map_texture: texture(Role::NormalGl).or_else(|| texture(Role::NormalDx)),
+        occlusion_texture: texture(Role::Occlusion),
+        emissive_texture: texture(Role::Emissive),
+        metallic_roughness_texture: texture(Role::Roughness).or_else(|| texture(Role::Metallic)),
+        ..default()
+    };
+    // the textures scale these factors
+    if plan.texture(set, Role::Roughness).is_some() {
+        def.perceptual_roughness = 1.0;
+    }
+    if plan.texture(set, Role::Metallic).is_some() {
+        def.metallic = 1.0;
+    }
+    if def.emissive_texture.is_some() {
+        def.emissive = Rgba::WHITE;
+    }
+    let used = def.base_color_texture.is_some()
+        || def.normal_map_texture.is_some()
+        || def.occlusion_texture.is_some()
+        || def.emissive_texture.is_some()
+        || def.metallic_roughness_texture.is_some();
+    used.then_some(def)
+}
+
+/// Carries out a confirmed import.
+pub fn run(editor: &mut Editor, plan: &Plan) {
+    let root = editor.project.root.clone();
+    let mut files = 0;
+    let mut failed: Vec<String> = Vec::new();
+    let mut packed: Vec<&str> = Vec::new();
+    for item in plan.items.iter().filter(|item| item.enabled) {
+        let target = root.join(&item.target);
+        let result = match item.step {
+            Step::WithModel => continue,
+            Step::Copy | Step::CopyModel => editor.project.copy_in(&item.source, &item.target),
+            Step::FlipGreen => target
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .map_err(Into::into)
+                .and_then(|()| flip_green(&item.source, &target)),
+            Step::Pack => {
+                // roughness and metalness of a set share the target
+                if packed.contains(&item.target.as_str()) {
+                    continue;
+                }
+                packed.push(&item.target);
+                let source = |role| {
+                    item.set
+                        .and_then(|set| plan.texture(set, role))
+                        .filter(|other| other.step == Step::Pack)
+                        .map(|other| other.source.as_path())
+                };
+                target
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .map_err(Into::into)
+                    .and_then(|()| pack(source(Role::Roughness), source(Role::Metallic), &target))
             }
+        };
+        match result {
+            Ok(()) => files += 1,
+            Err(error) => failed.push(format!("{}: {error}", item.source.display())),
         }
     }
-    if imported > 0 {
-        editor.status = format!("imported {imported} file(s)");
+
+    let mut materials = 0;
+    let mut first = None;
+    for (index, set) in plan.sets.iter().enumerate() {
+        if !set.create_material {
+            continue;
+        }
+        let Some(def) = set_material(plan, index) else {
+            continue;
+        };
+        // the name was free when the plan was made
+        let taken = |name: &str| editor.project.materials.iter().any(|material| material.name == name);
+        let mut name = set.material.clone();
+        let mut n = 2;
+        while taken(&name) {
+            name = format!("{}_{n}", set.material);
+            n += 1;
+        }
+        match editor.project.add_material_named(name, MaterialDef::Standard(def)) {
+            Ok(material) => {
+                materials += 1;
+                first.get_or_insert(material);
+            }
+            Err(error) => failed.push(format!("material {}: {error}", set.material)),
+        }
+    }
+    editor.project.scan_assets();
+    if let Some(material) = first {
+        editor.selected_material = Some(material);
+    }
+
+    editor.status = if failed.is_empty() {
+        format!("imported {files} file(s), created {materials} material(s)")
+    } else {
+        format!(
+            "could not import {} of {} file(s):\n{}",
+            failed.len(),
+            failed.len() + files,
+            failed.join("\n")
+        )
+    };
+}
+
+/// Shows what an import of the picked paths would do.
+fn propose(editor: &mut Editor, picked: Vec<PathBuf>) {
+    if picked.is_empty() {
+        return;
+    }
+    let plan = import_plan::plan(&picked, &editor.project);
+    if plan.items.is_empty() {
+        editor.status = "nothing to import was found".to_owned();
+    } else {
+        editor.import_plan = Some(plan);
     }
 }
 
 fn import_dialog(mut editor: ResMut<Editor>, mut dialog: ResMut<ImportDialog>) {
-    if editor.import_requested {
-        editor.import_requested = false;
-        if dialog.0.is_none() {
-            let (sender, receiver) = channel();
-            // the dialog blocks, keep it off the main thread
-            std::thread::spawn(move || {
-                let files = rfd::FileDialog::new()
-                    .set_title("import assets")
-                    .pick_files();
-                let _ = sender.send(files.unwrap_or_default());
-            });
-            dialog.0 = Some(Mutex::new(receiver));
-        }
+    if let Some(pick) = editor.import_requested.take()
+        && dialog.0.is_none()
+    {
+        let (sender, receiver) = channel();
+        // the dialog blocks, keep it off the main thread
+        std::thread::spawn(move || {
+            let picked = match pick {
+                ImportPick::Files => rfd::FileDialog::new().set_title("Import files").pick_files(),
+                ImportPick::Folder => {
+                    rfd::FileDialog::new().set_title("Import folder").pick_folders()
+                }
+            };
+            let _ = sender.send(picked.unwrap_or_default());
+        });
+        dialog.0 = Some(Mutex::new(receiver));
     }
     let Some(receiver) = &dialog.0 else {
         return;
@@ -71,9 +230,9 @@ fn import_dialog(mut editor: ResMut<Editor>, mut dialog: ResMut<ImportDialog>) {
     };
     match result {
         Err(TryRecvError::Empty) => {}
-        Ok(files) => {
+        Ok(picked) => {
             dialog.0 = None;
-            import(&mut editor, files);
+            propose(&mut editor, picked);
         }
         Err(TryRecvError::Disconnected) => dialog.0 = None,
     }
@@ -87,9 +246,7 @@ fn dropped_files(mut editor: ResMut<Editor>, mut drops: MessageReader<FileDragAn
             _ => None,
         })
         .collect();
-    if !files.is_empty() {
-        import(&mut editor, files);
-    }
+    propose(&mut editor, files);
 }
 
 /// Writes edited materials and makes the asset server load them again.
@@ -121,5 +278,59 @@ fn rebuild_on_reload(
     if modified > 0 && editor.rebuild_after_reload {
         editor.rebuild_after_reload = false;
         editor.sync = editor.sync.max(Sync::Rebuild);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::Project;
+
+    fn scratch(name: &str) -> (PathBuf, Editor) {
+        let root = std::env::temp_dir().join(format!("mge_import_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("source")).unwrap();
+        let editor = Editor::new(Project::open(&root.join("project")).unwrap());
+        (root, editor)
+    }
+
+    fn picture(path: &Path, color: [u8; 3]) {
+        image::RgbImage::from_pixel(2, 2, image::Rgb(color)).save(path).unwrap();
+    }
+
+    #[test]
+    fn a_set_is_copied_converted_and_turned_into_a_material() {
+        let (root, mut editor) = scratch("set");
+        let source = root.join("source");
+        picture(&source.join("iron_Color.png"), [200, 100, 50]);
+        picture(&source.join("iron_NormalDX.png"), [128, 40, 255]);
+        picture(&source.join("iron_Roughness.png"), [90, 90, 90]);
+        picture(&source.join("iron_Metalness.png"), [250, 250, 250]);
+        picture(&source.join("iron_Displacement.png"), [10, 10, 10]);
+
+        let plan = import_plan::plan(&[source], &editor.project);
+        run(&mut editor, &plan);
+        assert!(editor.status.starts_with("imported 3 file(s), created 1 material(s)"), "{}", editor.status);
+
+        let textures = root.join("project/assets/textures/iron");
+        let normal = image::open(textures.join("iron_NormalGL.png")).unwrap().into_rgb8();
+        assert_eq!(normal.get_pixel(0, 0).0, [128, 215, 255]);
+        let packed = image::open(textures.join("iron_MetallicRoughness.png")).unwrap().into_rgb8();
+        assert_eq!(packed.get_pixel(0, 0).0, [255, 90, 250]);
+        assert!(!textures.join("iron_Displacement.png").exists());
+
+        let material = editor.project.materials.iter().find(|material| material.name == "iron").unwrap();
+        let MaterialDef::Standard(def) = &material.def else {
+            panic!("standard material expected");
+        };
+        let path = |texture: &Option<AssetRef>| texture.as_ref().map(|texture| texture.0.clone());
+        assert_eq!(path(&def.base_color_texture).as_deref(), Some("assets/textures/iron/iron_Color.png"));
+        assert_eq!(path(&def.normal_map_texture).as_deref(), Some("assets/textures/iron/iron_NormalGL.png"));
+        assert_eq!(
+            path(&def.metallic_roughness_texture).as_deref(),
+            Some("assets/textures/iron/iron_MetallicRoughness.png")
+        );
+        assert_eq!((def.perceptual_roughness, def.metallic), (1.0, 1.0));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

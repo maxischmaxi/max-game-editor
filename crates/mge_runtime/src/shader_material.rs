@@ -25,8 +25,7 @@ pub type MgeShaderMaterial = ExtendedMaterial<StandardMaterial, MgeShaderExt>;
 pub const TEMPLATE_SHADER: &str = include_str!("template.wesl");
 
 // the render world only gets the key, this maps it back to the shader
-static SHADERS: LazyLock<RwLock<HashMap<AssetId<Shader>, Handle<Shader>>>> =
-    LazyLock::new(default);
+static SHADERS: LazyLock<RwLock<HashMap<AssetId<Shader>, Handle<Shader>>>> = LazyLock::new(default);
 
 #[derive(ShaderType, Clone, Debug, Default)]
 pub struct ShaderParams {
@@ -41,6 +40,10 @@ impl From<&MgeShaderExt> for ShaderKey {
         Self(ext.shader.id())
     }
 }
+
+/// Texture slots of the bind group, custom shaders get the first
+/// `MAX_SHADER_TEXTURES`, the built-in surface shader uses all of them.
+pub const TEXTURE_SLOTS: usize = 8;
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
 #[bind_group_data(ShaderKey)]
@@ -59,6 +62,18 @@ pub struct MgeShaderExt {
     #[texture(107)]
     #[sampler(108)]
     pub texture_3: Option<Handle<Image>>,
+    #[texture(109)]
+    #[sampler(110)]
+    pub texture_4: Option<Handle<Image>>,
+    #[texture(111)]
+    #[sampler(112)]
+    pub texture_5: Option<Handle<Image>>,
+    #[texture(113)]
+    #[sampler(114)]
+    pub texture_6: Option<Handle<Image>>,
+    #[texture(115)]
+    #[sampler(116)]
+    pub texture_7: Option<Handle<Image>>,
     shader: Handle<Shader>,
 }
 
@@ -69,6 +84,19 @@ impl MgeShaderExt {
         params: impl IntoIterator<Item = Vec4>,
         textures: impl IntoIterator<Item = Handle<Image>>,
     ) -> Self {
+        let mut slots: [Option<Handle<Image>>; TEXTURE_SLOTS] = default();
+        for (slot, texture) in slots.iter_mut().take(MAX_SHADER_TEXTURES).zip(textures) {
+            *slot = Some(texture);
+        }
+        Self::with_slots(shader, params, slots)
+    }
+
+    /// Like `new`, with every texture slot given.
+    pub fn with_slots(
+        shader: Handle<Shader>,
+        params: impl IntoIterator<Item = Vec4>,
+        slots: [Option<Handle<Image>>; TEXTURE_SLOTS],
+    ) -> Self {
         if let Ok(mut shaders) = SHADERS.write() {
             shaders.insert(shader.id(), shader.clone());
         }
@@ -76,19 +104,43 @@ impl MgeShaderExt {
         for (slot, value) in values.iter_mut().zip(params) {
             *slot = value;
         }
-        let mut slots: [Option<Handle<Image>>; MAX_SHADER_TEXTURES] = default();
-        for (slot, texture) in slots.iter_mut().zip(textures) {
-            *slot = Some(texture);
-        }
-        let [texture_0, texture_1, texture_2, texture_3] = slots;
+        let [
+            texture_0,
+            texture_1,
+            texture_2,
+            texture_3,
+            texture_4,
+            texture_5,
+            texture_6,
+            texture_7,
+        ] = slots;
         Self {
             params: ShaderParams { values },
             texture_0,
             texture_1,
             texture_2,
             texture_3,
+            texture_4,
+            texture_5,
+            texture_6,
+            texture_7,
             shader,
         }
+    }
+
+    pub fn textures(&self) -> impl Iterator<Item = &Handle<Image>> {
+        [
+            &self.texture_0,
+            &self.texture_1,
+            &self.texture_2,
+            &self.texture_3,
+            &self.texture_4,
+            &self.texture_5,
+            &self.texture_6,
+            &self.texture_7,
+        ]
+        .into_iter()
+        .flatten()
     }
 
     pub fn shader(&self) -> &Handle<Shader> {
@@ -107,9 +159,10 @@ impl MaterialExtension for MgeShaderExt {
             return Ok(());
         };
         // prepass and shadow passes keep the standard shaders
-        let prepass = fragment.shader_defs.iter().any(
-            |def| matches!(def, ShaderDefVal::Bool(name, _) if name == "PREPASS_PIPELINE"),
-        );
+        let prepass = fragment
+            .shader_defs
+            .iter()
+            .any(|def| matches!(def, ShaderDefVal::Bool(name, _) if name == "PREPASS_PIPELINE"));
         if prepass {
             return Ok(());
         }

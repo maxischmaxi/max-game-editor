@@ -5,6 +5,7 @@ mod camera;
 mod export;
 mod history;
 mod import;
+mod import_plan;
 mod launcher;
 mod preview;
 mod project;

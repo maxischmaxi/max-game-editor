@@ -5,12 +5,12 @@ use mge_format::{AssetRef, ComponentDef, MaterialDef, ModelDef};
 
 use super::inspector::is_model;
 use crate::{
-    state::{Doomed, Editor},
+    state::{Doomed, Editor, ImportPick},
     theme,
 };
 
 enum Action {
-    Import,
+    Import(ImportPick),
     Refresh,
     NewMaterial,
     NewShaderMaterial,
@@ -43,8 +43,11 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                 .on_hover_text(tip)
                 .clicked()
         };
-        if button(ui, icon::DOWNLOAD_SIMPLE, "Import", "Copy files into the project") {
-            action = Some(Action::Import);
+        if button(ui, icon::DOWNLOAD_SIMPLE, "Import", "Pick files to import") {
+            action = Some(Action::Import(ImportPick::Files));
+        }
+        if button(ui, icon::FOLDER_OPEN, "Import Folder", "Import everything inside a folder") {
+            action = Some(Action::Import(ImportPick::Folder));
         }
         theme::divider(ui);
         if button(ui, icon::PALETTE, "Material", "New material") {
@@ -186,7 +189,10 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     });
     background.context_menu(|ui| {
         if theme::menu_item(ui, icon::DOWNLOAD_SIMPLE, "Import Files") {
-            action = Some(Action::Import);
+            action = Some(Action::Import(ImportPick::Files));
+        }
+        if theme::menu_item(ui, icon::FOLDER_OPEN, "Import Folder") {
+            action = Some(Action::Import(ImportPick::Folder));
         }
         ui.separator();
         if theme::menu_item(ui, icon::PALETTE, "New Material") {
@@ -209,7 +215,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         None => {}
         Some(Action::Delete(doomed)) => editor.confirm = Some(doomed),
         Some(Action::DuplicateMaterial(index)) => editor.duplicate_material(index),
-        Some(Action::Import) => editor.import_requested = true,
+        Some(Action::Import(pick)) => editor.import_requested = Some(pick),
         Some(Action::Refresh) => editor.project.scan_assets(),
         Some(Action::NewMaterial) => {
             let result = editor.project.add_material(MaterialDef::default());

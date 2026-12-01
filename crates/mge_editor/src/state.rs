@@ -11,6 +11,7 @@ use mge_format::{
 
 use crate::{
     history::Edit,
+    import_plan::Plan,
     project::{MapDoc, Project},
 };
 
@@ -61,8 +62,10 @@ pub struct Editor {
     pub focus_requested: bool,
     /// Material shown in the inspector instead of the selected entity.
     pub selected_material: Option<usize>,
-    /// Set by the ui to open the import dialog.
-    pub import_requested: bool,
+    /// Set by the ui to open the file or folder picker of the import.
+    pub import_requested: Option<ImportPick>,
+    /// Import waiting for the user to confirm it.
+    pub import_plan: Option<Plan>,
     pub export_requested: bool,
     /// Way out of the project the user asked for.
     pub leave: Option<Leave>,
@@ -86,6 +89,13 @@ pub enum Leave {
 pub struct Message {
     pub text: String,
     pub error: bool,
+}
+
+/// What the import picker lets the user choose.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ImportPick {
+    Files,
+    Folder,
 }
 
 /// Something that is deleted from disk and cannot be undone.
@@ -238,7 +248,8 @@ impl Editor {
             viewport_hovered: false,
             focus_requested: false,
             selected_material: None,
-            import_requested: false,
+            import_requested: None,
+            import_plan: None,
             export_requested: false,
             leave: None,
             leave_confirmed: false,

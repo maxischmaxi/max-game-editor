@@ -62,13 +62,29 @@ pub struct ModelDef {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum MeshShape {
-    Cuboid { size: Vec3 },
-    Sphere { radius: f32 },
-    Capsule { radius: f32, height: f32 },
-    Cylinder { radius: f32, height: f32 },
-    Plane { size: Vec2 },
+    Cuboid {
+        size: Vec3,
+    },
+    Sphere {
+        radius: f32,
+    },
+    Capsule {
+        radius: f32,
+        height: f32,
+    },
+    Cylinder {
+        radius: f32,
+        height: f32,
+    },
+    Plane {
+        size: Vec2,
+    },
     /// A single mesh primitive of a gltf file.
-    Asset { source: AssetRef, mesh: u32, primitive: u32 },
+    Asset {
+        source: AssetRef,
+        mesh: u32,
+        primitive: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -126,7 +142,9 @@ pub struct TilemapLayerDef {
 impl TilemapLayerDef {
     /// Chunk position and index inside the chunk of a tile position.
     fn locate(&self, cell: IVec2) -> Option<(IVec2, usize)> {
-        let size = i32::try_from(self.chunk_size).ok().filter(|size| *size > 0)?;
+        let size = i32::try_from(self.chunk_size)
+            .ok()
+            .filter(|size| *size > 0)?;
         let chunk = cell.div_euclid(IVec2::splat(size));
         let local = cell.rem_euclid(IVec2::splat(size));
         Some((chunk, (local.y * size + local.x) as usize))
@@ -136,7 +154,10 @@ impl TilemapLayerDef {
     pub fn tile(&self, cell: IVec2) -> u16 {
         self.locate(cell)
             .and_then(|(position, index)| {
-                let chunk = self.chunks.iter().find(|chunk| chunk.position == position)?;
+                let chunk = self
+                    .chunks
+                    .iter()
+                    .find(|chunk| chunk.position == position)?;
                 chunk.tiles.get(index).copied()
             })
             .unwrap_or(EMPTY_TILE)
@@ -149,7 +170,10 @@ impl TilemapLayerDef {
             return false;
         };
         let count = (self.chunk_size as usize).pow(2);
-        let found = self.chunks.iter().position(|chunk| chunk.position == position);
+        let found = self
+            .chunks
+            .iter()
+            .position(|chunk| chunk.position == position);
         let slot = match found {
             Some(slot) => slot,
             None if tile == EMPTY_TILE => return false,
@@ -176,9 +200,19 @@ impl TilemapLayerDef {
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum LightKind {
-    Directional { illuminance: f32 },
-    Point { intensity: f32, range: f32 },
-    Spot { intensity: f32, range: f32, inner_angle: f32, outer_angle: f32 },
+    Directional {
+        illuminance: f32,
+    },
+    Point {
+        intensity: f32,
+        range: f32,
+    },
+    Spot {
+        intensity: f32,
+        range: f32,
+        inner_angle: f32,
+        outer_angle: f32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

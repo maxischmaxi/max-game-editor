@@ -14,7 +14,8 @@ pub trait References: Clone {
 
     fn refs(&self) -> Vec<AssetRef> {
         let mut refs = Vec::new();
-        self.clone().visit_refs(&mut |reference| refs.push(reference.clone()));
+        self.clone()
+            .visit_refs(&mut |reference| refs.push(reference.clone()));
         refs
     }
 }
@@ -41,7 +42,10 @@ impl AssetRef {
             .or_else(|| self.0.strip_suffix(".bin"))?;
         DOCUMENT_KINDS
             .iter()
-            .any(|kind| stem.strip_suffix(kind).is_some_and(|rest| rest.ends_with('.')))
+            .any(|kind| {
+                stem.strip_suffix(kind)
+                    .is_some_and(|rest| rest.ends_with('.'))
+            })
             .then_some(stem)
     }
 }
@@ -124,6 +128,8 @@ impl References for StandardMaterialDef {
             &mut self.metallic_roughness_texture,
             &mut self.normal_map_texture,
             &mut self.occlusion_texture,
+            &mut self.detail.color_texture,
+            &mut self.detail.normal_texture,
         ]
         .into_iter()
         .flatten()

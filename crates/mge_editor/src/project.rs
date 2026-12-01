@@ -289,6 +289,11 @@ impl Project {
             .map(|n| format!("material_{n}"))
             .find(|name| self.materials.iter().all(|material| &material.name != name))
             .expect("a free material name always exists");
+        self.add_material_named(name, def)
+    }
+
+    /// The name has to be free.
+    pub fn add_material_named(&mut self, name: String, def: MaterialDef) -> Result<usize> {
         let path = AssetRef::new(format!("materials/{name}.mat.ron"));
         write(&self.root.join(path.as_str()), &def.to_ron()?)?;
         self.world.materials.push(NamedRef {
@@ -406,21 +411,16 @@ impl Project {
         Ok(material.path.clone())
     }
 
-    /// Copies a file into `assets` and returns its reference. A text gltf
-    /// gets its own folder together with the files it points to.
-    pub fn import(&mut self, source: &Path) -> Result<AssetRef> {
-        let file_name = source.file_name().ok_or("not a file")?;
-        let is_gltf = source.extension().is_some_and(|ext| ext == "gltf");
-        let mut dir = self.root.join("assets");
-        if is_gltf {
-            dir.push(source.file_stem().unwrap_or(file_name));
-        }
-        fs::create_dir_all(&dir)?;
-        let target = dir.join(file_name);
+    /// Copies a file to a path inside the project. A text gltf takes the
+    /// files it points to along.
+    pub fn copy_in(&self, source: &Path, target: &str) -> Result<()> {
+        let target = self.root.join(target);
+        let dir = target.parent().ok_or("no target folder")?;
+        fs::create_dir_all(dir)?;
         if !same_file(source, &target) {
             fs::copy(source, &target)?;
         }
-        if is_gltf {
+        if source.extension().is_some_and(|ext| ext == "gltf") {
             let from = source.parent().unwrap_or(Path::new("."));
             for uri in gltf_uris(&fs::read_to_string(source)?) {
                 let relative = Path::new(&uri);
@@ -437,9 +437,7 @@ impl Project {
                 }
             }
         }
-        self.scan_assets();
-        let relative = target.strip_prefix(&self.root)?;
-        Ok(AssetRef::new(relative.to_string_lossy().replace('\\', "/")))
+        Ok(())
     }
 
     /// Reads the list of files below `assets` again.

@@ -5,7 +5,9 @@ fn sample_map() -> MapDef {
     let mut ground = EntityDef::new(EntityId(1), "ground");
     ground.components = vec![
         ComponentDef::Mesh(MeshDef {
-            shape: MeshShape::Plane { size: Vec2::splat(50.0) },
+            shape: MeshShape::Plane {
+                size: Vec2::splat(50.0),
+            },
             material: Some("materials/grass.mat.ron".into()),
             cast_shadows: false,
         }),
@@ -20,8 +22,13 @@ fn sample_map() -> MapDef {
         scale: Vec3::ONE,
     };
     crate_box.tags = vec!["pushable".into()];
-    crate_box.properties.insert("health".into(), PropertyValue::Int(20));
-    crate_box.properties.insert("tint".into(), PropertyValue::Color(Rgba::rgb(1.0, 0.5, 0.0)));
+    crate_box
+        .properties
+        .insert("health".into(), PropertyValue::Int(20));
+    crate_box.properties.insert(
+        "tint".into(),
+        PropertyValue::Color(Rgba::rgb(1.0, 0.5, 0.0)),
+    );
     crate_box.components = vec![
         ComponentDef::Mesh(MeshDef {
             shape: MeshShape::Cuboid { size: Vec3::ONE },
@@ -54,7 +61,9 @@ fn sample_map() -> MapDef {
     let mut sun = EntityDef::new(EntityId(4), "sun");
     sun.components = vec![
         ComponentDef::Light(LightDef {
-            kind: LightKind::Directional { illuminance: 10_000.0 },
+            kind: LightKind::Directional {
+                illuminance: 10_000.0,
+            },
             color: Rgba::WHITE,
             shadows: true,
         }),

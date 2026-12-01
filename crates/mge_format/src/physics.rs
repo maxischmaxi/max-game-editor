@@ -7,22 +7,45 @@ use crate::{AssetRef, TransformDef};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ColliderShape {
     // 3d
-    Box { size: Vec3 },
-    Sphere { radius: f32 },
+    Box {
+        size: Vec3,
+    },
+    Sphere {
+        radius: f32,
+    },
     /// Capsule along the local y axis, `height` includes the two caps.
-    Capsule { radius: f32, height: f32 },
-    Cylinder { radius: f32, height: f32 },
+    Capsule {
+        radius: f32,
+        height: f32,
+    },
+    Cylinder {
+        radius: f32,
+        height: f32,
+    },
     /// Convex hull of a mesh, `None` uses the mesh of the entity itself.
-    ConvexHull { mesh: Option<AssetRef> },
+    ConvexHull {
+        mesh: Option<AssetRef>,
+    },
     /// Triangle mesh, only meant for static bodies.
-    Trimesh { mesh: Option<AssetRef> },
+    Trimesh {
+        mesh: Option<AssetRef>,
+    },
     // 2d
-    Rect { size: Vec2 },
-    Circle { radius: f32 },
+    Rect {
+        size: Vec2,
+    },
+    Circle {
+        radius: f32,
+    },
     /// Capsule along the local y axis, `height` includes the two caps.
-    Capsule2d { radius: f32, height: f32 },
+    Capsule2d {
+        radius: f32,
+        height: f32,
+    },
     /// Convex polygon, points in counter clockwise order.
-    Polygon { points: Vec<Vec2> },
+    Polygon {
+        points: Vec<Vec2>,
+    },
 }
 
 impl ColliderShape {

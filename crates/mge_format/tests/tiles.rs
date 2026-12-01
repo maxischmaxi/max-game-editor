@@ -24,9 +24,17 @@ fn tiles_are_set_and_read_across_chunks() {
     assert_eq!(layer.chunks.len(), 2);
 
     // row major from the bottom row
-    let chunk = layer.chunks.iter().find(|c| c.position == IVec2::ZERO).unwrap();
+    let chunk = layer
+        .chunks
+        .iter()
+        .find(|c| c.position == IVec2::ZERO)
+        .unwrap();
     assert_eq!(chunk.tiles[2 * 4 + 1], 7);
-    let chunk = layer.chunks.iter().find(|c| c.position == IVec2::new(-1, -2)).unwrap();
+    let chunk = layer
+        .chunks
+        .iter()
+        .find(|c| c.position == IVec2::new(-1, -2))
+        .unwrap();
     assert_eq!(chunk.tiles[3 * 4 + 3], 3);
 }
 

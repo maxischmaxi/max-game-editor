@@ -57,7 +57,8 @@ impl Default for OrbitCamera {
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, setup)
-        .add_systems(Update, (match_map_kind, fit_viewport, orbit).chain());
+        .add_systems(Update, (match_map_kind, fit_viewport, orbit).chain())
+        .add_systems(Update, keep_map_under_gizmo);
 }
 
 fn setup(mut commands: Commands) {
@@ -227,5 +228,14 @@ fn orbit(
         {
             orthographic.scaling_mode = scaling_mode;
         }
+    }
+}
+
+/// The overlay camera of the transform gizmo would clear the map away.
+fn keep_map_under_gizmo(
+    mut overlays: Query<&mut Camera, (Added<Camera3d>, Without<ViewportCamera>)>,
+) {
+    for mut camera in &mut overlays {
+        camera.clear_color = ClearColorConfig::None;
     }
 }

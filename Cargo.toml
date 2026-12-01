@@ -23,6 +23,7 @@ bevy_egui = "0.43"
 egui_dock = "0.21"
 egui-phosphor = "0.14"
 rfd = "0.18"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 # fast iteration: optimize dependencies, keep own code quick to compile
 [profile.dev]

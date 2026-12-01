@@ -1,22 +1,25 @@
 use bevy::asset::io::Reader;
 use bevy::asset::{AssetLoader, AssetPath, LoadContext, UntypedAssetId};
 use bevy::gltf::GltfAssetLabel;
-use bevy::image::ImageLoaderSettings;
+use bevy::image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldAsset;
 use mge_format::{
-    AlphaModeDef, AssetRef, ColliderShape, ComponentDef, Document, EntityDef, FormatError, MapDef,
-    MaterialDef, MeshShape, OverridePatch, PrefabDef, Rgba, StandardMaterialDef, WorldDef,
+    AlphaModeDef, AssetRef, BlendDef, ColliderShape, ComponentDef, Document, EntityDef,
+    FormatError, MapDef, MaterialDef, MeshShape, OverridePatch, PrefabDef, Rgba,
+    StandardMaterialDef, WorldDef,
 };
 use thiserror::Error;
 
 use crate::paths::{resolve, world_root};
-use crate::shader_material::{MgeShaderExt, MgeShaderMaterial};
+use crate::shader_material::{MgeShaderExt, MgeShaderMaterial, TEXTURE_SLOTS};
 
 /// Label of the `StandardMaterial` sub-asset inside a material document.
 pub const STANDARD_MATERIAL_LABEL: &str = "standard";
 pub const SHADER_MATERIAL_LABEL: &str = "shader";
+/// Built-in shader of standard materials with variation, triplanar mapping or detail.
+const SURFACE_SHADER: &str = "embedded://mge_runtime/surface.wesl";
 
 /// A loaded world manifest.
 #[derive(Asset, TypePath, Debug)]
@@ -52,6 +55,8 @@ pub struct MgeMaterial {
     pub standard: Handle<StandardMaterial>,
     /// Set for materials with their own shader, used instead of `standard`.
     pub custom: Option<Handle<MgeShaderMaterial>>,
+    /// Every texture the material samples.
+    pub textures: Vec<Handle<Image>>,
 }
 
 /// Handles of everything the entities of a document reference.
@@ -89,7 +94,11 @@ impl Deps {
         let materials = self.materials.values().map(|handle| handle.id().untyped());
         let prefabs = self.prefabs.values().map(|handle| handle.id().untyped());
         let images = self.images.values().map(|handle| handle.id().untyped());
-        scenes.chain(meshes).chain(materials).chain(prefabs).chain(images)
+        scenes
+            .chain(meshes)
+            .chain(materials)
+            .chain(prefabs)
+            .chain(images)
     }
 
     /// Loads everything `entities` reference, paths are relative to `root`.
@@ -188,12 +197,7 @@ impl Deps {
         }
     }
 
-    fn add_image(
-        &mut self,
-        image: &AssetRef,
-        root: &AssetPath<'static>,
-        ctx: &mut impl DepLoader,
-    ) {
+    fn add_image(&mut self, image: &AssetRef, root: &AssetPath<'static>, ctx: &mut impl DepLoader) {
         self.images
             .entry(image.clone())
             .or_insert_with(|| ctx.load_dep(resolve(root, image)));
@@ -331,35 +335,53 @@ impl AssetLoader for MgeMaterialLoader {
         let def: MaterialDef = read_document(reader).await?;
         let root = world_root(ctx.path());
         let base = def.base().clone();
+        let mut textures = Vec::new();
         let standard = ctx.labeled_asset_scope(STANDARD_MATERIAL_LABEL, |ctx| {
-            Ok::<_, MgeLoadError>(standard_material(&base, &root, ctx))
+            Ok::<_, MgeLoadError>(standard_material(&base, &root, ctx, &mut textures))
         })?;
         let custom = match &def {
+            MaterialDef::Standard(standard) if standard.needs_surface_shader() => {
+                Some(ctx.labeled_asset_scope(SHADER_MATERIAL_LABEL, |ctx| {
+                    let slots = surface_textures(standard, &root, ctx);
+                    textures.extend(slots.iter().flatten().cloned());
+                    Ok::<_, MgeLoadError>(MgeShaderMaterial {
+                        // the shader samples the textures itself
+                        base: plain_material(standard),
+                        extension: MgeShaderExt::with_slots(
+                            ctx.load(SURFACE_SHADER),
+                            surface_params(standard),
+                            slots,
+                        ),
+                    })
+                })?)
+            }
             MaterialDef::Standard(_) => None,
-            MaterialDef::Custom(custom) => Some(ctx.labeled_asset_scope(
-                SHADER_MATERIAL_LABEL,
-                |ctx| {
+            MaterialDef::Custom(custom) => {
+                Some(ctx.labeled_asset_scope(SHADER_MATERIAL_LABEL, |ctx| {
                     let shader = ctx.load(resolve(&root, &custom.shader));
-                    let textures: Vec<Handle<Image>> = custom
+                    let slots: Vec<Handle<Image>> = custom
                         .textures
                         .iter()
                         .map(|slot| ctx.load(resolve(&root, &slot.texture)))
                         .collect();
                     Ok::<_, MgeLoadError>(MgeShaderMaterial {
-                        base: standard_material(&base, &root, ctx),
+                        base: standard_material(&base, &root, ctx, &mut textures),
                         extension: MgeShaderExt::new(
                             shader,
                             custom.params.iter().map(|param| param.value),
-                            textures,
+                            slots,
                         ),
                     })
-                },
-            )?),
+                })?)
+            }
         };
+        textures.sort_by_key(|texture| texture.id());
+        textures.dedup();
         Ok(MgeMaterial {
             def,
             standard,
             custom,
+            textures,
         })
     }
 
@@ -368,36 +390,111 @@ impl AssetLoader for MgeMaterialLoader {
     }
 }
 
-fn standard_material(
+/// Parameters `surface.wesl` reads, see its header.
+fn surface_params(def: &StandardMaterialDef) -> [Vec4; 5] {
+    let variation = &def.variation;
+    let detail = &def.detail;
+    let uv = def.uv.transform();
+    let flag = |on: bool| if on { 1.0 } else { 0.0 };
+    let present = [
+        &def.base_color_texture,
+        &def.emissive_texture,
+        &def.metallic_roughness_texture,
+        &def.occlusion_texture,
+        &def.normal_map_texture,
+        &detail.color_texture,
+        &detail.normal_texture,
+    ];
+    let bits = present
+        .iter()
+        .enumerate()
+        .filter(|(_, texture)| texture.is_some())
+        .fold(0u32, |bits, (index, _)| bits | 1 << index);
+    [
+        Vec4::new(
+            flag(variation.stochastic),
+            1.0 / variation.patch_size.max(0.01),
+            variation.macro_strength.clamp(0.0, 1.0),
+            1.0 / variation.macro_size.max(0.01),
+        ),
+        Vec4::new(
+            uv.matrix2.x_axis.x,
+            uv.matrix2.x_axis.y,
+            uv.matrix2.y_axis.x,
+            uv.matrix2.y_axis.y,
+        ),
+        Vec4::new(
+            uv.translation.x,
+            uv.translation.y,
+            1.0 + variation.blend_sharpness.clamp(0.0, 1.0) * 7.0,
+            flag(def.blend == BlendDef::Dithered),
+        ),
+        Vec4::new(
+            flag(def.triplanar.enabled),
+            1.0 + def.triplanar.sharpness.clamp(0.0, 1.0) * 15.0,
+            detail.color_strength.max(0.0),
+            detail.normal_strength.max(0.0),
+        ),
+        Vec4::new(
+            detail.tiling.x,
+            detail.tiling.y,
+            detail.fade_distance.max(0.0),
+            bits as f32,
+        ),
+    ]
+}
+
+/// Textures of `surface.wesl` in the order of its bindings.
+fn surface_textures(
     def: &StandardMaterialDef,
     root: &AssetPath<'static>,
     ctx: &mut LoadContext<'_>,
-) -> StandardMaterial {
-    let mut color = |texture: &Option<AssetRef>| -> Option<Handle<Image>> {
+) -> [Option<Handle<Image>>; TEXTURE_SLOTS] {
+    let mut load = |texture: &Option<AssetRef>, is_srgb: bool| {
         texture
             .as_ref()
-            .map(|texture| ctx.load(resolve(root, texture)))
+            .map(|texture| load_texture(texture, is_srgb, root, ctx))
     };
-    let base_color_texture = color(&def.base_color_texture);
-    let emissive_texture = color(&def.emissive_texture);
-    // data textures must not be decoded as srgb
-    let mut linear = |texture: &Option<AssetRef>| -> Option<Handle<Image>> {
-        texture.as_ref().map(|texture| {
-            ctx.load_builder()
-                .with_settings(|settings: &mut ImageLoaderSettings| settings.is_srgb = false)
-                .load(resolve(root, texture))
+    [
+        load(&def.base_color_texture, true),
+        load(&def.emissive_texture, true),
+        load(&def.metallic_roughness_texture, false),
+        load(&def.occlusion_texture, false),
+        load(&def.normal_map_texture, false),
+        load(&def.detail.color_texture, true),
+        load(&def.detail.normal_texture, false),
+        None,
+    ]
+}
+
+/// Tiled textures have to repeat, data textures must not be decoded as srgb.
+fn load_texture(
+    texture: &AssetRef,
+    is_srgb: bool,
+    root: &AssetPath<'static>,
+    ctx: &mut LoadContext<'_>,
+) -> Handle<Image> {
+    ctx.load_builder()
+        .with_settings(move |settings: &mut ImageLoaderSettings| {
+            settings.is_srgb = is_srgb;
+            settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                address_mode_u: ImageAddressMode::Repeat,
+                address_mode_v: ImageAddressMode::Repeat,
+                // keeps tiled ground sharp at flat angles
+                anisotropy_clamp: 16,
+                ..ImageSamplerDescriptor::linear()
+            });
         })
-    };
+        .load(resolve(root, texture))
+}
+
+/// The material without its textures.
+fn plain_material(def: &StandardMaterialDef) -> StandardMaterial {
     StandardMaterial {
         base_color: color_of(def.base_color),
-        base_color_texture,
         emissive: linear_of(def.emissive),
-        emissive_texture,
         metallic: def.metallic,
         perceptual_roughness: def.perceptual_roughness,
-        metallic_roughness_texture: linear(&def.metallic_roughness_texture),
-        normal_map_texture: linear(&def.normal_map_texture),
-        occlusion_texture: linear(&def.occlusion_texture),
         alpha_mode: match def.alpha_mode {
             AlphaModeDef::Opaque => AlphaMode::Opaque,
             AlphaModeDef::Mask(cutoff) => AlphaMode::Mask(cutoff),
@@ -412,7 +509,32 @@ fn standard_material(
             StandardMaterial::default().cull_mode
         },
         unlit: def.unlit,
+        uv_transform: def.uv.transform(),
         ..default()
+    }
+}
+
+/// Loaded textures are also pushed onto `textures`.
+fn standard_material(
+    def: &StandardMaterialDef,
+    root: &AssetPath<'static>,
+    ctx: &mut LoadContext<'_>,
+    textures: &mut Vec<Handle<Image>>,
+) -> StandardMaterial {
+    let mut load = |texture: &Option<AssetRef>, is_srgb: bool| {
+        let handle = texture
+            .as_ref()
+            .map(|texture| load_texture(texture, is_srgb, root, ctx));
+        textures.extend(handle.clone());
+        handle
+    };
+    StandardMaterial {
+        base_color_texture: load(&def.base_color_texture, true),
+        emissive_texture: load(&def.emissive_texture, true),
+        metallic_roughness_texture: load(&def.metallic_roughness_texture, false),
+        normal_map_texture: load(&def.normal_map_texture, false),
+        occlusion_texture: load(&def.occlusion_texture, false),
+        ..plain_material(def)
     }
 }
 
