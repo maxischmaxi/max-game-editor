@@ -225,19 +225,41 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
 
     ui.separator();
     let mut remove = None;
+    // index and direction of a component to move
+    let mut shift: Option<(usize, bool)> = None;
+    let count = entity.components.len();
     for (index, component) in entity.components.iter_mut().enumerate() {
         ui.push_id(index, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(theme::strong(theme::title(component_name(component))));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::icon_button(ui, theme::icon::TRASH, "Remove component").clicked() {
-                        remove = Some(index);
-                    }
-                });
+            let header = ui
+                .horizontal(|ui| {
+                    ui.label(theme::strong(theme::title(component_name(component))));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::icon_button(ui, theme::icon::TRASH, "Remove component").clicked() {
+                            remove = Some(index);
+                        }
+                    });
+                })
+                .response;
+            header.interact(egui::Sense::click()).context_menu(|ui| {
+                use theme::icon;
+                if theme::menu_item_enabled(ui, index > 0, icon::ARROW_UP, "Move Up") {
+                    shift = Some((index, true));
+                }
+                if theme::menu_item_enabled(ui, index + 1 < count, icon::ARROW_DOWN, "Move Down") {
+                    shift = Some((index, false));
+                }
+                ui.separator();
+                if theme::menu_item(ui, icon::TRASH, "Remove Component") {
+                    remove = Some(index);
+                }
             });
             component_ui(ui, component, catalog);
             ui.separator();
         });
+    }
+    if let Some((index, up)) = shift {
+        let other = if up { index - 1 } else { index + 1 };
+        entity.components.swap(index, other);
     }
     if let Some(index) = remove {
         entity.components.remove(index);
@@ -880,12 +902,16 @@ fn body_ui(ui: &mut egui::Ui, body: &mut RigidBodyDef) {
 }
 
 pub(super) fn grid(ui: &mut egui::Ui, id: &str, content: impl FnOnce(&mut egui::Ui)) {
-    egui::Grid::new(id).num_columns(2).show(ui, content);
+    // widgets inside derive their ids from the grid name
+    ui.push_id(id, |ui| {
+        egui::Grid::new(id).num_columns(2).show(ui, content);
+    });
 }
 
 pub(super) fn row(ui: &mut egui::Ui, label: &str, content: impl FnOnce(&mut egui::Ui)) {
     ui.label(egui::RichText::new(theme::title(label)).color(theme::TEXT_WEAK));
-    content(ui);
+    // rows of one grid share a parent, the label keeps their widgets apart
+    ui.push_id(label, content);
     ui.end_row();
 }
 

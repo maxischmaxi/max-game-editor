@@ -10,7 +10,10 @@ use mge_format::{
 };
 
 use super::inspector::{Catalog, choice, color, grid, pick, pick_required, row};
-use crate::{state::Editor, theme};
+use crate::{
+    state::{Doomed, Editor},
+    theme,
+};
 
 pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, index: usize) {
     let Some(material) = editor.project.materials.get(index) else {
@@ -21,9 +24,35 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, index: usize) {
     let mut after = before.clone();
     let catalog = Catalog::new(&editor.project);
 
-    ui.heading(&material.name);
-    ui.weak(material.path.as_str());
+    let mut delete = false;
+    let mut duplicate = false;
+    let full = editor.project.root.join(material.path.as_str()).display().to_string();
+    let header = ui
+        .horizontal(|ui| {
+            ui.heading(&material.name);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                delete |= theme::icon_button(ui, theme::icon::TRASH, "Delete material").clicked();
+                duplicate |= theme::icon_button(ui, theme::icon::COPY, "Duplicate material").clicked();
+            });
+        })
+        .response;
+    let path = ui.weak(material.path.as_str());
+    header.union(path).interact(egui::Sense::click()).context_menu(|ui| {
+        duplicate |= theme::menu_item(ui, theme::icon::COPY, "Duplicate");
+        theme::copy_item(ui, "Copy Name", &material.name);
+        theme::copy_item(ui, "Copy Path", &full);
+        ui.separator();
+        delete |= theme::menu_item(ui, theme::icon::TRASH, "Delete");
+    });
     ui.separator();
+    if delete || duplicate {
+        if delete {
+            editor.confirm = Some(Doomed::Material(index));
+        } else {
+            editor.duplicate_material(index);
+        }
+        return;
+    }
 
     // a shader material needs a shader to point at
     if let Some(shader) = catalog.shaders.first() {

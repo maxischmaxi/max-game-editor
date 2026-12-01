@@ -46,7 +46,14 @@ pub struct Editor {
     pub palette: Option<Palette>,
     pub selection: Option<EntityId>,
     pub sync: Sync,
+    /// Inbox of the message log, moved into `messages` every frame.
     pub status: String,
+    pub messages: Vec<Message>,
+    pub show_messages: bool,
+    /// Entities copied with their descendants.
+    pub clipboard: Vec<EntityDef>,
+    /// Deletion waiting for the user to confirm it.
+    pub confirm: Option<Doomed>,
     /// Viewport tab in logical window coordinates.
     pub viewport: Option<Rect>,
     pub viewport_hovered: bool,
@@ -74,7 +81,144 @@ pub enum Leave {
     Open(std::path::PathBuf),
 }
 
+/// Entry of the message log.
+#[derive(Debug, Clone)]
+pub struct Message {
+    pub text: String,
+    pub error: bool,
+}
+
+/// Something that is deleted from disk and cannot be undone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Doomed {
+    Material(usize),
+    Prefab(usize),
+    File(String),
+}
+
 impl Editor {
+    /// Moves a pending status text into the message log.
+    pub fn collect_status(&mut self) {
+        if self.status.is_empty() {
+            return;
+        }
+        let text = std::mem::take(&mut self.status);
+        let lower = text.to_lowercase();
+        let error = ["could not", "failed", "error", "is not "]
+            .iter()
+            .any(|mark| lower.contains(mark));
+        self.messages.push(Message { text, error });
+        // keeps the log bounded
+        if self.messages.len() > 200 {
+            self.messages.remove(0);
+        }
+    }
+
+    /// Text describing what `doomed` is, for the confirm dialog.
+    pub fn doomed_name(&self, doomed: &Doomed) -> Option<String> {
+        match doomed {
+            Doomed::Material(index) => self.project.materials.get(*index).map(|m| m.name.clone()),
+            Doomed::Prefab(index) => self.project.prefabs.get(*index).map(|p| p.name.clone()),
+            Doomed::File(file) => Some(file.clone()),
+        }
+    }
+
+    /// Deletes what was confirmed, including its file.
+    pub fn delete_doomed(&mut self, doomed: Doomed) {
+        let Some(name) = self.doomed_name(&doomed) else {
+            return;
+        };
+        let result = match &doomed {
+            Doomed::Material(index) => {
+                let result = self.project.remove_material(*index);
+                // indices behind the removed one moved up
+                self.selected_material = match self.selected_material {
+                    Some(selected) if selected == *index => None,
+                    Some(selected) if selected > *index => Some(selected - 1),
+                    other => other,
+                };
+                result
+            }
+            Doomed::Prefab(index) if self.active_prefab == Some(*index) => {
+                Err("it is being edited, go back to the map first".into())
+            }
+            Doomed::Prefab(index) => {
+                let result = self.project.remove_prefab(*index);
+                if result.is_ok()
+                    && let Some(active) = &mut self.active_prefab
+                    && *active > *index
+                {
+                    *active -= 1;
+                }
+                result
+            }
+            Doomed::File(file) => self.project.remove_asset(file),
+        };
+        self.sync = Sync::Rebuild;
+        self.status = match result {
+            Ok(()) => format!("deleted {name}"),
+            Err(error) => format!("could not delete {name}: {error}"),
+        };
+    }
+
+    /// Adds a copy of a material and selects it.
+    pub fn duplicate_material(&mut self, index: usize) {
+        let def = self.project.materials[index].def.clone();
+        match self.project.add_material(def) {
+            Ok(copy) => self.selected_material = Some(copy),
+            Err(error) => self.status = format!("could not create material: {error}"),
+        }
+    }
+
+    /// Remembers an entity with its descendants for `paste`.
+    pub fn copy(&mut self, id: EntityId) {
+        let subtree = self.subtree(id);
+        let mut copies: Vec<EntityDef> = self
+            .map()
+            .def
+            .entities
+            .iter()
+            .filter(|entity| subtree.contains(&entity.id))
+            .cloned()
+            .collect();
+        // the copy is pasted at the top level
+        for copy in &mut copies {
+            if copy.id == id {
+                copy.parent = None;
+            }
+        }
+        self.clipboard = copies;
+    }
+
+    /// Adds the copied entities to the open map or prefab and selects their root.
+    pub fn paste(&mut self) {
+        if self.clipboard.is_empty() {
+            return;
+        }
+        let first = next_entity_id(&self.map().def.entities).0;
+        let ids: HashMap<EntityId, EntityId> = self
+            .clipboard
+            .iter()
+            .zip(first..)
+            .map(|(entity, next)| (entity.id, EntityId(next)))
+            .collect();
+        let mut copies = self.clipboard.clone();
+        let mut root = None;
+        for copy in &mut copies {
+            copy.id = ids[&copy.id];
+            match copy.parent {
+                Some(parent) => copy.parent = ids.get(&parent).copied(),
+                None => {
+                    copy.name = self.unique_name(&copy.name);
+                    root = Some(copy.id);
+                }
+            }
+        }
+        self.apply(Edit::Add(copies), false);
+        self.selected_material = None;
+        self.selection = root;
+    }
+
     pub fn new(project: Project) -> Self {
         Self {
             project,
@@ -86,6 +230,10 @@ impl Editor {
             selection: None,
             sync: Sync::Rebuild,
             status: String::new(),
+            messages: Vec::new(),
+            show_messages: false,
+            clipboard: Vec::new(),
+            confirm: None,
             viewport: None,
             viewport_hovered: false,
             focus_requested: false,
@@ -560,6 +708,112 @@ mod tests {
         assert!(!root.join("maps/cave.map.ron").exists());
         editor.delete_map();
         assert_eq!(editor.project.maps.len(), 1, "the last map stays");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn scratch(name: &str) -> (std::path::PathBuf, Editor) {
+        let root = std::env::temp_dir().join(format!("mge_editor_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let editor = Editor::new(Project::open(&root).unwrap());
+        (root, editor)
+    }
+
+    fn mesh_with(material: &mge_format::AssetRef) -> EntityDef {
+        let mut entity = EntityDef::new(EntityId(40), "box");
+        entity.components.push(ComponentDef::Mesh(mge_format::MeshDef {
+            shape: mge_format::MeshShape::Cuboid { size: bevy::math::Vec3::ONE },
+            material: Some(material.clone()),
+            cast_shadows: true,
+        }));
+        entity
+    }
+
+    #[test]
+    fn deleting_a_material_removes_its_file_and_its_uses() {
+        let (root, mut editor) = scratch("material");
+        let keep = editor.project.add_material(Default::default()).unwrap();
+        let gone = editor.project.add_material(Default::default()).unwrap();
+        let path = editor.project.materials[gone].path.clone();
+        let kept = editor.project.materials[keep].name.clone();
+        editor.apply(Edit::Add(vec![mesh_with(&path)]), false);
+        editor.selected_material = Some(gone);
+
+        editor.delete_doomed(Doomed::Material(gone));
+        assert_eq!(editor.project.materials.len(), 1);
+        assert_eq!(editor.project.materials[0].name, kept);
+        assert_eq!(editor.project.world.materials.len(), 1);
+        assert!(!root.join(path.as_str()).exists());
+        assert_eq!(editor.selected_material, None);
+        let Some(ComponentDef::Mesh(mesh)) = editor.entity(EntityId(40)).unwrap().components.first()
+        else {
+            panic!("the mesh is gone");
+        };
+        assert_eq!(mesh.material, None);
+        // the manifest on disk no longer lists it
+        let reopened = Project::open(&root).unwrap();
+        assert_eq!(reopened.materials.len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_placed_prefab_and_a_used_file_are_kept() {
+        let (root, mut editor) = scratch("used");
+        editor.apply(Edit::Add(vec![pillar()]), false);
+        editor.make_prefab(EntityId(7));
+        editor.delete_doomed(Doomed::Prefab(0));
+        assert_eq!(editor.project.prefabs.len(), 1, "{}", editor.status);
+        assert!(editor.status.contains("could not delete"), "{}", editor.status);
+
+        let file = "assets/shader.wesl".to_owned();
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::write(root.join(&file), "").unwrap();
+        editor.project.scan_assets();
+        let material = editor.project.add_material(Default::default()).unwrap();
+        let mut entity = mesh_with(&editor.project.materials[material].path.clone());
+        entity.id = EntityId(41);
+        entity.properties.insert("file".into(), mge_format::PropertyValue::String(file.clone()));
+        editor.apply(Edit::Add(vec![entity]), false);
+        editor.delete_doomed(Doomed::File(file.clone()));
+        assert!(root.join(&file).exists(), "{}", editor.status);
+
+        editor.delete(EntityId(41));
+        editor.delete_doomed(Doomed::File(file.clone()));
+        assert!(!root.join(&file).exists(), "{}", editor.status);
+        assert!(!editor.project.assets.contains(&file));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn paste_adds_a_copy_with_new_ids() {
+        let (root, mut editor) = scratch("paste");
+        editor.apply(Edit::Add(vec![pillar()]), false);
+        let mut child = EntityDef::new(EntityId(8), "top");
+        child.parent = Some(EntityId(7));
+        editor.apply(Edit::Add(vec![child]), false);
+        let before = editor.map().def.entities.len();
+
+        editor.copy(EntityId(7));
+        editor.paste();
+        let entities = &editor.map().def.entities;
+        assert_eq!(entities.len(), before + 2);
+        let root_copy = &entities[before];
+        assert_ne!(root_copy.id, EntityId(7));
+        assert_ne!(root_copy.name, "pillar");
+        assert_eq!(entities[before + 1].parent, Some(root_copy.id));
+        assert_eq!(editor.selection, Some(root_copy.id));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn errors_are_kept_as_messages() {
+        let (root, mut editor) = scratch("messages");
+        editor.status = "could not write the map".into();
+        editor.collect_status();
+        editor.status = "saved".into();
+        editor.collect_status();
+        assert!(editor.status.is_empty());
+        assert_eq!(editor.messages.len(), 2);
+        assert!(editor.messages[0].error && !editor.messages[1].error);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

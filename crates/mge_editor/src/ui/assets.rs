@@ -4,7 +4,10 @@ use bevy_egui::egui;
 use mge_format::{AssetRef, ComponentDef, MaterialDef, ModelDef};
 
 use super::inspector::is_model;
-use crate::{state::Editor, theme};
+use crate::{
+    state::{Doomed, Editor},
+    theme,
+};
 
 enum Action {
     Import,
@@ -17,6 +20,8 @@ enum Action {
     NewPrefab,
     EditPrefab(usize),
     PlacePrefab(usize),
+    Delete(Doomed),
+    DuplicateMaterial(usize),
 }
 
 pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
@@ -62,6 +67,13 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     });
     ui.add_space(4.0);
 
+    let root = &editor.project.root;
+    // registered first, so the rows stay on top of it
+    let background = ui.interact(
+        ui.available_rect_before_wrap(),
+        ui.id().with("background"),
+        egui::Sense::click(),
+    );
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
         ui.columns(3, |columns| {
@@ -74,13 +86,33 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                     _ => icon::PALETTE,
                 };
                 let apply = has_mesh.then_some((icon::PAINT_BRUSH, "Apply to the selection"));
-                let (row, extra) = entry(ui, selected, kind, &material.name, apply);
-                if row {
+                let (row, extra, delete) = entry(ui, selected, kind, &material.name, apply);
+                if row.clicked() {
                     action = Some(Action::SelectMaterial(index));
                 }
                 if extra {
                     action = Some(Action::ApplyMaterial(index));
                 }
+                if delete {
+                    action = Some(Action::Delete(Doomed::Material(index)));
+                }
+                row.context_menu(|ui| {
+                    if theme::menu_item(ui, icon::PENCIL_SIMPLE, "Edit") {
+                        action = Some(Action::SelectMaterial(index));
+                    }
+                    if theme::menu_item_enabled(ui, has_mesh, icon::PAINT_BRUSH, "Apply to Selection") {
+                        action = Some(Action::ApplyMaterial(index));
+                    }
+                    if theme::menu_item(ui, icon::COPY, "Duplicate") {
+                        action = Some(Action::DuplicateMaterial(index));
+                    }
+                    theme::copy_item(ui, "Copy Name", &material.name);
+                    theme::copy_item(ui, "Copy Path", &full_path(root, material.path.as_str()));
+                    ui.separator();
+                    if theme::menu_item(ui, icon::TRASH, "Delete") {
+                        action = Some(Action::Delete(Doomed::Material(index)));
+                    }
+                });
             }
             if editor.project.materials.is_empty() {
                 ui.weak("No materials yet");
@@ -93,13 +125,30 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                 let label = super::map_label(&prefab.name, prefab.dirty);
                 // a prefab cannot contain itself
                 let place = (!edited).then_some((icon::PLUS, "Place in the map"));
-                let (row, extra) = entry(ui, edited, icon::PACKAGE, &label, place);
-                if row {
+                let (row, extra, delete) = entry(ui, edited, icon::PACKAGE, &label, place);
+                if row.clicked() {
                     action = Some(Action::EditPrefab(index));
                 }
                 if extra {
                     action = Some(Action::PlacePrefab(index));
                 }
+                if delete {
+                    action = Some(Action::Delete(Doomed::Prefab(index)));
+                }
+                row.context_menu(|ui| {
+                    if theme::menu_item_enabled(ui, !edited, icon::PENCIL_SIMPLE, "Edit") {
+                        action = Some(Action::EditPrefab(index));
+                    }
+                    if theme::menu_item_enabled(ui, !edited, icon::PLUS, "Place in Map") {
+                        action = Some(Action::PlacePrefab(index));
+                    }
+                    theme::copy_item(ui, "Copy Name", &prefab.name);
+                    theme::copy_item(ui, "Copy Path", &full_path(root, prefab.path.as_str()));
+                    ui.separator();
+                    if theme::menu_item_enabled(ui, !edited, icon::TRASH, "Delete") {
+                        action = Some(Action::Delete(Doomed::Prefab(index)));
+                    }
+                });
             }
             if editor.project.prefabs.is_empty() {
                 ui.weak("No prefabs yet");
@@ -110,19 +159,56 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
             for file in &editor.project.assets {
                 let name = file.strip_prefix("assets/").unwrap_or(file);
                 let place = is_model(file).then_some((icon::PLUS, "Place in the map"));
-                let (_, extra) = entry(ui, false, file_icon(file), name, place);
+                let (row, extra, delete) = entry(ui, false, file_icon(file), name, place);
                 if extra {
                     action = Some(Action::Place(file.clone()));
                 }
+                if delete {
+                    action = Some(Action::Delete(Doomed::File(file.clone())));
+                }
+                row.context_menu(|ui| {
+                    if is_model(file) && theme::menu_item(ui, icon::PLUS, "Place in Map") {
+                        action = Some(Action::Place(file.clone()));
+                    }
+                    // the form references in materials and shaders use
+                    theme::copy_item(ui, "Copy Project Path", file);
+                    theme::copy_item(ui, "Copy Path", &full_path(root, file));
+                    ui.separator();
+                    if theme::menu_item(ui, icon::TRASH, "Delete") {
+                        action = Some(Action::Delete(Doomed::File(file.clone())));
+                    }
+                });
             }
             if editor.project.assets.is_empty() {
                 ui.weak("No files yet");
             }
         });
     });
+    background.context_menu(|ui| {
+        if theme::menu_item(ui, icon::DOWNLOAD_SIMPLE, "Import Files") {
+            action = Some(Action::Import);
+        }
+        ui.separator();
+        if theme::menu_item(ui, icon::PALETTE, "New Material") {
+            action = Some(Action::NewMaterial);
+        }
+        if theme::menu_item(ui, icon::CODE, "New Shader Material") {
+            action = Some(Action::NewShaderMaterial);
+        }
+        if theme::menu_item(ui, icon::PACKAGE, "New Prefab") {
+            action = Some(Action::NewPrefab);
+        }
+        ui.separator();
+        if theme::menu_item(ui, icon::ARROWS_COUNTER_CLOCKWISE, "Rescan Folder") {
+            action = Some(Action::Refresh);
+        }
+        theme::copy_item(ui, "Copy Project Path", &root.display().to_string());
+    });
 
     match action {
         None => {}
+        Some(Action::Delete(doomed)) => editor.confirm = Some(doomed),
+        Some(Action::DuplicateMaterial(index)) => editor.duplicate_material(index),
         Some(Action::Import) => editor.import_requested = true,
         Some(Action::Refresh) => editor.project.scan_assets(),
         Some(Action::NewMaterial) => {
@@ -183,21 +269,22 @@ fn apply(editor: &mut Editor, index: usize) {
 }
 
 /// List row with an optional icon button at its right end.
-/// Returns whether the row and the button were clicked.
+/// Returns the row and whether the button and the trash button were clicked.
 fn entry(
     ui: &mut egui::Ui,
     selected: bool,
     icon: &str,
     text: &str,
     extra: Option<(&str, &str)>,
-) -> (bool, bool) {
+) -> (egui::Response, bool, bool) {
     let size = egui::vec2(ui.available_width(), theme::CONTROL);
     let layout = egui::Layout::right_to_left(egui::Align::Center);
     ui.allocate_ui_with_layout(size, layout, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
+        let delete = theme::icon_button(ui, theme::icon::TRASH, "Delete").clicked();
         let extra = extra.is_some_and(|(icon, tip)| theme::icon_button(ui, icon, tip).clicked());
-        let row = theme::list_row(ui, selected, 0, icon, text).clicked();
-        (row, extra)
+        let row = theme::list_row(ui, selected, 0, icon, text);
+        (row, extra, delete)
     })
     .inner
 }
@@ -211,4 +298,8 @@ fn file_icon(file: &str) -> &'static str {
         _ if is_model(file) => icon::CUBE,
         _ => icon::FILE,
     }
+}
+
+fn full_path(root: &std::path::Path, relative: &str) -> String {
+    root.join(relative).display().to_string()
 }

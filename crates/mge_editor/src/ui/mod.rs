@@ -19,7 +19,7 @@ use mge_format::{
 
 use crate::{
     recent::{Pick, ProjectDialog, Recent, display_name, relaunch},
-    state::{Editor, Leave},
+    state::{Doomed, Editor, Leave},
     theme,
 };
 
@@ -76,6 +76,7 @@ fn ui(
     if !ctx.egui_wants_keyboard_input() {
         shortcuts(editor, &mut gizmo, &keys);
     }
+    editor.collect_status();
 
     let mut root = egui::Ui::new(
         ctx.clone(),
@@ -105,12 +106,15 @@ fn ui(
         .show_leaf_close_all_buttons(false)
         .show_leaf_collapse_buttons(false)
         .show_inside(&mut root, &mut Tabs { editor });
+    messages_window(ctx, editor);
+    confirm_dialog(ctx, editor);
     leave_dialog(ctx, editor);
     Ok(())
 }
 
-/// Entity count, the last message fading out and the project folder.
-fn status_bar(ui: &mut egui::Ui, editor: &Editor) {
+/// Entity count, the last message and the project folder.
+/// Plain messages fade out, errors stay until the log is cleared.
+fn status_bar(ui: &mut egui::Ui, editor: &mut Editor) {
     const HOLD: f64 = 4.0;
     const FADE: f64 = 1.5;
     ui.horizontal(|ui| {
@@ -121,33 +125,59 @@ fn status_bar(ui: &mut egui::Ui, editor: &Editor) {
             theme::TEXT_WEAK,
         ));
 
-        // remember when the message changed to fade it out later
+        // remember when the last message arrived to fade it out later
         let id = egui::Id::new("status message");
         let now = ui.input(|input| input.time);
-        let (last, since): (String, f64) = ui.data(|data| data.get_temp(id)).unwrap_or_default();
-        let since = if last == editor.status {
+        let (seen, since): (usize, f64) = ui.data(|data| data.get_temp(id)).unwrap_or_default();
+        let since = if seen == editor.messages.len() {
             since
         } else {
-            ui.data_mut(|data| data.insert_temp(id, (editor.status.clone(), now)));
+            ui.data_mut(|data| data.insert_temp(id, (editor.messages.len(), now)));
             now
         };
-        let age = now - since;
-        let alpha = (1.0 - (age - HOLD) / FADE).clamp(0.0, 1.0) as f32;
-        if alpha > 0.0 && !editor.status.is_empty() {
-            theme::divider(ui);
-            ui.label(
-                egui::RichText::new(&editor.status)
-                    .small()
-                    .color(theme::TEXT.gamma_multiply(alpha)),
-            );
-            ui.ctx().request_repaint();
+        if let Some(message) = editor.messages.last().cloned() {
+            let alpha = if message.error {
+                1.0
+            } else {
+                (1.0 - (now - since - HOLD) / FADE).clamp(0.0, 1.0) as f32
+            };
+            if alpha > 0.0 {
+                theme::divider(ui);
+                let (icon, color) = if message.error {
+                    (theme::icon::WARNING, theme::DANGER)
+                } else {
+                    (theme::icon::INFO, theme::TEXT)
+                };
+                // leaves room for the project folder
+                let width = (ui.available_width() * 0.6).max(80.0);
+                let text = theme::with_icon(icon, &message.text, color.gamma_multiply(alpha));
+                let label = egui::Label::new(text).truncate().sense(egui::Sense::click());
+                let response = ui
+                    .allocate_ui(egui::vec2(width, ui.available_height()), |ui| ui.add(label))
+                    .inner
+                    .on_hover_text("Click to show all messages");
+                if response.clicked() {
+                    editor.show_messages = true;
+                }
+                response.context_menu(|ui| {
+                    theme::copy_item(ui, "Copy Message", &message.text);
+                    if theme::menu_item(ui, theme::icon::LIST, "Show All Messages") {
+                        editor.show_messages = true;
+                    }
+                    if theme::menu_item(ui, theme::icon::TRASH, "Clear Messages") {
+                        editor.messages.clear();
+                    }
+                });
+                if !message.error {
+                    ui.ctx().request_repaint();
+                }
+            }
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                egui::RichText::new(editor.project.root.display().to_string())
-                    .small()
-                    .color(theme::TEXT_WEAK),
-            );
+            let root = editor.project.root.display().to_string();
+            let label = egui::Label::new(egui::RichText::new(&root).small().color(theme::TEXT_WEAK))
+                .sense(egui::Sense::click());
+            ui.add(label).context_menu(|ui| theme::copy_item(ui, "Copy Path", &root));
         });
     });
 }
@@ -231,10 +261,14 @@ fn shortcuts(editor: &mut Editor, gizmo: &mut TransformGizmoSettings, keys: &But
             editor.redo();
         } else if keys.just_pressed(KeyCode::KeyS) {
             editor.save();
-        } else if keys.just_pressed(KeyCode::KeyD)
-            && let Some(id) = editor.selection
-        {
-            editor.duplicate(id);
+        } else if keys.just_pressed(KeyCode::KeyV) {
+            editor.paste();
+        } else if let Some(id) = editor.selection {
+            if keys.just_pressed(KeyCode::KeyD) {
+                editor.duplicate(id);
+            } else if keys.just_pressed(KeyCode::KeyC) {
+                editor.copy(id);
+            }
         }
         return;
     }
@@ -393,6 +427,14 @@ fn edit_menu(ui: &mut egui::Ui, editor: &mut Editor) {
     }
     ui.separator();
     let selection = editor.selection;
+    if item(ui, selection.is_some(), "Copy", "Ctrl+C")
+        && let Some(id) = selection
+    {
+        editor.copy(id);
+    }
+    if item(ui, !editor.clipboard.is_empty(), "Paste", "Ctrl+V") {
+        editor.paste();
+    }
     if item(ui, selection.is_some(), "Duplicate", "Ctrl+D")
         && let Some(id) = selection
     {
@@ -426,6 +468,7 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoS
         set_snap(gizmo, snap);
     }
     ui.checkbox(&mut editor.show_colliders, "Show Colliders");
+    ui.checkbox(&mut editor.show_messages, "Messages");
     ui.separator();
     if item(ui, editor.selection.is_some(), "Focus Selection", "F") {
         editor.focus_requested = true;
@@ -478,6 +521,93 @@ fn set_snap(gizmo: &mut TransformGizmoSettings, snap: bool) {
 }
 
 /// Asks what to do with unsaved changes before the project is left.
+/// Log of everything the status bar showed, with text that can be selected and copied.
+fn messages_window(ctx: &egui::Context, editor: &mut Editor) {
+    if !editor.show_messages {
+        return;
+    }
+    let mut open = true;
+    egui::Window::new("Messages")
+        .open(&mut open)
+        .default_size([560.0, 320.0])
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let all = editor
+                    .messages
+                    .iter()
+                    .map(|message| message.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let enabled = !editor.messages.is_empty();
+                let copy = egui::Button::new(theme::with_icon(theme::icon::COPY, "Copy All", theme::TEXT));
+                if ui.add_enabled(enabled, copy).clicked() {
+                    ui.ctx().copy_text(all);
+                }
+                let clear = egui::Button::new(theme::with_icon(theme::icon::TRASH, "Clear", theme::TEXT));
+                if ui.add_enabled(enabled, clear).clicked() {
+                    editor.messages.clear();
+                }
+            });
+            ui.separator();
+            if editor.messages.is_empty() {
+                ui.weak("No messages");
+            }
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    for (index, message) in editor.messages.iter().enumerate() {
+                        ui.push_id(index, |ui| {
+                            ui.horizontal_top(|ui| {
+                                if theme::icon_button(ui, theme::icon::COPY, "Copy").clicked() {
+                                    ui.ctx().copy_text(message.text.clone());
+                                }
+                                let color = if message.error { theme::DANGER } else { theme::TEXT };
+                                let text = egui::RichText::new(&message.text).color(color);
+                                ui.add(egui::Label::new(text).wrap().selectable(true));
+                            });
+                        });
+                    }
+                });
+        });
+    editor.show_messages = open;
+}
+
+/// Asks before something is deleted from disk.
+fn confirm_dialog(ctx: &egui::Context, editor: &mut Editor) {
+    let Some(doomed) = editor.confirm.clone() else {
+        return;
+    };
+    let Some(name) = editor.doomed_name(&doomed) else {
+        editor.confirm = None;
+        return;
+    };
+    let detail = match doomed {
+        Doomed::Material(_) => "Meshes and sprites using it fall back to the default material.",
+        Doomed::Prefab(_) => "Its file is removed from the project.",
+        Doomed::File(_) => "The file is removed from the project folder.",
+    };
+    let response = egui::Modal::new("confirm".into()).show(ctx, |ui| {
+        ui.set_width(340.0);
+        ui.label(theme::strong(format!("Delete {name}?")));
+        ui.add_space(2.0);
+        ui.weak(format!("{detail} This cannot be undone."));
+        ui.add_space(14.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if theme::danger_button(ui, theme::icon::TRASH, "Delete").clicked() {
+                editor.confirm = None;
+                editor.delete_doomed(doomed.clone());
+            }
+            if ui.button("Cancel").clicked() {
+                editor.confirm = None;
+            }
+        });
+    });
+    if response.should_close() {
+        editor.confirm = None;
+    }
+}
+
 fn leave_dialog(ctx: &egui::Context, editor: &mut Editor) {
     if editor.leave.is_none() || editor.leave_confirmed || !editor.project.is_dirty() {
         return;
@@ -730,5 +860,120 @@ pub fn add_menu(ui: &mut egui::Ui, editor: &mut Editor, parent: Option<mge_forma
             editor.add_entity(label, parent, components);
             ui.close();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::project::Project;
+
+    fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+            _ => {}
+        }
+    }
+
+    /// Runs two passes and returns the id clash reports egui painted.
+    fn clashes(ctx: &egui::Context, mut draw: impl FnMut(&mut egui::Ui)) -> Vec<String> {
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 2400.0))),
+            ..Default::default()
+        };
+        ctx.run_ui(input(), &mut draw).textures_delta.clear();
+        let mut output = ctx.run_ui(input(), &mut draw);
+        output.textures_delta.clear();
+        let mut found = Vec::new();
+        for clipped in &output.shapes {
+            texts(&clipped.shape, &mut found);
+        }
+        found.retain(|text| text.contains("use of"));
+        found
+    }
+
+    fn context() -> egui::Context {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        // fonts are bound from the second pass on
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        ctx
+    }
+
+    fn panels(ui: &mut egui::Ui, editor: &mut Editor) {
+        ui.columns(3, |columns| {
+            columns[0].push_id("hierarchy", |ui| hierarchy::ui(ui, editor));
+            columns[1].push_id("inspector", |ui| inspector::ui(ui, editor));
+            columns[2].push_id("assets", |ui| assets::ui(ui, editor));
+        });
+    }
+
+    fn copy_dir(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn the_check_sees_a_clash() {
+        let ctx = context();
+        let found = clashes(&ctx, |ui| {
+            let mut value = 0;
+            for _ in 0..2 {
+                egui::ComboBox::from_id_salt("same").show_index(ui, &mut value, 2, |i| i.to_string());
+            }
+        });
+        assert!(!found.is_empty());
+    }
+
+    #[test]
+    fn no_panel_uses_an_id_twice() {
+        // works on a copy, leaving a prefab writes its file
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mge_runtime/assets/demo_world");
+        let root = std::env::temp_dir().join(format!("mge_editor_ids_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        copy_dir(&source, &root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        let ctx = context();
+        let mut report = Vec::new();
+        let mut check = |what: String, editor: &mut Editor| {
+            for clash in clashes(&ctx, |ui| panels(ui, editor)) {
+                report.push(format!("{what}: {clash}"));
+            }
+        };
+
+        for map in 0..editor.project.maps.len() {
+            editor.switch_map(map);
+            check(format!("map {map}"), &mut editor);
+            let ids: Vec<_> = editor.map().def.entities.iter().map(|entity| entity.id).collect();
+            for id in ids {
+                editor.select(Some(id));
+                check(format!("map {map} entity {}", id.0), &mut editor);
+            }
+        }
+        for prefab in 0..editor.project.prefabs.len() {
+            editor.open_prefab(prefab);
+            let ids: Vec<_> = editor.map().def.entities.iter().map(|entity| entity.id).collect();
+            for id in ids {
+                editor.select(Some(id));
+                check(format!("prefab {prefab} entity {}", id.0), &mut editor);
+            }
+        }
+        editor.switch_map(0);
+        for material in 0..editor.project.materials.len() {
+            editor.selected_material = Some(material);
+            check(format!("material {material}"), &mut editor);
+        }
+        assert!(report.is_empty(), "{}", report.join("\n"));
     }
 }

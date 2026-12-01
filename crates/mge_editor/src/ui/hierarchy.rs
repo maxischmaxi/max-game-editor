@@ -5,10 +5,16 @@ use std::collections::BTreeMap;
 use bevy_egui::egui;
 use mge_format::{AssetRef, ComponentDef, EntityDef, EntityId};
 
-use crate::{state::Editor, theme};
+use crate::{
+    state::Editor,
+    theme::{self, icon},
+};
 
 enum Action {
     Select(EntityId),
+    Focus(EntityId),
+    Copy(EntityId),
+    Paste,
     Duplicate(EntityId),
     Delete(EntityId),
     MakePrefab(EntityId),
@@ -17,7 +23,13 @@ enum Action {
 
 pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     let mut action = None;
-    let mut add_below = None;
+    let mut rows = Vec::new();
+    // registered first, so the rows stay on top of it
+    let background = ui.interact(
+        ui.available_rect_before_wrap(),
+        ui.id().with("background"),
+        egui::Sense::click(),
+    );
     {
         let entities = &editor.map().def.entities;
         let mut children: BTreeMap<Option<EntityId>, Vec<&EntityDef>> = BTreeMap::new();
@@ -34,7 +46,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         };
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            tree.show(ui, None, 0, &mut action, &mut add_below);
+            tree.show(ui, None, 0, &mut action, &mut rows);
             if entities.is_empty() {
                 ui.add_space(8.0);
                 ui.weak("Nothing here yet. Use Add in the toolbar.");
@@ -42,14 +54,28 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         });
     }
 
-    // the add menu needs the editor mutably, so it is drawn after the tree
-    if let Some((id, response)) = add_below {
-        response.context_menu(|ui| {
-            ui.menu_button("Add Child", |ui| super::add_menu(ui, editor, Some(id)));
-        });
+    // the menus need the editor mutably, so they are drawn after the tree
+    for (id, response) in rows {
+        response.context_menu(|ui| row_menu(ui, editor, id, &mut action));
     }
+    background.context_menu(|ui| {
+        if theme::menu_item_enabled(ui, !editor.clipboard.is_empty(), icon::CLIPBOARD, "Paste") {
+            action = Some(Action::Paste);
+        }
+        ui.menu_button("Add", |ui| super::add_menu(ui, editor, None));
+    });
+    if background.clicked() {
+        editor.select(None);
+    }
+
     match action {
         Some(Action::Select(id)) => editor.select(Some(id)),
+        Some(Action::Focus(id)) => {
+            editor.select(Some(id));
+            editor.focus_requested = true;
+        }
+        Some(Action::Copy(id)) => editor.copy(id),
+        Some(Action::Paste) => editor.paste(),
         Some(Action::Duplicate(id)) => editor.duplicate(id),
         Some(Action::Delete(id)) => editor.delete(id),
         Some(Action::MakePrefab(id)) => editor.make_prefab(id),
@@ -61,6 +87,52 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
             }
         }
         None => {}
+    }
+}
+
+fn row_menu(ui: &mut egui::Ui, editor: &mut Editor, id: EntityId, action: &mut Option<Action>) {
+    let Some(entity) = editor.entity(id) else {
+        return;
+    };
+    let name = entity.name.clone();
+    let instance = entity.components.iter().find_map(|component| match component {
+        ComponentDef::PrefabInstance(instance) => Some(instance.prefab.clone()),
+        _ => None,
+    });
+    let can_paste = !editor.clipboard.is_empty();
+
+    if theme::menu_item(ui, icon::CROSSHAIR, "Focus") {
+        *action = Some(Action::Focus(id));
+    }
+    ui.separator();
+    if theme::menu_item(ui, icon::COPY, "Copy") {
+        *action = Some(Action::Copy(id));
+    }
+    if theme::menu_item_enabled(ui, can_paste, icon::CLIPBOARD, "Paste") {
+        *action = Some(Action::Paste);
+    }
+    if theme::menu_item(ui, icon::COPY, "Duplicate") {
+        *action = Some(Action::Duplicate(id));
+    }
+    theme::copy_item(ui, "Copy Name", &name);
+    ui.separator();
+    match instance {
+        Some(prefab) => {
+            if theme::menu_item(ui, icon::PENCIL_SIMPLE, "Edit Prefab") {
+                *action = Some(Action::EditPrefab(prefab));
+            }
+        }
+        None => {
+            // children of a prefab instance come from the prefab
+            ui.menu_button("Add Child", |ui| super::add_menu(ui, editor, Some(id)));
+            if theme::menu_item(ui, icon::PACKAGE, "Make Prefab") {
+                *action = Some(Action::MakePrefab(id));
+            }
+        }
+    }
+    ui.separator();
+    if theme::menu_item(ui, icon::TRASH, "Delete") {
+        *action = Some(Action::Delete(id));
     }
 }
 
@@ -76,59 +148,25 @@ impl Tree<'_> {
         parent: Option<EntityId>,
         depth: usize,
         action: &mut Option<Action>,
-        add_below: &mut Option<(EntityId, egui::Response)>,
+        rows: &mut Vec<(EntityId, egui::Response)>,
     ) {
         let Some(entities) = self.children.get(&parent) else {
             return;
         };
         for entity in entities {
-            let instance = entity.components.iter().find_map(|component| match component {
-                ComponentDef::PrefabInstance(instance) => Some(&instance.prefab),
-                _ => None,
-            });
-            let is_instance = instance.is_some();
             let selected = self.selection == Some(entity.id);
             let response = theme::list_row(ui, selected, depth, entity_icon(entity), &entity.name);
             if response.clicked() {
                 *action = Some(Action::Select(entity.id));
             }
-            response.context_menu(|ui| {
-                if ui.button("Duplicate").clicked() {
-                    *action = Some(Action::Duplicate(entity.id));
-                    ui.close();
-                }
-                if ui.button("Delete").clicked() {
-                    *action = Some(Action::Delete(entity.id));
-                    ui.close();
-                }
-                ui.separator();
-                match instance {
-                    Some(prefab) => {
-                        if ui.button("Edit Prefab").clicked() {
-                            *action = Some(Action::EditPrefab(prefab.clone()));
-                            ui.close();
-                        }
-                    }
-                    None => {
-                        if ui.button("Make Prefab").clicked() {
-                            *action = Some(Action::MakePrefab(entity.id));
-                            ui.close();
-                        }
-                    }
-                }
-            });
-            // children of a prefab instance come from the prefab
-            if !is_instance && self.selection == Some(entity.id) {
-                *add_below = Some((entity.id, response));
-            }
-            self.show(ui, Some(entity.id), depth + 1, action, add_below);
+            rows.push((entity.id, response));
+            self.show(ui, Some(entity.id), depth + 1, action, rows);
         }
     }
 }
 
 /// Icon telling what an entity mainly is.
 fn entity_icon(entity: &EntityDef) -> &'static str {
-    use theme::icon;
     let has = |test: fn(&ComponentDef) -> bool| entity.components.iter().any(test);
     if has(|c| matches!(c, ComponentDef::PrefabInstance { .. })) {
         icon::PACKAGE

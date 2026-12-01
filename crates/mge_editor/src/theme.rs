@@ -282,6 +282,11 @@ pub fn project_row(ui: &mut Ui, enabled: bool, name: &str, detail: &str) -> Resp
     response
 }
 
+/// Filled button for an action that destroys something.
+pub fn danger_button(ui: &mut Ui, icon: &str, text: &str) -> Response {
+    ui.add(egui::Button::new(with_icon(icon, text, Color32::WHITE)).fill(DANGER))
+}
+
 /// Square button showing only an icon.
 pub fn icon_button(ui: &mut Ui, icon: &str, tip: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(CONTROL), Sense::click());
@@ -424,4 +429,27 @@ pub fn divider(ui: &mut Ui) {
 /// Frame of a bar at the edge of the window.
 pub fn bar(fill: Color32, margin: Margin) -> egui::Frame {
     egui::Frame::new().fill(fill).inner_margin(margin)
+}
+
+/// Entry of a menu with an icon. Closes the menu when clicked.
+pub fn menu_item(ui: &mut Ui, icon: &str, text: &str) -> bool {
+    menu_item_enabled(ui, true, icon, text)
+}
+
+pub fn menu_item_enabled(ui: &mut Ui, enabled: bool, icon: &str, text: &str) -> bool {
+    let color = if enabled { TEXT } else { TEXT_WEAK };
+    let clicked = ui
+        .add_enabled(enabled, egui::Button::new(with_icon(icon, text, color)))
+        .clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
+/// Menu entry that puts `value` on the system clipboard.
+pub fn copy_item(ui: &mut Ui, text: &str, value: &str) {
+    if menu_item(ui, icon::COPY, text) {
+        ui.ctx().copy_text(value.to_owned());
+    }
 }

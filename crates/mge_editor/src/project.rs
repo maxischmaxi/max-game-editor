@@ -325,6 +325,73 @@ impl Project {
         }))
     }
 
+    /// Deletes a material and clears every reference to it.
+    pub fn remove_material(&mut self, index: usize) -> Result<()> {
+        let material = self.materials.remove(index);
+        self.world.materials.retain(|entry| entry.path != material.path);
+        for doc in self.maps.iter_mut().chain(&mut self.prefabs) {
+            for entity in &mut doc.def.entities {
+                for component in &mut entity.components {
+                    let slot = match component {
+                        ComponentDef::Mesh(mesh) => &mut mesh.material,
+                        ComponentDef::Sprite(sprite) => &mut sprite.material,
+                        _ => continue,
+                    };
+                    if slot.as_ref() == Some(&material.path) {
+                        *slot = None;
+                        doc.dirty = true;
+                    }
+                }
+            }
+        }
+        self.remove_file(&material.path)
+    }
+
+    /// Deletes a prefab that is not placed anywhere.
+    pub fn remove_prefab(&mut self, index: usize) -> Result<()> {
+        let path = self.prefabs[index].path.clone();
+        let user = self.maps.iter().chain(&self.prefabs).find(|doc| {
+            doc.def.entities.iter().flat_map(|entity| &entity.components).any(|component| {
+                matches!(component, ComponentDef::PrefabInstance(instance) if instance.prefab == path)
+            })
+        });
+        if let Some(user) = user {
+            return Err(format!("it is still placed in {}", user.name).into());
+        }
+        self.prefabs.remove(index);
+        self.world.prefabs.retain(|entry| entry.path != path);
+        self.remove_file(&path)
+    }
+
+    /// Deletes an imported file that nothing refers to.
+    pub fn remove_asset(&mut self, file: &str) -> Result<()> {
+        let quoted = format!("\"{file}\"");
+        for doc in self.maps.iter().chain(&self.prefabs) {
+            if doc.def.to_ron()?.contains(&quoted) {
+                return Err(format!("it is still used by {}", doc.name).into());
+            }
+        }
+        for material in &self.materials {
+            if material.def.to_ron()?.contains(&quoted) {
+                return Err(format!("it is still used by {}", material.name).into());
+            }
+        }
+        fs::remove_file(self.root.join(file))?;
+        self.assets.retain(|other| other != file);
+        Ok(())
+    }
+
+    /// Deletes the file of a removed document and updates the manifest.
+    fn remove_file(&mut self, path: &AssetRef) -> Result<()> {
+        let file = self.root.join(path.as_str());
+        if file.exists() {
+            fs::remove_file(file)?;
+        }
+        write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
+        self.world_dirty = false;
+        Ok(())
+    }
+
     pub fn set_material(&mut self, index: usize, def: MaterialDef) {
         let material = &mut self.materials[index];
         material.def = def;

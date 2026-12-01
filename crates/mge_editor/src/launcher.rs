@@ -110,7 +110,10 @@ fn ui(
         });
         if !launcher.status.is_empty() {
             ui.add_space(8.0);
-            ui.colored_label(theme::WARN, &launcher.status);
+            // selectable, so the text can be copied
+            let status = egui::RichText::new(&launcher.status).color(theme::WARN);
+            ui.add(egui::Label::new(status).selectable(true).wrap())
+                .context_menu(|ui| theme::copy_item(ui, "Copy Message", &launcher.status));
         }
         ui.add_space(24.0);
         theme::section(ui, "Recent projects");
@@ -132,9 +135,21 @@ fn ui(
                     if theme::icon_button(ui, icon::X, "Remove from the list").clicked() {
                         forget = Some(path.clone());
                     }
-                    if theme::project_row(ui, exists, &display_name(path), &detail).clicked() {
+                    let row = theme::project_row(ui, exists, &display_name(path), &detail);
+                    if row.clicked() {
                         chosen = Some(path.clone());
                     }
+                    // a missing project does not sense clicks itself
+                    row.interact(egui::Sense::click()).context_menu(|ui| {
+                        if theme::menu_item_enabled(ui, exists, icon::FOLDER_OPEN, "Open") {
+                            chosen = Some(path.clone());
+                        }
+                        theme::copy_item(ui, "Copy Path", &path.display().to_string());
+                        ui.separator();
+                        if theme::menu_item(ui, icon::X, "Remove from List") {
+                            forget = Some(path.clone());
+                        }
+                    });
                 });
             }
         });
