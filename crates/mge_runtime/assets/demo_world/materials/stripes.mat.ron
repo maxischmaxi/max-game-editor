@@ -1,0 +1,35 @@
+(
+    version: 1,
+    data: Custom((
+        shader: "assets/shaders/stripes.wesl",
+        base: (
+            base_color: (1.0, 1.0, 1.0, 1.0),
+            base_color_texture: None,
+            emissive: (0.0, 0.0, 0.0, 1.0),
+            emissive_texture: None,
+            metallic: 0.0,
+            perceptual_roughness: 0.6,
+            metallic_roughness_texture: None,
+            normal_map_texture: None,
+            occlusion_texture: None,
+            alpha_mode: Opaque,
+            double_sided: false,
+            unlit: false,
+        ),
+        params: [
+            (
+                name: "color_a",
+                value: (0.95, 0.75, 0.1, 1.0),
+            ),
+            (
+                name: "color_b",
+                value: (0.08, 0.08, 0.1, 1.0),
+            ),
+            (
+                name: "stripes_per_meter",
+                value: (2.0, 0.0, 0.0, 0.0),
+            ),
+        ],
+        textures: [],
+    )),
+)

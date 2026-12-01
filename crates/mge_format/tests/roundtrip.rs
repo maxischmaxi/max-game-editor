@@ -1,0 +1,219 @@
+use bevy_math::{IVec2, Quat, UVec2, Vec2, Vec3, Vec4};
+use mge_format::*;
+
+fn sample_map() -> MapDef {
+    let mut ground = EntityDef::new(EntityId(1), "ground");
+    ground.components = vec![
+        ComponentDef::Mesh(MeshDef {
+            shape: MeshShape::Plane { size: Vec2::splat(50.0) },
+            material: Some("materials/grass.mat.ron".into()),
+            cast_shadows: false,
+        }),
+        ComponentDef::Collider(ColliderDef::new(ColliderShape::Trimesh { mesh: None })),
+        ComponentDef::RigidBody(RigidBodyDef::default()),
+    ];
+
+    let mut crate_box = EntityDef::new(EntityId(2), "crate");
+    crate_box.transform = TransformDef {
+        translation: Vec3::new(0.0, 3.0, 0.0),
+        rotation: Quat::from_rotation_y(0.5),
+        scale: Vec3::ONE,
+    };
+    crate_box.tags = vec!["pushable".into()];
+    crate_box.properties.insert("health".into(), PropertyValue::Int(20));
+    crate_box.properties.insert("tint".into(), PropertyValue::Color(Rgba::rgb(1.0, 0.5, 0.0)));
+    crate_box.components = vec![
+        ComponentDef::Mesh(MeshDef {
+            shape: MeshShape::Cuboid { size: Vec3::ONE },
+            material: None,
+            cast_shadows: true,
+        }),
+        ComponentDef::Collider(ColliderDef::new(ColliderShape::Box { size: Vec3::ONE })),
+        ComponentDef::RigidBody(RigidBodyDef {
+            mass: MassDef::Explicit(12.5),
+            linear_damping: 0.1,
+            locked_axes: LockedAxesDef {
+                translation: [false; 3],
+                rotation: [true, false, true],
+            },
+            initial_linear_velocity: Vec3::new(1.0, 0.0, 0.0),
+            ..RigidBodyDef::dynamic()
+        }),
+    ];
+
+    let mut car = EntityDef::new(EntityId(3), "car");
+    car.parent = Some(EntityId(1));
+    car.components = vec![ComponentDef::PrefabInstance(PrefabInstanceDef {
+        prefab: "prefabs/car.prefab.ron".into(),
+        overrides: vec![PrefabOverride {
+            target: EntityId(1),
+            patch: OverridePatch::Transform(TransformDef::from_translation(Vec3::Y)),
+        }],
+    })];
+
+    let mut sun = EntityDef::new(EntityId(4), "sun");
+    sun.components = vec![
+        ComponentDef::Light(LightDef {
+            kind: LightKind::Directional { illuminance: 10_000.0 },
+            color: Rgba::WHITE,
+            shadows: true,
+        }),
+        ComponentDef::Camera(CameraDef::Perspective { fov_y: 0.8 }),
+        ComponentDef::Model(ModelDef {
+            source: "assets/models/tree.glb".into(),
+            scene: 0,
+        }),
+    ];
+
+    let mut tiles = EntityDef::new(EntityId(5), "tiles");
+    tiles.components = vec![
+        ComponentDef::TilemapLayer(TilemapLayerDef {
+            tileset: "assets/tiles.png".into(),
+            tile_size: UVec2::splat(16),
+            world_tile_size: Vec2::ONE,
+            chunk_size: 2,
+            chunks: vec![TileChunkDef {
+                position: IVec2::new(-1, 0),
+                tiles: vec![0, 3, EMPTY_TILE, 7],
+            }],
+        }),
+        ComponentDef::Sprite(SpriteDef {
+            image: "assets/player.png".into(),
+            color: Rgba::WHITE,
+            size: Some(Vec2::new(1.0, 2.0)),
+            flip_x: true,
+            flip_y: false,
+            material: None,
+        }),
+        ComponentDef::Collider(ColliderDef::new(ColliderShape::Polygon {
+            points: vec![Vec2::ZERO, Vec2::X, Vec2::Y],
+        })),
+    ];
+
+    MapDef {
+        kind: MapKind::D3,
+        settings: MapSettings::default(),
+        entities: vec![ground, crate_box, car, sun, tiles],
+    }
+}
+
+fn sample_world() -> WorldDef {
+    WorldDef {
+        name: "demo".into(),
+        maps: vec![NamedRef {
+            name: "main".into(),
+            path: "maps/main.map.ron".into(),
+        }],
+        prefabs: vec![NamedRef {
+            name: "car".into(),
+            path: "prefabs/car.prefab.ron".into(),
+        }],
+        materials: vec![],
+        default_map: Some("main".into()),
+        collision_layers: vec!["default".into(), "player".into()],
+    }
+}
+
+fn sample_material() -> MaterialDef {
+    MaterialDef::Custom(CustomMaterialDef {
+        shader: "assets/shaders/water.wesl".into(),
+        base: StandardMaterialDef {
+            base_color: Rgba::rgb(0.0, 0.3, 0.8),
+            alpha_mode: AlphaModeDef::Mask(0.5),
+            ..Default::default()
+        },
+        params: vec![ShaderParam {
+            name: "wave".into(),
+            value: Vec4::new(1.0, 2.0, 3.0, 4.0),
+        }],
+        textures: vec![ShaderTexture {
+            name: "noise".into(),
+            texture: "assets/noise.png".into(),
+        }],
+    })
+}
+
+fn roundtrip<T: Document + PartialEq + std::fmt::Debug>(doc: &T) {
+    let ron = doc.to_ron().unwrap();
+    assert_eq!(&T::from_ron(&ron).unwrap(), doc, "ron roundtrip");
+    assert_eq!(&T::decode(ron.as_bytes()).unwrap(), doc, "ron decode");
+
+    let bytes = doc.to_bytes().unwrap();
+    assert!(is_binary(&bytes));
+    assert_eq!(&T::from_bytes(&bytes).unwrap(), doc, "binary roundtrip");
+    assert_eq!(&T::decode(&bytes).unwrap(), doc, "binary decode");
+}
+
+#[test]
+fn documents_roundtrip() {
+    roundtrip(&sample_world());
+    roundtrip(&sample_map());
+    roundtrip(&sample_material());
+    roundtrip(&PrefabDef {
+        entities: sample_map().entities,
+    });
+}
+
+#[test]
+fn binary_is_smaller_than_ron() {
+    let map = sample_map();
+    assert!(map.to_bytes().unwrap().len() < map.to_ron().unwrap().len());
+}
+
+#[test]
+fn ron_fills_in_defaults() {
+    let text = r#"(
+        version: 1,
+        data: (
+            entities: [
+                (
+                    id: 7,
+                    name: "box",
+                    components: [
+                        Collider((shape: Sphere(radius: 0.5))),
+                        RigidBody((kind: Dynamic, mass: Explicit(3.0))),
+                    ],
+                ),
+            ],
+        ),
+    )"#;
+    let map = MapDef::from_ron(text).unwrap();
+    assert_eq!(map.kind, MapKind::D3);
+    let entity = &map.entities[0];
+    assert_eq!(entity.transform, TransformDef::IDENTITY);
+    let ComponentDef::Collider(collider) = &entity.components[0] else {
+        panic!("expected collider");
+    };
+    assert_eq!(collider.friction, 0.5);
+    assert_eq!(collider.layers, CollisionLayersDef::default());
+    let ComponentDef::RigidBody(body) = &entity.components[1] else {
+        panic!("expected rigid body");
+    };
+    assert_eq!(body.gravity_scale, 1.0);
+    assert_eq!(map.next_entity_id(), EntityId(8));
+}
+
+#[test]
+fn rejects_wrong_version_and_kind() {
+    let text = "(version: 999, data: (name: \"x\"))";
+    assert!(matches!(
+        WorldDef::from_ron(text),
+        Err(FormatError::Version { found: 999, .. })
+    ));
+
+    let mut bytes = sample_world().to_bytes().unwrap();
+    assert!(matches!(
+        MapDef::from_bytes(&bytes),
+        Err(FormatError::Kind { found: 1, .. })
+    ));
+
+    bytes[5] = 9;
+    assert!(matches!(
+        WorldDef::from_bytes(&bytes),
+        Err(FormatError::Version { found: 9, .. })
+    ));
+    assert!(matches!(
+        WorldDef::from_bytes(&bytes[..3]),
+        Err(FormatError::Truncated)
+    ));
+}

@@ -1,0 +1,156 @@
+//! Walks the asset references of a document, used to collect or rewrite them.
+
+use crate::{
+    AssetRef, ColliderShape, ComponentDef, EntityDef, MapDef, MaterialDef, MeshShape,
+    OverridePatch, PrefabDef, PropertyValue, StandardMaterialDef, WorldDef,
+};
+
+/// Suffixes of the document files, text and binary.
+pub const DOCUMENT_KINDS: [&str; 4] = ["world", "map", "prefab", "mat"];
+
+pub trait References: Clone {
+    /// Calls `visit` for every reference, in a stable order.
+    fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef));
+
+    fn refs(&self) -> Vec<AssetRef> {
+        let mut refs = Vec::new();
+        self.clone().visit_refs(&mut |reference| refs.push(reference.clone()));
+        refs
+    }
+}
+
+impl AssetRef {
+    /// Whether this points at a document of the format rather than a raw file.
+    pub fn is_document(&self) -> bool {
+        self.document_stem().is_some()
+    }
+
+    /// Path of the binary variant of a document, other references stay as they are.
+    pub fn to_binary(&self) -> AssetRef {
+        match self.document_stem() {
+            Some(stem) => AssetRef(format!("{stem}.bin")),
+            None => self.clone(),
+        }
+    }
+
+    // "maps/a.map.ron" -> "maps/a.map"
+    fn document_stem(&self) -> Option<&str> {
+        let stem = self
+            .0
+            .strip_suffix(".ron")
+            .or_else(|| self.0.strip_suffix(".bin"))?;
+        DOCUMENT_KINDS
+            .iter()
+            .any(|kind| stem.strip_suffix(kind).is_some_and(|rest| rest.ends_with('.')))
+            .then_some(stem)
+    }
+}
+
+fn visit_property(value: &mut PropertyValue, visit: &mut dyn FnMut(&mut AssetRef)) {
+    if let PropertyValue::Asset(reference) = value {
+        visit(reference);
+    }
+}
+
+impl References for ComponentDef {
+    fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
+        match self {
+            ComponentDef::Model(model) => visit(&mut model.source),
+            ComponentDef::Mesh(mesh) => {
+                if let MeshShape::Asset { source, .. } = &mut mesh.shape {
+                    visit(source);
+                }
+                mesh.material.iter_mut().for_each(visit);
+            }
+            ComponentDef::Sprite(sprite) => {
+                visit(&mut sprite.image);
+                sprite.material.iter_mut().for_each(visit);
+            }
+            ComponentDef::TilemapLayer(layer) => visit(&mut layer.tileset),
+            ComponentDef::Collider(collider) => {
+                if let ColliderShape::ConvexHull { mesh: Some(mesh) }
+                | ColliderShape::Trimesh { mesh: Some(mesh) } = &mut collider.shape
+                {
+                    visit(mesh);
+                }
+            }
+            ComponentDef::PrefabInstance(instance) => {
+                visit(&mut instance.prefab);
+                for patch in &mut instance.overrides {
+                    match &mut patch.patch {
+                        OverridePatch::Component(component) => component.visit_refs(visit),
+                        OverridePatch::Property(_, value) => visit_property(value, visit),
+                        OverridePatch::Transform(_) => {}
+                    }
+                }
+            }
+            ComponentDef::Light(_) | ComponentDef::Camera(_) | ComponentDef::RigidBody(_) => {}
+        }
+    }
+}
+
+impl References for EntityDef {
+    fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
+        for value in self.properties.values_mut() {
+            visit_property(value, visit);
+        }
+        for component in &mut self.components {
+            component.visit_refs(visit);
+        }
+    }
+}
+
+impl References for MapDef {
+    fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
+        for entity in &mut self.entities {
+            entity.visit_refs(visit);
+        }
+    }
+}
+
+impl References for PrefabDef {
+    fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
+        for entity in &mut self.entities {
+            entity.visit_refs(visit);
+        }
+    }
+}
+
+impl References for StandardMaterialDef {
+    fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
+        [
+            &mut self.base_color_texture,
+            &mut self.emissive_texture,
+            &mut self.metallic_roughness_texture,
+            &mut self.normal_map_texture,
+            &mut self.occlusion_texture,
+        ]
+        .into_iter()
+        .flatten()
+        .for_each(visit);
+    }
+}
+
+impl References for MaterialDef {
+    fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
+        match self {
+            MaterialDef::Standard(standard) => standard.visit_refs(visit),
+            MaterialDef::Custom(custom) => {
+                visit(&mut custom.shader);
+                custom.base.visit_refs(visit);
+                for texture in &mut custom.textures {
+                    visit(&mut texture.texture);
+                }
+            }
+        }
+    }
+}
+
+impl References for WorldDef {
+    fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
+        let lists = [&mut self.maps, &mut self.prefabs, &mut self.materials];
+        for named in lists.into_iter().flatten() {
+            visit(&mut named.path);
+        }
+    }
+}

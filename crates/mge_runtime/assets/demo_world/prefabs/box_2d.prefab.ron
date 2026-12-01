@@ -1,0 +1,61 @@
+(
+    version: 1,
+    data: (
+        entities: [
+            (
+                id: 1,
+                name: "box",
+                parent: None,
+                transform: (
+                    translation: (0.0, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Sprite((
+                        image: "assets/2d/box.png",
+                        color: (1.0, 1.0, 1.0, 1.0),
+                        size: Some((1.0, 1.0)),
+                        flip_x: false,
+                        flip_y: false,
+                        material: None,
+                    )),
+                    Collider((
+                        shape: Rect(
+                            size: (1.0, 1.0),
+                        ),
+                        offset: (
+                            translation: (0.0, 0.0, 0.0),
+                            rotation: (0.0, 0.0, 0.0, 1.0),
+                            scale: (1.0, 1.0, 1.0),
+                        ),
+                        sensor: false,
+                        friction: 0.5,
+                        restitution: 0.0,
+                        density: 1.0,
+                        layers: (
+                            memberships: 1,
+                            filters: 4294967295,
+                        ),
+                    )),
+                    RigidBody((
+                        kind: Dynamic,
+                        mass: Auto,
+                        linear_damping: 0.0,
+                        angular_damping: 0.0,
+                        gravity_scale: 1.0,
+                        locked_axes: (
+                            translation: (false, false, false),
+                            rotation: (false, false, false),
+                        ),
+                        ccd: false,
+                        initial_linear_velocity: (0.0, 0.0, 0.0),
+                        initial_angular_velocity: (0.0, 0.0, 0.0),
+                    )),
+                ],
+            ),
+        ],
+    ),
+)

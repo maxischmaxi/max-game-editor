@@ -1,0 +1,60 @@
+(
+    version: 1,
+    data: (
+        name: "demo",
+        maps: [
+            (
+                name: "level",
+                path: "maps/level.map.ron",
+            ),
+            (
+                name: "arena",
+                path: "maps/arena.map.ron",
+            ),
+            (
+                name: "level_2d",
+                path: "maps/level_2d.map.ron",
+            ),
+        ],
+        prefabs: [
+            (
+                name: "crate",
+                path: "prefabs/crate.prefab.ron",
+            ),
+            (
+                name: "car",
+                path: "prefabs/car.prefab.ron",
+            ),
+            (
+                name: "box_2d",
+                path: "prefabs/box_2d.prefab.ron",
+            ),
+        ],
+        materials: [
+            (
+                name: "wood",
+                path: "materials/wood.mat.ron",
+            ),
+            (
+                name: "grass",
+                path: "materials/grass.mat.ron",
+            ),
+            (
+                name: "paint",
+                path: "materials/paint.mat.ron",
+            ),
+            (
+                name: "rubber",
+                path: "materials/rubber.mat.ron",
+            ),
+            (
+                name: "stripes",
+                path: "materials/stripes.mat.ron",
+            ),
+        ],
+        default_map: Some("level"),
+        collision_layers: [
+            "default",
+        ],
+    ),
+)

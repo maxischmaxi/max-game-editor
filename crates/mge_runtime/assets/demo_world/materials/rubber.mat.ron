@@ -1,0 +1,17 @@
+(
+    version: 1,
+    data: Standard((
+        base_color: (0.03, 0.03, 0.03, 1.0),
+        base_color_texture: None,
+        emissive: (0.0, 0.0, 0.0, 1.0),
+        emissive_texture: None,
+        metallic: 0.0,
+        perceptual_roughness: 0.9,
+        metallic_roughness_texture: None,
+        normal_map_texture: None,
+        occlusion_texture: None,
+        alpha_mode: Opaque,
+        double_sided: false,
+        unlit: false,
+    )),
+)

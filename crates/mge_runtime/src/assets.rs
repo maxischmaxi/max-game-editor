@@ -1,0 +1,426 @@
+use bevy::asset::io::Reader;
+use bevy::asset::{AssetLoader, AssetPath, LoadContext, UntypedAssetId};
+use bevy::gltf::GltfAssetLabel;
+use bevy::image::ImageLoaderSettings;
+use bevy::platform::collections::HashMap;
+use bevy::prelude::*;
+use bevy::world_serialization::WorldAsset;
+use mge_format::{
+    AlphaModeDef, AssetRef, ColliderShape, ComponentDef, Document, EntityDef, FormatError, MapDef,
+    MaterialDef, MeshShape, OverridePatch, PrefabDef, Rgba, StandardMaterialDef, WorldDef,
+};
+use thiserror::Error;
+
+use crate::paths::{resolve, world_root};
+use crate::shader_material::{MgeShaderExt, MgeShaderMaterial};
+
+/// Label of the `StandardMaterial` sub-asset inside a material document.
+pub const STANDARD_MATERIAL_LABEL: &str = "standard";
+pub const SHADER_MATERIAL_LABEL: &str = "shader";
+
+/// A loaded world manifest.
+#[derive(Asset, TypePath, Debug)]
+pub struct MgeWorld {
+    pub def: WorldDef,
+    /// Folder all references of this world are relative to.
+    pub root: AssetPath<'static>,
+    /// Maps are loaded on demand.
+    pub maps: HashMap<String, AssetPath<'static>>,
+    pub prefabs: HashMap<String, Handle<MgePrefab>>,
+    pub materials: HashMap<String, Handle<MgeMaterial>>,
+}
+
+/// A loaded map document.
+#[derive(Asset, TypePath, Debug)]
+pub struct MgeMap {
+    pub def: MapDef,
+    pub deps: Deps,
+}
+
+/// A loaded prefab document.
+#[derive(Asset, TypePath, Debug)]
+pub struct MgePrefab {
+    pub def: PrefabDef,
+    pub deps: Deps,
+}
+
+/// A loaded material document.
+#[derive(Asset, TypePath, Debug)]
+pub struct MgeMaterial {
+    pub def: MaterialDef,
+    /// Shared by every mesh using this material so bevy can batch them.
+    pub standard: Handle<StandardMaterial>,
+    /// Set for materials with their own shader, used instead of `standard`.
+    pub custom: Option<Handle<MgeShaderMaterial>>,
+}
+
+/// Handles of everything the entities of a document reference.
+#[derive(Debug, Default)]
+pub struct Deps {
+    pub scenes: HashMap<(AssetRef, u32), Handle<WorldAsset>>,
+    pub meshes: HashMap<(AssetRef, u32, u32), Handle<Mesh>>,
+    pub materials: HashMap<AssetRef, Handle<MgeMaterial>>,
+    pub prefabs: HashMap<AssetRef, Handle<MgePrefab>>,
+    pub images: HashMap<AssetRef, Handle<Image>>,
+}
+
+/// Something that can hand out asset handles, used to fill [`Deps`].
+pub trait DepLoader {
+    fn load_dep<A: Asset>(&mut self, path: AssetPath<'static>) -> Handle<A>;
+}
+
+impl DepLoader for LoadContext<'_> {
+    fn load_dep<A: Asset>(&mut self, path: AssetPath<'static>) -> Handle<A> {
+        self.load(path)
+    }
+}
+
+impl DepLoader for &AssetServer {
+    fn load_dep<A: Asset>(&mut self, path: AssetPath<'static>) -> Handle<A> {
+        self.load(path)
+    }
+}
+
+impl Deps {
+    /// Ids of every referenced asset.
+    pub fn ids(&self) -> impl Iterator<Item = UntypedAssetId> + '_ {
+        let scenes = self.scenes.values().map(|handle| handle.id().untyped());
+        let meshes = self.meshes.values().map(|handle| handle.id().untyped());
+        let materials = self.materials.values().map(|handle| handle.id().untyped());
+        let prefabs = self.prefabs.values().map(|handle| handle.id().untyped());
+        let images = self.images.values().map(|handle| handle.id().untyped());
+        scenes.chain(meshes).chain(materials).chain(prefabs).chain(images)
+    }
+
+    /// Loads everything `entities` reference, paths are relative to `root`.
+    pub fn collect(
+        entities: &[EntityDef],
+        root: &AssetPath<'static>,
+        ctx: &mut impl DepLoader,
+    ) -> Self {
+        let mut deps = Self::default();
+        for entity in entities {
+            for component in &entity.components {
+                deps.add(component, root, ctx);
+            }
+        }
+        deps
+    }
+
+    fn add(
+        &mut self,
+        component: &ComponentDef,
+        root: &AssetPath<'static>,
+        ctx: &mut impl DepLoader,
+    ) {
+        match component {
+            ComponentDef::Model(model) => {
+                self.scenes
+                    .entry((model.source.clone(), model.scene))
+                    .or_insert_with(|| {
+                        let label = GltfAssetLabel::Scene(model.scene as usize);
+                        ctx.load_dep(label.from_asset(resolve(root, &model.source)))
+                    });
+            }
+            ComponentDef::Mesh(mesh) => {
+                if let MeshShape::Asset {
+                    source,
+                    mesh: mesh_index,
+                    primitive,
+                } = &mesh.shape
+                {
+                    self.meshes
+                        .entry((source.clone(), *mesh_index, *primitive))
+                        .or_insert_with(|| {
+                            let label = GltfAssetLabel::Primitive {
+                                mesh: *mesh_index as usize,
+                                primitive: *primitive as usize,
+                            };
+                            ctx.load_dep(label.from_asset(resolve(root, source)))
+                        });
+                }
+                self.add_material(mesh.material.as_ref(), root, ctx);
+            }
+            ComponentDef::Sprite(sprite) => {
+                self.add_image(&sprite.image, root, ctx);
+                self.add_material(sprite.material.as_ref(), root, ctx);
+            }
+            ComponentDef::TilemapLayer(layer) => self.add_image(&layer.tileset, root, ctx),
+            ComponentDef::PrefabInstance(instance) => {
+                self.prefabs
+                    .entry(instance.prefab.clone())
+                    .or_insert_with(|| ctx.load_dep(resolve(root, &instance.prefab)));
+                for patch in &instance.overrides {
+                    if let OverridePatch::Component(component) = &patch.patch {
+                        self.add(component, root, ctx);
+                    }
+                }
+            }
+            ComponentDef::Collider(collider) => {
+                if let ColliderShape::ConvexHull { mesh: Some(source) }
+                | ColliderShape::Trimesh { mesh: Some(source) } = &collider.shape
+                {
+                    self.meshes
+                        .entry((source.clone(), 0, 0))
+                        .or_insert_with(|| {
+                            let label = GltfAssetLabel::Primitive {
+                                mesh: 0,
+                                primitive: 0,
+                            };
+                            ctx.load_dep(label.from_asset(resolve(root, source)))
+                        });
+                }
+            }
+            ComponentDef::Light(_) | ComponentDef::Camera(_) | ComponentDef::RigidBody(_) => {}
+        }
+    }
+
+    fn add_material(
+        &mut self,
+        material: Option<&AssetRef>,
+        root: &AssetPath<'static>,
+        ctx: &mut impl DepLoader,
+    ) {
+        if let Some(material) = material {
+            self.materials
+                .entry(material.clone())
+                .or_insert_with(|| ctx.load_dep(resolve(root, material)));
+        }
+    }
+
+    fn add_image(
+        &mut self,
+        image: &AssetRef,
+        root: &AssetPath<'static>,
+        ctx: &mut impl DepLoader,
+    ) {
+        self.images
+            .entry(image.clone())
+            .or_insert_with(|| ctx.load_dep(resolve(root, image)));
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum MgeLoadError {
+    #[error("failed to read document: {0}")]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Format(#[from] FormatError),
+}
+
+async fn read_document<D: Document>(reader: &mut dyn Reader) -> Result<D, MgeLoadError> {
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).await?;
+    Ok(D::decode(&bytes)?)
+}
+
+#[derive(TypePath, Default)]
+pub struct MgeWorldLoader;
+
+impl AssetLoader for MgeWorldLoader {
+    type Asset = MgeWorld;
+    type Settings = ();
+    type Error = MgeLoadError;
+
+    async fn load(
+        &self,
+        reader: &mut dyn Reader,
+        _settings: &(),
+        ctx: &mut LoadContext<'_>,
+    ) -> Result<MgeWorld, MgeLoadError> {
+        let def: WorldDef = read_document(reader).await?;
+        let root = world_root(ctx.path());
+        let maps = def
+            .maps
+            .iter()
+            .map(|map| (map.name.clone(), resolve(&root, &map.path)))
+            .collect();
+        let prefabs = def
+            .prefabs
+            .iter()
+            .map(|prefab| (prefab.name.clone(), ctx.load(resolve(&root, &prefab.path))))
+            .collect();
+        let materials = def
+            .materials
+            .iter()
+            .map(|material| {
+                (
+                    material.name.clone(),
+                    ctx.load(resolve(&root, &material.path)),
+                )
+            })
+            .collect();
+        Ok(MgeWorld {
+            def,
+            root,
+            maps,
+            prefabs,
+            materials,
+        })
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["world.ron", "world.bin"]
+    }
+}
+
+#[derive(TypePath, Default)]
+pub struct MgeMapLoader;
+
+impl AssetLoader for MgeMapLoader {
+    type Asset = MgeMap;
+    type Settings = ();
+    type Error = MgeLoadError;
+
+    async fn load(
+        &self,
+        reader: &mut dyn Reader,
+        _settings: &(),
+        ctx: &mut LoadContext<'_>,
+    ) -> Result<MgeMap, MgeLoadError> {
+        let def: MapDef = read_document(reader).await?;
+        let root = world_root(ctx.path());
+        let deps = Deps::collect(&def.entities, &root, ctx);
+        Ok(MgeMap { def, deps })
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["map.ron", "map.bin"]
+    }
+}
+
+#[derive(TypePath, Default)]
+pub struct MgePrefabLoader;
+
+impl AssetLoader for MgePrefabLoader {
+    type Asset = MgePrefab;
+    type Settings = ();
+    type Error = MgeLoadError;
+
+    async fn load(
+        &self,
+        reader: &mut dyn Reader,
+        _settings: &(),
+        ctx: &mut LoadContext<'_>,
+    ) -> Result<MgePrefab, MgeLoadError> {
+        let def: PrefabDef = read_document(reader).await?;
+        let root = world_root(ctx.path());
+        let deps = Deps::collect(&def.entities, &root, ctx);
+        Ok(MgePrefab { def, deps })
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["prefab.ron", "prefab.bin"]
+    }
+}
+
+#[derive(TypePath, Default)]
+pub struct MgeMaterialLoader;
+
+impl AssetLoader for MgeMaterialLoader {
+    type Asset = MgeMaterial;
+    type Settings = ();
+    type Error = MgeLoadError;
+
+    async fn load(
+        &self,
+        reader: &mut dyn Reader,
+        _settings: &(),
+        ctx: &mut LoadContext<'_>,
+    ) -> Result<MgeMaterial, MgeLoadError> {
+        let def: MaterialDef = read_document(reader).await?;
+        let root = world_root(ctx.path());
+        let base = def.base().clone();
+        let standard = ctx.labeled_asset_scope(STANDARD_MATERIAL_LABEL, |ctx| {
+            Ok::<_, MgeLoadError>(standard_material(&base, &root, ctx))
+        })?;
+        let custom = match &def {
+            MaterialDef::Standard(_) => None,
+            MaterialDef::Custom(custom) => Some(ctx.labeled_asset_scope(
+                SHADER_MATERIAL_LABEL,
+                |ctx| {
+                    let shader = ctx.load(resolve(&root, &custom.shader));
+                    let textures: Vec<Handle<Image>> = custom
+                        .textures
+                        .iter()
+                        .map(|slot| ctx.load(resolve(&root, &slot.texture)))
+                        .collect();
+                    Ok::<_, MgeLoadError>(MgeShaderMaterial {
+                        base: standard_material(&base, &root, ctx),
+                        extension: MgeShaderExt::new(
+                            shader,
+                            custom.params.iter().map(|param| param.value),
+                            textures,
+                        ),
+                    })
+                },
+            )?),
+        };
+        Ok(MgeMaterial {
+            def,
+            standard,
+            custom,
+        })
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["mat.ron", "mat.bin"]
+    }
+}
+
+fn standard_material(
+    def: &StandardMaterialDef,
+    root: &AssetPath<'static>,
+    ctx: &mut LoadContext<'_>,
+) -> StandardMaterial {
+    let mut color = |texture: &Option<AssetRef>| -> Option<Handle<Image>> {
+        texture
+            .as_ref()
+            .map(|texture| ctx.load(resolve(root, texture)))
+    };
+    let base_color_texture = color(&def.base_color_texture);
+    let emissive_texture = color(&def.emissive_texture);
+    // data textures must not be decoded as srgb
+    let mut linear = |texture: &Option<AssetRef>| -> Option<Handle<Image>> {
+        texture.as_ref().map(|texture| {
+            ctx.load_builder()
+                .with_settings(|settings: &mut ImageLoaderSettings| settings.is_srgb = false)
+                .load(resolve(root, texture))
+        })
+    };
+    StandardMaterial {
+        base_color: color_of(def.base_color),
+        base_color_texture,
+        emissive: linear_of(def.emissive),
+        emissive_texture,
+        metallic: def.metallic,
+        perceptual_roughness: def.perceptual_roughness,
+        metallic_roughness_texture: linear(&def.metallic_roughness_texture),
+        normal_map_texture: linear(&def.normal_map_texture),
+        occlusion_texture: linear(&def.occlusion_texture),
+        alpha_mode: match def.alpha_mode {
+            AlphaModeDef::Opaque => AlphaMode::Opaque,
+            AlphaModeDef::Mask(cutoff) => AlphaMode::Mask(cutoff),
+            AlphaModeDef::Blend => AlphaMode::Blend,
+            AlphaModeDef::Add => AlphaMode::Add,
+            AlphaModeDef::Multiply => AlphaMode::Multiply,
+        },
+        double_sided: def.double_sided,
+        cull_mode: if def.double_sided {
+            None
+        } else {
+            StandardMaterial::default().cull_mode
+        },
+        unlit: def.unlit,
+        ..default()
+    }
+}
+
+pub(crate) fn color_of(color: Rgba) -> Color {
+    Color::LinearRgba(linear_of(color))
+}
+
+pub(crate) fn linear_of(color: Rgba) -> LinearRgba {
+    let [red, green, blue, alpha] = color.0;
+    LinearRgba::new(red, green, blue, alpha)
+}

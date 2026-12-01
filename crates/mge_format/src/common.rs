@@ -1,0 +1,91 @@
+use bevy_math::{Quat, Vec3};
+use serde::{Deserialize, Serialize};
+
+/// Path of a file relative to the world root, always with forward slashes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct AssetRef(pub String);
+
+impl AssetRef {
+    pub fn new(path: impl Into<String>) -> Self {
+        Self(path.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for AssetRef {
+    fn from(path: &str) -> Self {
+        Self(path.to_owned())
+    }
+}
+
+/// Stable id of an entity inside a map or prefab.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct EntityId(pub u64);
+
+/// Linear RGBA color.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Rgba(pub [f32; 4]);
+
+impl Rgba {
+    pub const WHITE: Self = Self([1.0, 1.0, 1.0, 1.0]);
+    pub const BLACK: Self = Self([0.0, 0.0, 0.0, 1.0]);
+
+    pub const fn rgb(r: f32, g: f32, b: f32) -> Self {
+        Self([r, g, b, 1.0])
+    }
+}
+
+impl Default for Rgba {
+    fn default() -> Self {
+        Self::WHITE
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TransformDef {
+    pub translation: Vec3,
+    pub rotation: Quat,
+    pub scale: Vec3,
+}
+
+impl TransformDef {
+    pub const IDENTITY: Self = Self {
+        translation: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+
+    pub fn from_translation(translation: Vec3) -> Self {
+        Self {
+            translation,
+            ..Self::IDENTITY
+        }
+    }
+}
+
+impl Default for TransformDef {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+/// Free form value the game can read from an entity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PropertyValue {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(String),
+    Vec3(Vec3),
+    Color(Rgba),
+    Asset(AssetRef),
+}

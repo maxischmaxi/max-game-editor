@@ -1,0 +1,156 @@
+(
+    version: 1,
+    data: (
+        entities: [
+            (
+                id: 1,
+                name: "chassis",
+                parent: None,
+                transform: (
+                    translation: (0.0, 0.6, 0.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Mesh((
+                        shape: Cuboid(
+                            size: (1.8, 0.6, 4.0),
+                        ),
+                        material: Some("materials/paint.mat.ron"),
+                        cast_shadows: true,
+                    )),
+                    Collider((
+                        shape: Box(
+                            size: (1.8, 0.6, 4.0),
+                        ),
+                        offset: (
+                            translation: (0.0, 0.0, 0.0),
+                            rotation: (0.0, 0.0, 0.0, 1.0),
+                            scale: (1.0, 1.0, 1.0),
+                        ),
+                        sensor: false,
+                        friction: 0.5,
+                        restitution: 0.0,
+                        density: 1.0,
+                        layers: (
+                            memberships: 1,
+                            filters: 4294967295,
+                        ),
+                    )),
+                    RigidBody((
+                        kind: Dynamic,
+                        mass: Explicit(1200.0),
+                        linear_damping: 0.2,
+                        angular_damping: 1.0,
+                        gravity_scale: 1.0,
+                        locked_axes: (
+                            translation: (false, false, false),
+                            rotation: (false, false, false),
+                        ),
+                        ccd: false,
+                        initial_linear_velocity: (0.0, 0.0, 0.0),
+                        initial_angular_velocity: (0.0, 0.0, 0.0),
+                    )),
+                ],
+            ),
+            (
+                id: 2,
+                name: "wheel front left",
+                parent: Some(1),
+                transform: (
+                    translation: (-1.0, -0.25, -1.3),
+                    rotation: (0.0, 0.0, 0.70710677, 0.70710677),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [
+                    "wheel",
+                ],
+                properties: {},
+                components: [
+                    Mesh((
+                        shape: Cylinder(
+                            radius: 0.35,
+                            height: 0.25,
+                        ),
+                        material: Some("materials/rubber.mat.ron"),
+                        cast_shadows: true,
+                    )),
+                ],
+            ),
+            (
+                id: 3,
+                name: "wheel front right",
+                parent: Some(1),
+                transform: (
+                    translation: (1.0, -0.25, -1.3),
+                    rotation: (0.0, 0.0, 0.70710677, 0.70710677),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [
+                    "wheel",
+                ],
+                properties: {},
+                components: [
+                    Mesh((
+                        shape: Cylinder(
+                            radius: 0.35,
+                            height: 0.25,
+                        ),
+                        material: Some("materials/rubber.mat.ron"),
+                        cast_shadows: true,
+                    )),
+                ],
+            ),
+            (
+                id: 4,
+                name: "wheel rear left",
+                parent: Some(1),
+                transform: (
+                    translation: (-1.0, -0.25, 1.3),
+                    rotation: (0.0, 0.0, 0.70710677, 0.70710677),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [
+                    "wheel",
+                ],
+                properties: {},
+                components: [
+                    Mesh((
+                        shape: Cylinder(
+                            radius: 0.35,
+                            height: 0.25,
+                        ),
+                        material: Some("materials/rubber.mat.ron"),
+                        cast_shadows: true,
+                    )),
+                ],
+            ),
+            (
+                id: 5,
+                name: "wheel rear right",
+                parent: Some(1),
+                transform: (
+                    translation: (1.0, -0.25, 1.3),
+                    rotation: (0.0, 0.0, 0.70710677, 0.70710677),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [
+                    "wheel",
+                ],
+                properties: {},
+                components: [
+                    Mesh((
+                        shape: Cylinder(
+                            radius: 0.35,
+                            height: 0.25,
+                        ),
+                        material: Some("materials/rubber.mat.ron"),
+                        cast_shadows: true,
+                    )),
+                ],
+            ),
+        ],
+    ),
+)

@@ -1,0 +1,576 @@
+use std::borrow::Cow;
+
+use bevy::asset::{LoadState, RecursiveDependencyLoadState, UntypedAssetId};
+use bevy::ecs::system::SystemParam;
+use bevy::light::NotShadowCaster;
+use bevy::platform::collections::HashMap;
+use bevy::prelude::*;
+use bevy::world_serialization::WorldAssetRoot;
+use mge_format::{
+    ColliderShape, ComponentDef, EntityDef, EntityId, LightKind, MeshShape, OverridePatch,
+    PrefabInstanceDef, TransformDef,
+};
+
+use crate::assets::{Deps, MgeMap, MgeMaterial, MgePrefab, MgeWorld, color_of};
+use crate::components::*;
+use crate::{ActiveWorld, MgeSettings};
+
+/// Prefabs nested deeper than this are treated as a cycle.
+const MAX_PREFAB_DEPTH: u8 = 16;
+
+/// Shared meshes of primitive shapes, keyed by their exact parameters.
+#[derive(Resource, Default)]
+pub struct MeshCache {
+    meshes: HashMap<MeshKey, Handle<Mesh>>,
+    default_material: Option<Handle<StandardMaterial>>,
+}
+
+#[derive(PartialEq, Eq, Hash, Clone, Copy)]
+enum MeshKey {
+    Cuboid([u32; 3]),
+    Sphere(u32),
+    Capsule(u32, u32),
+    Cylinder(u32, u32),
+    Plane([u32; 2]),
+}
+
+#[derive(SystemParam)]
+pub(crate) struct Spawner<'w, 's> {
+    commands: Commands<'w, 's>,
+    server: Res<'w, AssetServer>,
+    prefabs: Res<'w, Assets<MgePrefab>>,
+    materials: Res<'w, Assets<MgeMaterial>>,
+    meshes: ResMut<'w, Assets<Mesh>>,
+    standard_materials: ResMut<'w, Assets<StandardMaterial>>,
+    cache: ResMut<'w, MeshCache>,
+}
+
+enum Readiness {
+    Waiting,
+    Ready,
+    Failed,
+}
+
+impl Spawner<'_, '_> {
+    /// A document is spawned once it and everything it references is loaded.
+    /// Broken references do not block it, they are skipped with a warning.
+    fn readiness(&self, id: impl Into<UntypedAssetId>) -> Readiness {
+        let id = id.into();
+        match self.server.get_load_state(id) {
+            Some(LoadState::Loaded) => {}
+            Some(LoadState::Failed(error)) => {
+                error!("failed to load document: {error}");
+                return Readiness::Failed;
+            }
+            // assets added by hand have no load state
+            None => return Readiness::Ready,
+            _ => return Readiness::Waiting,
+        }
+        match self.server.recursive_dependency_load_state(id) {
+            RecursiveDependencyLoadState::Loaded => Readiness::Ready,
+            RecursiveDependencyLoadState::Failed(error) => {
+                warn!("document has a broken reference: {error}");
+                Readiness::Ready
+            }
+            _ => Readiness::Waiting,
+        }
+    }
+
+    /// Documents built by hand are not tracked by the asset server, so their
+    /// references have to be checked one by one.
+    fn deps_ready(&self, deps: &Deps) -> bool {
+        deps.ids().all(|id| {
+            self.server.is_loaded_with_dependencies(id)
+                || matches!(self.server.get_load_state(id), Some(LoadState::Failed(_)))
+                || matches!(
+                    self.server.recursive_dependency_load_state(id),
+                    RecursiveDependencyLoadState::Failed(_)
+                )
+        })
+    }
+
+    fn spawn_entities(&mut self, parent: Entity, entities: &[EntityDef], deps: &Deps, depth: u8) {
+        let ids: HashMap<EntityId, Entity> = entities
+            .iter()
+            .map(|def| (def.id, self.commands.spawn_empty().id()))
+            .collect();
+        for def in entities {
+            let entity = ids[&def.id];
+            let parent = def
+                .parent
+                .and_then(|parent| ids.get(&parent).copied())
+                .unwrap_or(parent);
+            self.commands.entity(entity).insert((
+                Name::new(def.name.clone()),
+                transform_of(&def.transform),
+                Visibility::default(),
+                MgeEntity { id: def.id },
+                ChildOf(parent),
+            ));
+            if !def.tags.is_empty() {
+                self.commands.entity(entity).insert(Tags(def.tags.clone()));
+            }
+            if !def.properties.is_empty() {
+                self.commands
+                    .entity(entity)
+                    .insert(Properties(def.properties.clone()));
+            }
+            // colliders go first, the physics bridges look at them when the body is added
+            let colliders: Vec<_> = def
+                .components
+                .iter()
+                .filter_map(|component| match component {
+                    ComponentDef::Collider(collider) => Some(collider.clone()),
+                    _ => None,
+                })
+                .collect();
+            if !colliders.is_empty() {
+                let meshes: HashMap<_, _> = colliders
+                    .iter()
+                    .filter_map(|collider| match &collider.shape {
+                        ColliderShape::ConvexHull { mesh: Some(source) }
+                        | ColliderShape::Trimesh { mesh: Some(source) } => deps
+                            .meshes
+                            .get(&(source.clone(), 0, 0))
+                            .map(|handle| (source.clone(), handle.clone())),
+                        _ => None,
+                    })
+                    .collect();
+                let mut commands = self.commands.entity(entity);
+                if !meshes.is_empty() {
+                    commands.insert(ColliderMeshes(meshes));
+                }
+                commands.insert(MgeColliders(colliders));
+            }
+            for component in &def.components {
+                self.insert_component(entity, component, deps, depth);
+            }
+        }
+    }
+
+    fn insert_component(
+        &mut self,
+        entity: Entity,
+        component: &ComponentDef,
+        deps: &Deps,
+        depth: u8,
+    ) {
+        match component {
+            ComponentDef::Model(model) => {
+                if let Some(scene) = deps.scenes.get(&(model.source.clone(), model.scene)) {
+                    self.commands
+                        .entity(entity)
+                        .insert(WorldAssetRoot(scene.clone()));
+                }
+            }
+            ComponentDef::Mesh(mesh) => {
+                let Some(handle) = self.mesh(&mesh.shape, deps) else {
+                    return;
+                };
+                let (standard, custom) = mesh
+                    .material
+                    .as_ref()
+                    .and_then(|material| deps.materials.get(material))
+                    .and_then(|material| self.materials.get(material))
+                    .map(|material| (Some(material.standard.clone()), material.custom.clone()))
+                    .unwrap_or_default();
+                let standard = standard.unwrap_or_else(|| self.default_material());
+                let mut commands = self.commands.entity(entity);
+                commands.insert(Mesh3d(handle));
+                match custom {
+                    Some(custom) => commands.insert(MeshMaterial3d(custom)),
+                    None => commands.insert(MeshMaterial3d(standard)),
+                };
+                if !mesh.cast_shadows {
+                    commands.insert(NotShadowCaster);
+                }
+            }
+            ComponentDef::Light(light) => {
+                let color = color_of(light.color);
+                let mut commands = self.commands.entity(entity);
+                match light.kind {
+                    LightKind::Directional { illuminance } => commands.insert(DirectionalLight {
+                        color,
+                        illuminance,
+                        shadow_maps_enabled: light.shadows,
+                        ..default()
+                    }),
+                    LightKind::Point { intensity, range } => commands.insert(PointLight {
+                        color,
+                        intensity,
+                        range,
+                        shadow_maps_enabled: light.shadows,
+                        ..default()
+                    }),
+                    LightKind::Spot {
+                        intensity,
+                        range,
+                        inner_angle,
+                        outer_angle,
+                    } => commands.insert(SpotLight {
+                        color,
+                        intensity,
+                        range,
+                        inner_angle,
+                        outer_angle,
+                        shadow_maps_enabled: light.shadows,
+                        ..default()
+                    }),
+                };
+            }
+            ComponentDef::Camera(camera) => {
+                self.commands
+                    .entity(entity)
+                    .insert(MgeCamera(*camera));
+            }
+            ComponentDef::RigidBody(body) => {
+                self.commands
+                    .entity(entity)
+                    .insert(MgeRigidBody(*body));
+            }
+            ComponentDef::PrefabInstance(instance) => {
+                self.commands
+                    .entity(entity)
+                    .insert(PrefabInstance(instance.prefab.clone()));
+                self.spawn_instance(entity, instance, deps, depth);
+            }
+            // collected per entity by the caller
+            ComponentDef::Collider(_) => {}
+            ComponentDef::Sprite(sprite) => {
+                let Some(image) = deps.images.get(&sprite.image) else {
+                    warn!("sprite image {:?} is missing", sprite.image.as_str());
+                    return;
+                };
+                self.commands.entity(entity).insert(Sprite {
+                    image: image.clone(),
+                    color: color_of(sprite.color),
+                    custom_size: sprite.size,
+                    flip_x: sprite.flip_x,
+                    flip_y: sprite.flip_y,
+                    ..default()
+                });
+            }
+            ComponentDef::TilemapLayer(layer) => {
+                let Some(tileset) = deps.images.get(&layer.tileset) else {
+                    warn!("tileset {:?} is missing", layer.tileset.as_str());
+                    return;
+                };
+                self.commands.entity(entity).insert(MgeTilemapLayer {
+                    def: layer.clone(),
+                    tileset: tileset.clone(),
+                });
+            }
+        }
+    }
+
+    fn spawn_instance(
+        &mut self,
+        entity: Entity,
+        instance: &PrefabInstanceDef,
+        deps: &Deps,
+        depth: u8,
+    ) {
+        if depth >= MAX_PREFAB_DEPTH {
+            error!(
+                "prefab {:?} is nested too deep, is it recursive?",
+                instance.prefab
+            );
+            return;
+        }
+        let Some(handle) = deps.prefabs.get(&instance.prefab) else {
+            return;
+        };
+        // the handle clone keeps the borrow of the asset collection short
+        let prefabs = Res::clone(&self.prefabs);
+        let Some(prefab) = prefabs.get(handle) else {
+            warn!("prefab {:?} is not loaded", instance.prefab);
+            return;
+        };
+        let entities = with_overrides(&prefab.def.entities, instance);
+        // overrides may reference assets only the instantiating document knows
+        let merged;
+        let deps = if instance.overrides.is_empty() {
+            &prefab.deps
+        } else {
+            merged = merge_deps(&prefab.deps, deps);
+            &merged
+        };
+        self.spawn_entities(entity, &entities, deps, depth + 1);
+    }
+
+    fn mesh(&mut self, shape: &MeshShape, deps: &Deps) -> Option<Handle<Mesh>> {
+        let (key, mesh): (MeshKey, fn(&MeshShape) -> Mesh) = match *shape {
+            MeshShape::Asset {
+                ref source,
+                mesh,
+                primitive,
+            } => return deps.meshes.get(&(source.clone(), mesh, primitive)).cloned(),
+            MeshShape::Cuboid { size } => (
+                MeshKey::Cuboid(size.to_array().map(f32::to_bits)),
+                build_mesh,
+            ),
+            MeshShape::Sphere { radius } => (MeshKey::Sphere(radius.to_bits()), build_mesh),
+            MeshShape::Capsule { radius, height } => (
+                MeshKey::Capsule(radius.to_bits(), height.to_bits()),
+                build_mesh,
+            ),
+            MeshShape::Cylinder { radius, height } => (
+                MeshKey::Cylinder(radius.to_bits(), height.to_bits()),
+                build_mesh,
+            ),
+            MeshShape::Plane { size } => (
+                MeshKey::Plane(size.to_array().map(f32::to_bits)),
+                build_mesh,
+            ),
+        };
+        let meshes = &mut self.meshes;
+        Some(
+            self.cache
+                .meshes
+                .entry(key)
+                .or_insert_with(|| meshes.add(mesh(shape)))
+                .clone(),
+        )
+    }
+
+    fn default_material(&mut self) -> Handle<StandardMaterial> {
+        let materials = &mut self.standard_materials;
+        self.cache
+            .default_material
+            .get_or_insert_with(|| materials.add(StandardMaterial::default()))
+            .clone()
+    }
+}
+
+fn build_mesh(shape: &MeshShape) -> Mesh {
+    match *shape {
+        MeshShape::Cuboid { size } => Cuboid::from_size(size).into(),
+        MeshShape::Sphere { radius } => Sphere::new(radius).into(),
+        // height is the full height including both caps
+        MeshShape::Capsule { radius, height } => {
+            Capsule3d::new(radius, (height - 2.0 * radius).max(0.0)).into()
+        }
+        MeshShape::Cylinder { radius, height } => Cylinder::new(radius, height).into(),
+        MeshShape::Plane { size } => Plane3d::default().mesh().size(size.x, size.y).into(),
+        MeshShape::Asset { .. } => unreachable!("asset meshes are loaded, not built"),
+    }
+}
+
+pub(crate) fn transform_of(def: &TransformDef) -> Transform {
+    Transform {
+        translation: def.translation,
+        rotation: def.rotation,
+        scale: def.scale,
+    }
+}
+
+/// Entities of a prefab with the overrides of one instance applied.
+fn with_overrides<'a>(
+    entities: &'a [EntityDef],
+    instance: &PrefabInstanceDef,
+) -> Cow<'a, [EntityDef]> {
+    if instance.overrides.is_empty() {
+        return Cow::Borrowed(entities);
+    }
+    let mut entities = entities.to_vec();
+    for patch in &instance.overrides {
+        let Some(entity) = entities.iter_mut().find(|entity| entity.id == patch.target) else {
+            continue;
+        };
+        match &patch.patch {
+            OverridePatch::Transform(transform) => entity.transform = *transform,
+            OverridePatch::Property(key, value) => {
+                entity.properties.insert(key.clone(), value.clone());
+            }
+            // replaces the first component of the same kind
+            OverridePatch::Component(component) => {
+                let kind = std::mem::discriminant(component);
+                match entity
+                    .components
+                    .iter_mut()
+                    .find(|own| std::mem::discriminant(*own) == kind)
+                {
+                    Some(own) => *own = component.clone(),
+                    None => entity.components.push(component.clone()),
+                }
+            }
+        }
+    }
+    Cow::Owned(entities)
+}
+
+fn merge_deps(base: &Deps, extra: &Deps) -> Deps {
+    fn merge<K: Clone + Eq + std::hash::Hash, V: Clone>(
+        base: &HashMap<K, V>,
+        extra: &HashMap<K, V>,
+    ) -> HashMap<K, V> {
+        let mut merged = extra.clone();
+        merged.extend(base.iter().map(|(key, value)| (key.clone(), value.clone())));
+        merged
+    }
+    Deps {
+        scenes: merge(&base.scenes, &extra.scenes),
+        meshes: merge(&base.meshes, &extra.meshes),
+        materials: merge(&base.materials, &extra.materials),
+        prefabs: merge(&base.prefabs, &extra.prefabs),
+        images: merge(&base.images, &extra.images),
+    }
+}
+
+pub(crate) fn spawn_maps(
+    mut spawner: Spawner,
+    maps: Res<Assets<MgeMap>>,
+    settings: Res<MgeSettings>,
+    roots: Query<(Entity, &MapRoot), (Without<MgeSpawned>, Without<MgeFailed>)>,
+) {
+    for (entity, root) in &roots {
+        match spawner.readiness(&root.0) {
+            Readiness::Waiting => continue,
+            Readiness::Failed => {
+                spawner.commands.entity(entity).insert(MgeFailed);
+                continue;
+            }
+            Readiness::Ready => {}
+        }
+        let Some(map) = maps.get(&root.0) else {
+            continue;
+        };
+        if !spawner.deps_ready(&map.deps) {
+            continue;
+        }
+        spawner.spawn_entities(entity, &map.def.entities, &map.deps, 0);
+        let map_settings = &map.def.settings;
+        if settings.apply_map_settings {
+            spawner
+                .commands
+                .insert_resource(ClearColor(color_of(map_settings.clear_color)));
+            spawner.commands.insert_resource(GlobalAmbientLight {
+                color: color_of(map_settings.ambient_color),
+                brightness: map_settings.ambient_brightness,
+                ..default()
+            });
+        }
+        spawner.commands.entity(entity).insert((
+            MgeSpawned,
+            MapInfo {
+                kind: map.def.kind,
+                settings: *map_settings,
+            },
+        ));
+        spawner.commands.trigger(MapReady { entity });
+    }
+}
+
+pub(crate) fn spawn_prefabs(
+    mut spawner: Spawner,
+    roots: Query<(Entity, &PrefabRoot), (Without<MgeSpawned>, Without<MgeFailed>)>,
+) {
+    for (entity, root) in &roots {
+        match spawner.readiness(&root.0) {
+            Readiness::Waiting => continue,
+            Readiness::Failed => {
+                spawner.commands.entity(entity).insert(MgeFailed);
+                continue;
+            }
+            Readiness::Ready => {}
+        }
+        let prefabs = Res::clone(&spawner.prefabs);
+        let Some(prefab) = prefabs.get(&root.0) else {
+            continue;
+        };
+        if !spawner.deps_ready(&prefab.deps) {
+            continue;
+        }
+        spawner.spawn_entities(entity, &prefab.def.entities, &prefab.deps, 0);
+        spawner.commands.entity(entity).insert(MgeSpawned);
+        spawner.commands.trigger(PrefabReady { entity });
+    }
+}
+
+/// Turns by-name roots into handle roots once the active world is loaded.
+pub(crate) fn resolve_names(
+    mut commands: Commands,
+    active: Option<Res<ActiveWorld>>,
+    worlds: Res<Assets<MgeWorld>>,
+    server: Res<AssetServer>,
+    maps: Query<(Entity, &MapByName), (Without<MapRoot>, Without<MgeFailed>)>,
+    prefabs: Query<(Entity, &PrefabByName), (Without<PrefabRoot>, Without<MgeFailed>)>,
+) {
+    if maps.is_empty() && prefabs.is_empty() {
+        return;
+    }
+    let Some(active) = active else {
+        return;
+    };
+    let Some(world) = worlds.get(&active.0) else {
+        if let Some(LoadState::Failed(error)) = server.get_load_state(&active.0) {
+            error!("failed to load world: {error}");
+            for entity in maps.iter().map(|(entity, _)| entity) {
+                commands.entity(entity).insert(MgeFailed);
+            }
+            for entity in prefabs.iter().map(|(entity, _)| entity) {
+                commands.entity(entity).insert(MgeFailed);
+            }
+        }
+        return;
+    };
+    for (entity, name) in &maps {
+        if let Some(path) = world.maps.get(&name.0) {
+            commands
+                .entity(entity)
+                .insert(MapRoot(server.load(path.clone())));
+        } else {
+            error!("world {:?} has no map {:?}", world.def.name, name.0);
+            commands.entity(entity).insert(MgeFailed);
+        }
+    }
+    for (entity, name) in &prefabs {
+        if let Some(handle) = world.prefabs.get(&name.0) {
+            commands.entity(entity).insert(PrefabRoot(handle.clone()));
+        } else {
+            error!("world {:?} has no prefab {:?}", world.def.name, name.0);
+            commands.entity(entity).insert(MgeFailed);
+        }
+    }
+}
+
+/// Respawns roots whose document changed on disk.
+pub(crate) fn respawn_modified(
+    mut commands: Commands,
+    mut map_events: MessageReader<AssetEvent<MgeMap>>,
+    mut prefab_events: MessageReader<AssetEvent<MgePrefab>>,
+    maps: Query<(Entity, &MapRoot), With<MgeSpawned>>,
+    prefabs: Query<(Entity, &PrefabRoot), With<MgeSpawned>>,
+) {
+    let mut respawn = |entity: Entity| {
+        commands
+            .entity(entity)
+            .despawn_children()
+            .remove::<MgeSpawned>();
+    };
+    let prefab_changed = prefab_events
+        .read()
+        .filter_map(|event| match event {
+            AssetEvent::Modified { id } => Some(*id),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    for (entity, root) in &prefabs {
+        if prefab_changed.contains(&root.0.id()) {
+            respawn(entity);
+        }
+    }
+    let map_changed = map_events
+        .read()
+        .filter_map(|event| match event {
+            AssetEvent::Modified { id } => Some(*id),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    for (entity, root) in &maps {
+        // maps may contain instances of a changed prefab
+        if !prefab_changed.is_empty() || map_changed.contains(&root.0.id()) {
+            respawn(entity);
+        }
+    }
+}

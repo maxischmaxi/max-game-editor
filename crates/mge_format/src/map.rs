@@ -1,0 +1,56 @@
+use bevy_math::Vec3;
+use serde::{Deserialize, Serialize};
+
+use crate::{Document, DocumentKind, EntityDef, EntityId, Rgba};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MapKind {
+    D2,
+    #[default]
+    D3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MapSettings {
+    pub clear_color: Rgba,
+    pub ambient_color: Rgba,
+    pub ambient_brightness: f32,
+    pub gravity: Vec3,
+}
+
+impl Default for MapSettings {
+    fn default() -> Self {
+        Self {
+            clear_color: Rgba::rgb(0.1, 0.1, 0.12),
+            ambient_color: Rgba::WHITE,
+            ambient_brightness: 80.0,
+            gravity: Vec3::new(0.0, -9.81, 0.0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct MapDef {
+    #[serde(default)]
+    pub kind: MapKind,
+    #[serde(default)]
+    pub settings: MapSettings,
+    #[serde(default)]
+    pub entities: Vec<EntityDef>,
+}
+
+impl MapDef {
+    /// Smallest id not used by any entity yet.
+    pub fn next_entity_id(&self) -> EntityId {
+        next_entity_id(&self.entities)
+    }
+}
+
+pub fn next_entity_id(entities: &[EntityDef]) -> EntityId {
+    EntityId(entities.iter().map(|e| e.id.0 + 1).max().unwrap_or(1))
+}
+
+impl Document for MapDef {
+    const KIND: DocumentKind = DocumentKind::Map;
+}

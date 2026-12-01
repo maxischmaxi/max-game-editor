@@ -1,0 +1,26 @@
+//! Data types of the world format shared by the editor and the runtime.
+//!
+//! Every file is a [`Document`] that can be stored as RON (editable, diffable)
+//! or as a compact binary (export). Binary files are not self describing, so
+//! fields must never be skipped during serialization.
+
+mod common;
+mod entity;
+mod io;
+mod map;
+mod material;
+mod physics;
+mod refs;
+mod world;
+
+pub use common::*;
+pub use entity::*;
+pub use io::*;
+pub use map::*;
+pub use material::*;
+pub use physics::*;
+pub use refs::*;
+pub use world::*;
+
+/// Bumped on every breaking change of the format.
+pub const FORMAT_VERSION: u32 = 1;

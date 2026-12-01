@@ -1,0 +1,23 @@
+[package]
+name = "mge_editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mge_format.workspace = true
+mge_runtime.workspace = true
+bevy = { workspace = true, features = [
+    "default",
+    "file_watcher",
+    "bevy_dev_tools",
+    "render_dev_tools",
+    "mesh_picking",
+] }
+bevy_egui.workspace = true
+egui_dock.workspace = true
+egui-phosphor.workspace = true
+rfd.workspace = true
+
+[lints]
+workspace = true

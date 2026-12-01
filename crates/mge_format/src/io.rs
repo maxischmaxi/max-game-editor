@@ -1,0 +1,113 @@
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::FORMAT_VERSION;
+
+/// First bytes of every binary document.
+pub const MAGIC: [u8; 4] = *b"MGE\0";
+const HEADER_LEN: usize = MAGIC.len() + 1 + 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DocumentKind {
+    World = 1,
+    Map = 2,
+    Prefab = 3,
+    Material = 4,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum FormatError {
+    #[error("unsupported format version {found}, expected {expected}")]
+    Version { found: u32, expected: u32 },
+    #[error("binary document is truncated")]
+    Truncated,
+    #[error("binary document has kind {found}, expected {expected:?}")]
+    Kind { found: u8, expected: DocumentKind },
+    #[error("invalid ron: {0}")]
+    Ron(#[from] ron::error::SpannedError),
+    #[error("failed to write ron: {0}")]
+    RonWrite(#[from] ron::Error),
+    #[error("invalid binary document: {0}")]
+    Binary(#[from] postcard::Error),
+}
+
+#[derive(Serialize)]
+struct VersionedRef<'a, T> {
+    version: u32,
+    data: &'a T,
+}
+
+#[derive(Deserialize)]
+struct Versioned<T> {
+    version: u32,
+    data: T,
+}
+
+/// A top level file of the format.
+pub trait Document: Serialize + DeserializeOwned + Sized {
+    const KIND: DocumentKind;
+
+    fn to_ron(&self) -> Result<String, FormatError> {
+        let config = ron::ser::PrettyConfig::new().struct_names(false);
+        let doc = VersionedRef {
+            version: FORMAT_VERSION,
+            data: self,
+        };
+        Ok(ron::ser::to_string_pretty(&doc, config)?)
+    }
+
+    fn from_ron(text: &str) -> Result<Self, FormatError> {
+        let doc: Versioned<Self> = ron::from_str(text)?;
+        check_version(doc.version)?;
+        Ok(doc.data)
+    }
+
+    fn to_bytes(&self) -> Result<Vec<u8>, FormatError> {
+        let mut out = Vec::with_capacity(256);
+        out.extend_from_slice(&MAGIC);
+        out.push(Self::KIND as u8);
+        out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+        Ok(postcard::to_extend(self, out)?)
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Result<Self, FormatError> {
+        if bytes.len() < HEADER_LEN || bytes[..MAGIC.len()] != MAGIC {
+            return Err(FormatError::Truncated);
+        }
+        let kind = bytes[MAGIC.len()];
+        if kind != Self::KIND as u8 {
+            return Err(FormatError::Kind {
+                found: kind,
+                expected: Self::KIND,
+            });
+        }
+        let version = u32::from_le_bytes(bytes[MAGIC.len() + 1..HEADER_LEN].try_into().unwrap());
+        check_version(version)?;
+        Ok(postcard::from_bytes(&bytes[HEADER_LEN..])?)
+    }
+
+    /// Reads either encoding, detected by the magic bytes.
+    fn decode(bytes: &[u8]) -> Result<Self, FormatError> {
+        if is_binary(bytes) {
+            Self::from_bytes(bytes)
+        } else {
+            let text = std::str::from_utf8(bytes).map_err(|_| FormatError::Truncated)?;
+            Self::from_ron(text)
+        }
+    }
+}
+
+pub fn is_binary(bytes: &[u8]) -> bool {
+    bytes.starts_with(&MAGIC)
+}
+
+fn check_version(found: u32) -> Result<(), FormatError> {
+    if found == FORMAT_VERSION {
+        Ok(())
+    } else {
+        Err(FormatError::Version {
+            found,
+            expected: FORMAT_VERSION,
+        })
+    }
+}

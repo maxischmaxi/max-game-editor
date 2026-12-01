@@ -1,0 +1,101 @@
+//! World editor. Usage: `mge_editor [project folder or world file]`, without
+//! a project the start window with the recent projects opens.
+
+mod camera;
+mod export;
+mod history;
+mod import;
+mod launcher;
+mod preview;
+mod project;
+mod recent;
+mod state;
+mod theme;
+mod ui;
+
+use std::path::PathBuf;
+
+use bevy::{
+    asset::io::AssetSourceBuilder, dev_tools::infinite_grid::InfiniteGridPlugin,
+    gizmos::transform_gizmo::TransformGizmoPlugin, picking::mesh_picking::MeshPickingPlugin,
+    prelude::*,
+};
+use bevy_egui::{EguiGlobalSettings, EguiPlugin};
+use mge_runtime::MgePlugin;
+
+use crate::{project::Project, state::Editor};
+
+/// Asset source the project folder is mounted as.
+pub const PROJECT_SOURCE: &str = "project";
+
+fn main() {
+    let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) else {
+        launcher::run();
+        return;
+    };
+    let project = match Project::open(&path) {
+        Ok(project) => project,
+        Err(error) => {
+            eprintln!("could not open {}: {error}", path.display());
+            std::process::exit(1);
+        }
+    };
+    // bakes the project without opening a window
+    if std::env::args().nth(2).as_deref() == Some("--export") {
+        let Some(target) = std::env::args_os().nth(3).map(PathBuf::from) else {
+            eprintln!("--export needs a folder");
+            std::process::exit(2);
+        };
+        match export::export(&project, &target) {
+            Ok(report) => println!("{}", report.summary()),
+            Err(error) => {
+                eprintln!("export failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    recent::remember(&project.root);
+    let root = project.root.to_string_lossy().into_owned();
+    let title = format!("mge editor - {}", project.world.name);
+
+    let mut editor = Editor::new(project);
+    // optional name of the map to start with
+    if let Some(name) = std::env::args().nth(2) {
+        match editor.project.maps.iter().position(|map| map.name == name) {
+            Some(index) => editor.active_map = index,
+            None => eprintln!("no map named {name:?}, opening the first one"),
+        }
+    }
+
+    let mut app = App::new();
+    // has to happen before the asset plugin is added
+    app.register_asset_source(
+        PROJECT_SOURCE,
+        AssetSourceBuilder::platform_default(&root, None),
+    );
+    app.add_plugins((
+        DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title,
+                ..default()
+            }),
+            // closing asks first when there are unsaved changes
+            close_when_requested: false,
+            ..default()
+        }),
+        MeshPickingPlugin,
+        TransformGizmoPlugin,
+        InfiniteGridPlugin,
+        EguiPlugin::default(),
+        MgePlugin::default(),
+    ))
+    // the egui camera is spawned by the editor itself
+    .insert_resource(EguiGlobalSettings {
+        auto_create_primary_context: false,
+        ..default()
+    })
+    .insert_resource(editor)
+    .add_plugins((camera::plugin, preview::plugin, import::plugin, export::plugin, ui::plugin))
+    .run();
+}

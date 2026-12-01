@@ -1,0 +1,353 @@
+(
+    version: 1,
+    data: (
+        kind: D3,
+        settings: (
+            clear_color: (0.45, 0.65, 0.9, 1.0),
+            ambient_color: (1.0, 1.0, 1.0, 1.0),
+            ambient_brightness: 80.0,
+            gravity: (0.0, -9.81, 0.0),
+        ),
+        entities: [
+            (
+                id: 1,
+                name: "ground",
+                parent: None,
+                transform: (
+                    translation: (-0.0, -0.1, -0.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Mesh((
+                        shape: Cuboid(
+                            size: (40.0, 0.2, 40.0),
+                        ),
+                        material: Some("materials/grass.mat.ron"),
+                        cast_shadows: true,
+                    )),
+                    Collider((
+                        shape: Box(
+                            size: (40.0, 0.2, 40.0),
+                        ),
+                        offset: (
+                            translation: (0.0, 0.0, 0.0),
+                            rotation: (0.0, 0.0, 0.0, 1.0),
+                            scale: (1.0, 1.0, 1.0),
+                        ),
+                        sensor: false,
+                        friction: 0.5,
+                        restitution: 0.0,
+                        density: 1.0,
+                        layers: (
+                            memberships: 1,
+                            filters: 4294967295,
+                        ),
+                    )),
+                    RigidBody((
+                        kind: Static,
+                        mass: Auto,
+                        linear_damping: 0.0,
+                        angular_damping: 0.0,
+                        gravity_scale: 1.0,
+                        locked_axes: (
+                            translation: (false, false, false),
+                            rotation: (false, false, false),
+                        ),
+                        ccd: false,
+                        initial_linear_velocity: (0.0, 0.0, 0.0),
+                        initial_angular_velocity: (0.0, 0.0, 0.0),
+                    )),
+                ],
+            ),
+            (
+                id: 2,
+                name: "sun",
+                parent: None,
+                transform: (
+                    translation: (0.0, 0.0, 0.0),
+                    rotation: (-0.41553843, 0.26610032, 0.12854111, 0.86023),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Light((
+                        kind: Directional(
+                            illuminance: 10000.0,
+                        ),
+                        color: (1.0, 1.0, 1.0, 1.0),
+                        shadows: true,
+                    )),
+                ],
+            ),
+            (
+                id: 3,
+                name: "camera",
+                parent: None,
+                transform: (
+                    translation: (0.0, 7.0, 16.0),
+                    rotation: (-0.19866933, 0.0, 0.0, 0.9800666),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Camera(Perspective(
+                        fov_y: 0.9,
+                    )),
+                ],
+            ),
+            (
+                id: 4,
+                name: "ball",
+                parent: None,
+                transform: (
+                    translation: (-4.0, 6.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Mesh((
+                        shape: Sphere(
+                            radius: 0.6,
+                        ),
+                        material: Some("materials/paint.mat.ron"),
+                        cast_shadows: true,
+                    )),
+                    Collider((
+                        shape: Sphere(
+                            radius: 0.6,
+                        ),
+                        offset: (
+                            translation: (0.0, 0.0, 0.0),
+                            rotation: (0.0, 0.0, 0.0, 1.0),
+                            scale: (1.0, 1.0, 1.0),
+                        ),
+                        sensor: false,
+                        friction: 0.5,
+                        restitution: 0.8,
+                        density: 1.0,
+                        layers: (
+                            memberships: 1,
+                            filters: 4294967295,
+                        ),
+                    )),
+                    RigidBody((
+                        kind: Dynamic,
+                        mass: Auto,
+                        linear_damping: 0.0,
+                        angular_damping: 0.0,
+                        gravity_scale: 1.0,
+                        locked_axes: (
+                            translation: (false, false, false),
+                            rotation: (false, false, false),
+                        ),
+                        ccd: false,
+                        initial_linear_velocity: (0.0, 0.0, 0.0),
+                        initial_angular_velocity: (0.0, 0.0, 0.0),
+                    )),
+                ],
+            ),
+            (
+                id: 5,
+                name: "pillar",
+                parent: None,
+                transform: (
+                    translation: (5.0, 1.5, -3.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Mesh((
+                        shape: Cylinder(
+                            radius: 0.5,
+                            height: 3.0,
+                        ),
+                        material: Some("materials/stripes.mat.ron"),
+                        cast_shadows: true,
+                    )),
+                    Collider((
+                        shape: Cylinder(
+                            radius: 0.5,
+                            height: 3.0,
+                        ),
+                        offset: (
+                            translation: (0.0, 0.0, 0.0),
+                            rotation: (0.0, 0.0, 0.0, 1.0),
+                            scale: (1.0, 1.0, 1.0),
+                        ),
+                        sensor: false,
+                        friction: 0.5,
+                        restitution: 0.0,
+                        density: 1.0,
+                        layers: (
+                            memberships: 1,
+                            filters: 4294967295,
+                        ),
+                    )),
+                    RigidBody((
+                        kind: Static,
+                        mass: Auto,
+                        linear_damping: 0.0,
+                        angular_damping: 0.0,
+                        gravity_scale: 1.0,
+                        locked_axes: (
+                            translation: (false, false, false),
+                            rotation: (false, false, false),
+                        ),
+                        ccd: false,
+                        initial_linear_velocity: (0.0, 0.0, 0.0),
+                        initial_angular_velocity: (0.0, 0.0, 0.0),
+                    )),
+                ],
+            ),
+            (
+                id: 6,
+                name: "trigger zone",
+                parent: None,
+                transform: (
+                    translation: (0.0, 1.0, -8.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Collider((
+                        shape: Box(
+                            size: (4.0, 2.0, 4.0),
+                        ),
+                        offset: (
+                            translation: (0.0, 0.0, 0.0),
+                            rotation: (0.0, 0.0, 0.0, 1.0),
+                            scale: (1.0, 1.0, 1.0),
+                        ),
+                        sensor: true,
+                        friction: 0.5,
+                        restitution: 0.0,
+                        density: 1.0,
+                        layers: (
+                            memberships: 1,
+                            filters: 4294967295,
+                        ),
+                    )),
+                ],
+            ),
+            (
+                id: 7,
+                name: "crate 0",
+                parent: None,
+                transform: (
+                    translation: (-1.0, 0.5, -4.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    PrefabInstance((
+                        prefab: "prefabs/crate.prefab.ron",
+                        overrides: [],
+                    )),
+                ],
+            ),
+            (
+                id: 8,
+                name: "crate 1",
+                parent: None,
+                transform: (
+                    translation: (0.049999952, 0.5, -4.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    PrefabInstance((
+                        prefab: "prefabs/crate.prefab.ron",
+                        overrides: [],
+                    )),
+                ],
+            ),
+            (
+                id: 9,
+                name: "crate 2",
+                parent: None,
+                transform: (
+                    translation: (1.0999999, 0.5, -4.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    PrefabInstance((
+                        prefab: "prefabs/crate.prefab.ron",
+                        overrides: [],
+                    )),
+                ],
+            ),
+            (
+                id: 10,
+                name: "crate 3",
+                parent: None,
+                transform: (
+                    translation: (-1.0, 1.51, -4.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    PrefabInstance((
+                        prefab: "prefabs/crate.prefab.ron",
+                        overrides: [],
+                    )),
+                ],
+            ),
+            (
+                id: 11,
+                name: "crate 4",
+                parent: None,
+                transform: (
+                    translation: (0.049999952, 1.51, -4.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    PrefabInstance((
+                        prefab: "prefabs/crate.prefab.ron",
+                        overrides: [],
+                    )),
+                ],
+            ),
+            (
+                id: 12,
+                name: "crate 5",
+                parent: None,
+                transform: (
+                    translation: (1.0999999, 1.51, -4.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    PrefabInstance((
+                        prefab: "prefabs/crate.prefab.ron",
+                        overrides: [],
+                    )),
+                ],
+            ),
+        ],
+    ),
+)

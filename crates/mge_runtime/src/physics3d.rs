@@ -1,0 +1,217 @@
+//! Turns the neutral physics components into avian3d components.
+
+use avian3d::prelude::*;
+use bevy::prelude::*;
+use bevy::world_serialization::WorldAssetRoot;
+use mge_format::{
+    BodyKind, ColliderDef, ColliderShape, MapKind, MassDef, RigidBodyDef, TransformDef,
+};
+
+use crate::MgeSettings;
+use crate::components::{ColliderMeshes, MapInfo, MapReady, MgeColliders, MgeRigidBody};
+use crate::spawn::transform_of;
+
+pub(crate) fn plugin(app: &mut App) {
+    app.add_observer(add_rigid_body)
+        .add_observer(add_colliders)
+        .add_observer(apply_gravity);
+}
+
+fn add_rigid_body(
+    add: On<Add<MgeRigidBody>>,
+    bodies: Query<(&MgeRigidBody, Option<&MgeColliders>)>,
+    mut commands: Commands,
+) {
+    let Ok((MgeRigidBody(def), colliders)) = bodies.get(add.entity) else {
+        return;
+    };
+    // with both physics features a body with 2d colliders belongs to avian2d
+    if cfg!(feature = "avian2d") && colliders.is_some_and(MgeColliders::is_2d) {
+        return;
+    }
+    let mut entity = commands.entity(add.entity);
+    entity.insert((
+        match def.kind {
+            BodyKind::Static => RigidBody::Static,
+            BodyKind::Dynamic => RigidBody::Dynamic,
+            BodyKind::Kinematic => RigidBody::Kinematic,
+        },
+        LinearDamping(def.linear_damping),
+        AngularDamping(def.angular_damping),
+        GravityScale(def.gravity_scale),
+        locked_axes(def),
+        LinearVelocity(def.initial_linear_velocity),
+        AngularVelocity(def.initial_angular_velocity),
+    ));
+    if let MassDef::Explicit(mass) = def.mass {
+        // without NoAutoMass the collider masses would be added on top
+        entity.insert((Mass(mass), NoAutoMass));
+    }
+    if def.ccd {
+        entity.insert(SweptCcd::new());
+    }
+}
+
+fn locked_axes(def: &RigidBodyDef) -> LockedAxes {
+    let [tx, ty, tz] = def.locked_axes.translation;
+    let [rx, ry, rz] = def.locked_axes.rotation;
+    let mut axes = LockedAxes::new();
+    if tx {
+        axes = axes.lock_translation_x();
+    }
+    if ty {
+        axes = axes.lock_translation_y();
+    }
+    if tz {
+        axes = axes.lock_translation_z();
+    }
+    if rx {
+        axes = axes.lock_rotation_x();
+    }
+    if ry {
+        axes = axes.lock_rotation_y();
+    }
+    if rz {
+        axes = axes.lock_rotation_z();
+    }
+    axes
+}
+
+enum Built {
+    Collider(Collider),
+    /// Built by avian from the `Mesh3d` of the entity.
+    FromMesh(ColliderConstructor),
+    /// Built by avian from all meshes of the gltf scene of the entity.
+    FromScene(ColliderConstructor),
+}
+
+fn add_colliders(
+    add: On<Add<MgeColliders>>,
+    colliders: Query<(
+        &MgeColliders,
+        Option<&ColliderMeshes>,
+        Has<Mesh3d>,
+        Has<WorldAssetRoot>,
+    )>,
+    meshes: Res<Assets<Mesh>>,
+    mut commands: Commands,
+) {
+    let Ok((MgeColliders(defs), collider_meshes, has_mesh, has_scene)) = colliders.get(add.entity)
+    else {
+        return;
+    };
+    let built: Vec<(&ColliderDef, Built)> = defs
+        .iter()
+        .filter_map(|def| {
+            let built = build(def, collider_meshes, has_mesh, has_scene, &meshes)?;
+            Some((def, built))
+        })
+        .collect();
+
+    // a single centered collider lives on the entity itself, anything else gets
+    // child entities so every collider keeps its own offset and surface values
+    let on_entity = built.len() == 1 && is_identity(&built[0].0.offset);
+    for (def, built) in built {
+        let on_entity = on_entity || matches!(built, Built::FromScene(_));
+        let mut entity = if on_entity {
+            commands.entity(add.entity)
+        } else {
+            let mut child = commands.spawn((transform_of(&def.offset), Visibility::default()));
+            child.insert(ChildOf(add.entity));
+            child
+        };
+        let layers = CollisionLayers::from_bits(def.layers.memberships, def.layers.filters);
+        let density = ColliderDensity(def.density);
+        entity.insert((
+            Friction::new(def.friction),
+            Restitution::new(def.restitution),
+        ));
+        if def.sensor {
+            entity.insert(Sensor);
+        }
+        match built {
+            Built::Collider(collider) => entity.insert((collider, layers, density)),
+            Built::FromMesh(constructor) => entity.insert((constructor, layers, density)),
+            Built::FromScene(constructor) => {
+                let mut hierarchy = ColliderConstructorHierarchy::new(constructor);
+                hierarchy.default_layers = layers;
+                hierarchy.default_density = density;
+                entity.insert(hierarchy)
+            }
+        };
+    }
+}
+
+fn build(
+    def: &ColliderDef,
+    collider_meshes: Option<&ColliderMeshes>,
+    has_mesh: bool,
+    has_scene: bool,
+    meshes: &Assets<Mesh>,
+) -> Option<Built> {
+    let collider = match &def.shape {
+        ColliderShape::Box { size } => Collider::cuboid(size.x, size.y, size.z),
+        ColliderShape::Sphere { radius } => Collider::sphere(*radius),
+        // the format stores the full height, avian wants the cylinder part only
+        ColliderShape::Capsule { radius, height } => {
+            Collider::capsule(*radius, (height - 2.0 * radius).max(0.0))
+        }
+        ColliderShape::Cylinder { radius, height } => Collider::cylinder(*radius, *height),
+        ColliderShape::ConvexHull { mesh } | ColliderShape::Trimesh { mesh } => {
+            let convex = matches!(def.shape, ColliderShape::ConvexHull { .. });
+            let Some(source) = mesh else {
+                let constructor = if convex {
+                    ColliderConstructor::ConvexHullFromMesh
+                } else {
+                    ColliderConstructor::TrimeshFromMesh
+                };
+                return if has_scene {
+                    Some(Built::FromScene(constructor))
+                } else if has_mesh {
+                    Some(Built::FromMesh(constructor))
+                } else {
+                    warn!("mesh collider without a mesh on its entity");
+                    None
+                };
+            };
+            let mesh = collider_meshes
+                .and_then(|collider_meshes| collider_meshes.0.get(source))
+                .and_then(|handle| meshes.get(handle));
+            let collider = mesh.and_then(|mesh| {
+                if convex {
+                    Collider::convex_hull_from_mesh(mesh)
+                } else {
+                    Collider::trimesh_from_mesh(mesh)
+                }
+            });
+            if collider.is_none() {
+                warn!("could not build a collider from mesh {:?}", source.as_str());
+            }
+            collider?
+        }
+        // handled by the 2d bridge
+        ColliderShape::Rect { .. }
+        | ColliderShape::Circle { .. }
+        | ColliderShape::Capsule2d { .. }
+        | ColliderShape::Polygon { .. } => return None,
+    };
+    Some(Built::Collider(collider))
+}
+
+fn is_identity(offset: &TransformDef) -> bool {
+    transform_of(offset) == Transform::IDENTITY
+}
+
+fn apply_gravity(
+    ready: On<MapReady>,
+    maps: Query<&MapInfo>,
+    settings: Res<MgeSettings>,
+    mut commands: Commands,
+) {
+    let Ok(map) = maps.get(ready.entity) else {
+        return;
+    };
+    if settings.apply_map_settings && map.kind == MapKind::D3 {
+        commands.insert_resource(Gravity(map.settings.gravity));
+    }
+}

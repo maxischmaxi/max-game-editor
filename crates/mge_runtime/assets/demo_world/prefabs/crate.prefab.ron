@@ -1,0 +1,62 @@
+(
+    version: 1,
+    data: (
+        entities: [
+            (
+                id: 1,
+                name: "crate",
+                parent: None,
+                transform: (
+                    translation: (0.0, 0.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [
+                    "pushable",
+                ],
+                properties: {},
+                components: [
+                    Mesh((
+                        shape: Cuboid(
+                            size: (1.0, 1.0, 1.0),
+                        ),
+                        material: Some("materials/wood.mat.ron"),
+                        cast_shadows: true,
+                    )),
+                    Collider((
+                        shape: Box(
+                            size: (1.0, 1.0, 1.0),
+                        ),
+                        offset: (
+                            translation: (0.0, 0.0, 0.0),
+                            rotation: (0.0, 0.0, 0.0, 1.0),
+                            scale: (1.0, 1.0, 1.0),
+                        ),
+                        sensor: false,
+                        friction: 0.5,
+                        restitution: 0.0,
+                        density: 1.0,
+                        layers: (
+                            memberships: 1,
+                            filters: 4294967295,
+                        ),
+                    )),
+                    RigidBody((
+                        kind: Dynamic,
+                        mass: Explicit(20.0),
+                        linear_damping: 0.0,
+                        angular_damping: 0.0,
+                        gravity_scale: 1.0,
+                        locked_axes: (
+                            translation: (false, false, false),
+                            rotation: (false, false, false),
+                        ),
+                        ccd: false,
+                        initial_linear_velocity: (0.0, 0.0, 0.0),
+                        initial_angular_velocity: (0.0, 0.0, 0.0),
+                    )),
+                ],
+            ),
+        ],
+    ),
+)
