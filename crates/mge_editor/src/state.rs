@@ -5,14 +5,18 @@ use std::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy_egui::egui;
 use mge_format::{
-    ComponentDef, EntityDef, EntityId, MapKind, MapSettings, PrefabInstanceDef, TilemapLayerDef,
-    next_entity_id,
+    AssetRef, ComponentDef, EntityDef, EntityId, MapKind, MapSettings, MaterialDef,
+    PrefabInstanceDef, TerrainDef, TilemapLayerDef, next_entity_id,
 };
+use mge_runtime::terrain::{TerrainField, brush};
 
 use crate::{
-    history::Edit,
+    history::{Edit, ProjectEdit, ProjectHistory},
     import_plan::Plan,
     project::{MapDoc, Project},
+    settings::Settings,
+    terraform::Terraform,
+    workspace::Workspace,
 };
 
 /// What the preview has to do to match the document again.
@@ -47,19 +51,36 @@ pub struct Editor {
     pub palette: Option<Palette>,
     pub selection: Option<EntityId>,
     pub sync: Sync,
+    /// The terrain of the preview has to be set up again, its tiles stay.
+    pub terrain_changed: bool,
+    pub workspace: Workspace,
+    pub terraform: Terraform,
     /// Inbox of the message log, moved into `messages` every frame.
     pub status: String,
     pub messages: Vec<Message>,
     pub show_messages: bool,
+    pub settings: Settings,
+    pub show_settings: bool,
+    /// The right button is turning the camera.
+    pub looking: bool,
     /// Entities copied with their descendants.
     pub clipboard: Vec<EntityDef>,
     /// Deletion waiting for the user to confirm it.
     pub confirm: Option<Doomed>,
+    pub rename: Option<Rename>,
     /// Viewport tab in logical window coordinates.
     pub viewport: Option<Rect>,
     pub viewport_hovered: bool,
     /// Set by the ui to make the camera frame the selection.
     pub focus_requested: bool,
+    /// False while a text field has the keyboard.
+    pub keyboard_free: bool,
+    /// Where the viewport camera is.
+    pub camera_position: Vec3,
+    /// Setting that was just changed with the mouse wheel.
+    pub hud: Option<Hud>,
+    /// Undo steps of edits outside the open map or prefab.
+    pub project_history: ProjectHistory,
     /// Material shown in the inspector instead of the selected entity.
     pub selected_material: Option<usize>,
     /// Set by the ui to open the file or folder picker of the import.
@@ -96,6 +117,27 @@ pub struct Message {
 pub enum ImportPick {
     Files,
     Folder,
+}
+
+/// What an inline name field edits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenameTarget {
+    Entity(EntityId),
+    Map(usize),
+    Material(usize),
+    Prefab(usize),
+    File(String),
+    Layer(usize),
+    Scatter(usize),
+}
+
+/// Name that is being typed in place of a list entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rename {
+    pub target: RenameTarget,
+    pub text: String,
+    /// The field was not drawn yet and still has to take the focus.
+    pub fresh: bool,
 }
 
 /// Something that is deleted from disk and cannot be undone.
@@ -239,14 +281,23 @@ impl Editor {
             palette: None,
             selection: None,
             sync: Sync::Rebuild,
+            terrain_changed: false,
             status: String::new(),
             messages: Vec::new(),
             show_messages: false,
+            settings: Settings::default(),
+            show_settings: false,
+            looking: false,
             clipboard: Vec::new(),
             confirm: None,
+            rename: None,
             viewport: None,
             viewport_hovered: false,
             focus_requested: false,
+            keyboard_free: true,
+            camera_position: Vec3::ZERO,
+            hud: None,
+            project_history: ProjectHistory::default(),
             selected_material: None,
             import_requested: None,
             import_plan: None,
@@ -255,6 +306,8 @@ impl Editor {
             leave_confirmed: false,
             project_requested: None,
             rebuild_after_reload: false,
+            workspace: Workspace::default(),
+            terraform: Terraform::default(),
         }
     }
 
@@ -297,10 +350,13 @@ impl Editor {
     /// Tile layer of the selected entity.
     pub fn selected_layer(&self) -> Option<&TilemapLayerDef> {
         let entity = self.entity(self.selection?)?;
-        entity.components.iter().find_map(|component| match component {
-            ComponentDef::TilemapLayer(layer) => Some(layer),
-            _ => None,
-        })
+        entity
+            .components
+            .iter()
+            .find_map(|component| match component {
+                ComponentDef::TilemapLayer(layer) => Some(layer),
+                _ => None,
+            })
     }
 
     /// Whether clicks in the viewport place tiles instead of selecting.
@@ -313,10 +369,13 @@ impl Editor {
         let Some(mut entity) = self.selection.and_then(|id| self.entity(id)).cloned() else {
             return;
         };
-        let changed = entity.components.iter_mut().any(|component| match component {
-            ComponentDef::TilemapLayer(layer) => layer.set_tile(cell, tile),
-            _ => false,
-        });
+        let changed = entity
+            .components
+            .iter_mut()
+            .any(|component| match component {
+                ComponentDef::TilemapLayer(layer) => layer.set_tile(cell, tile),
+                _ => false,
+            });
         if changed {
             // the spawned layer is patched, a stroke must not respawn the map
             let pending = self.sync;
@@ -344,6 +403,115 @@ impl Editor {
     pub fn rename_map(&mut self, name: &str) {
         if let Err(error) = self.project.rename_map(self.active_map, name) {
             self.status = format!("could not rename the map: {error}");
+        }
+    }
+
+    /// Current name of something that can be renamed.
+    fn name_of(&self, target: &RenameTarget) -> Option<String> {
+        let project = &self.project;
+        match target {
+            RenameTarget::Entity(id) => self.entity(*id).map(|entity| entity.name.clone()),
+            RenameTarget::Map(index) => project.maps.get(*index).map(|map| map.name.clone()),
+            RenameTarget::Material(index) => project.materials.get(*index).map(|m| m.name.clone()),
+            RenameTarget::Prefab(index) => project.prefabs.get(*index).map(|p| p.name.clone()),
+            RenameTarget::File(file) => {
+                let base = file
+                    .rsplit_once('/')
+                    .map_or(file.as_str(), |(_, base)| base);
+                let stem = base.rsplit_once('.').map_or(base, |(stem, _)| stem);
+                project.assets.contains(file).then(|| stem.to_owned())
+            }
+            RenameTarget::Layer(index) => self
+                .terrain()
+                .and_then(|terrain| terrain.layers.get(*index))
+                .map(|layer| layer.name.clone()),
+            RenameTarget::Scatter(index) => self
+                .terrain()
+                .and_then(|terrain| terrain.scatter.get(*index))
+                .map(|kind| kind.name.clone()),
+        }
+    }
+
+    /// Opens the name field for `target`.
+    pub fn start_rename(&mut self, target: RenameTarget) {
+        self.rename = self.name_of(&target).map(|text| Rename {
+            target,
+            text,
+            fresh: true,
+        });
+    }
+
+    /// Closes the name field, `commit` applies what was typed.
+    pub fn finish_rename(&mut self, commit: bool) {
+        let Some(rename) = self.rename.take() else {
+            return;
+        };
+        let name = rename.text.trim();
+        if !commit || name.is_empty() || self.name_of(&rename.target).as_deref() == Some(name) {
+            return;
+        }
+        match rename.target {
+            RenameTarget::Entity(id) => {
+                if let Some(mut entity) = self.entity(id).cloned() {
+                    entity.name = name.to_owned();
+                    self.set_entity(entity, false);
+                }
+            }
+            RenameTarget::Layer(index) => {
+                if let Some(mut terrain) = self.terrain().cloned() {
+                    terrain.layers[index].name = name.to_owned();
+                    self.set_terrain(terrain, false);
+                }
+            }
+            RenameTarget::Scatter(index) => {
+                if let Some(mut terrain) = self.terrain().cloned() {
+                    terrain.scatter[index].name = name.to_owned();
+                    self.set_terrain(terrain, false);
+                }
+            }
+            RenameTarget::Map(index) => {
+                let old = self.project.maps[index].name.clone();
+                match self.project.rename_map(index, name) {
+                    Ok(()) => {
+                        self.project_history.rename_map(&old, name);
+                        self.status = format!("renamed {old} to {name}");
+                    }
+                    Err(error) => self.status = format!("could not rename {old}: {error}"),
+                }
+            }
+            RenameTarget::Material(index) => {
+                let old = self.project.materials[index].path.clone();
+                let result = self.project.rename_material(index, name);
+                let new = self.project.materials[index].path.clone();
+                self.renamed_file(&old, &new, result);
+            }
+            RenameTarget::Prefab(index) => {
+                let old = self.project.prefabs[index].path.clone();
+                let result = self.project.rename_prefab(index, name);
+                let new = self.project.prefabs[index].path.clone();
+                self.renamed_file(&old, &new, result);
+            }
+            RenameTarget::File(file) => {
+                let old = AssetRef::new(file.as_str());
+                match self.project.rename_asset(&file, name) {
+                    Ok(new) => self.renamed_file(&old, &AssetRef::new(new), Ok(())),
+                    Err(error) => self.renamed_file(&old, &old, Err(error)),
+                }
+            }
+        }
+    }
+
+    /// Follows a moved file in the views and the undo steps.
+    fn renamed_file(&mut self, old: &AssetRef, new: &AssetRef, result: crate::project::Result<()>) {
+        match result {
+            Ok(()) => {
+                self.project_history.redirect(old, new);
+                self.sync = Sync::Rebuild;
+                self.status = format!("renamed {} to {}", old.as_str(), new.as_str());
+            }
+            Err(error) => {
+                self.status = format!("could not rename {}: {error}", old.as_str());
+            }
         }
     }
 
@@ -439,7 +607,18 @@ impl Editor {
         self.status = format!("created {}", self.project.prefabs[index].name);
     }
 
+    /// Brings the document and the preview in line with an edit that was made.
     fn request(&mut self, edit: &Edit) {
+        let mut tiles = Vec::new();
+        edit.tiles(&mut tiles);
+        let map = self.map_mut();
+        map.settle_terrain(&tiles);
+        map.dirty = true;
+        if edit.terrain_only() {
+            // the terrain is patched, the entities of the map stay
+            self.terrain_changed = true;
+            return;
+        }
         let sync = if edit.transform_only() {
             Sync::Transforms
         } else {
@@ -450,29 +629,277 @@ impl Editor {
 
     /// Applies an edit and records it for undo.
     pub fn apply(&mut self, edit: Edit, coalesce: bool) {
-        self.request(&edit);
         let map = self.map_mut();
-        edit.apply(&mut map.def);
-        map.history.push(edit, coalesce);
-        map.dirty = true;
+        edit.apply(&mut map.def, &mut map.field);
+        self.record(edit, coalesce);
     }
 
+    /// Records an edit the document already contains.
+    fn record(&mut self, edit: Edit, coalesce: bool) {
+        self.request(&edit);
+        self.project_history.clear_redo();
+        self.map_mut().history.push(edit, coalesce);
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.map().history.can_undo() || self.project_history.undo_stamp().is_some()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.map().history.can_redo() || self.project_history.redo_stamp().is_some()
+    }
+
+    /// Takes back the newest step, of the open document or of the project.
     pub fn undo(&mut self) {
+        // a stroke that is still drawn becomes a step first
+        self.end_stroke();
+        if self.project_history.undo_stamp() > self.map().history.undo_stamp() {
+            if let Some(edit) = self.project_history.undo() {
+                self.put_project(&edit, false);
+            }
+            return;
+        }
         let map = self.map_mut();
-        if let Some(edit) = map.history.undo(&mut map.def).cloned() {
-            map.dirty = true;
+        if let Some(edit) = map.history.undo(&mut map.def, &mut map.field).cloned() {
             self.request(&edit);
             self.drop_stale_selection();
         }
     }
 
     pub fn redo(&mut self) {
+        self.end_stroke();
+        // the oldest step that was taken back comes back first
+        let project = self.project_history.redo_stamp();
+        let map = self.map().history.redo_stamp();
+        if project.is_some() && map.is_none_or(|map| project < Some(map)) {
+            if let Some(edit) = self.project_history.redo() {
+                self.put_project(&edit, true);
+            }
+            return;
+        }
         let map = self.map_mut();
-        if let Some(edit) = map.history.redo(&mut map.def).cloned() {
-            map.dirty = true;
+        if let Some(edit) = map.history.redo(&mut map.def, &mut map.field).cloned() {
             self.request(&edit);
             self.drop_stale_selection();
         }
+    }
+
+    /// Changes a material, the preview reloads it.
+    pub fn set_material(&mut self, index: usize, after: MaterialDef) {
+        let material = &self.project.materials[index];
+        if material.def == after {
+            return;
+        }
+        let edit = ProjectEdit::Material {
+            path: material.path.clone(),
+            before: Box::new(material.def.clone()),
+            after: Box::new(after),
+        };
+        self.put_project(&edit, true);
+        self.record_project(edit);
+    }
+
+    pub fn set_default_map(&mut self, after: Option<String>) {
+        let before = self.project.world.default_map.clone();
+        if before != after {
+            let edit = ProjectEdit::DefaultMap { before, after };
+            self.put_project(&edit, true);
+            self.record_project(edit);
+        }
+    }
+
+    fn record_project(&mut self, edit: ProjectEdit) {
+        self.project_history.push(edit);
+        self.map_mut().history.clear_redo();
+    }
+
+    /// Writes one side of a project edit into the project.
+    fn put_project(&mut self, edit: &ProjectEdit, forward: bool) {
+        match edit {
+            ProjectEdit::Material {
+                path,
+                before,
+                after,
+            } => {
+                // the material may have been deleted since
+                let Some(index) = self.project.materials.iter().position(|m| m.path == *path)
+                else {
+                    return;
+                };
+                let def = if forward { after } else { before };
+                let old = &self.project.materials[index].def;
+                // both swap the kind of material the preview has to spawn
+                let shader_swapped =
+                    def.base().needs_surface_shader() != old.base().needs_surface_shader();
+                if std::mem::discriminant(&**def) != std::mem::discriminant(old) || shader_swapped {
+                    self.rebuild_after_reload = true;
+                }
+                self.project.set_material(index, (**def).clone());
+            }
+            ProjectEdit::DefaultMap { before, after } => {
+                self.project.world.default_map = if forward { after } else { before }.clone();
+                self.project.world_dirty = true;
+            }
+        }
+    }
+
+    /// Whether the edited document can have a terrain: maps in 3d only.
+    pub fn terrain_allowed(&self) -> bool {
+        self.active_prefab.is_none() && self.map().def.kind == MapKind::D3
+    }
+
+    pub fn terrain(&self) -> Option<&TerrainDef> {
+        self.map().def.terrain.as_ref()
+    }
+
+    pub fn field(&self) -> &TerrainField {
+        &self.map().field
+    }
+
+    /// The tiles for editing. Wrap changes in `begin_stroke` and `end_stroke`
+    /// or use `edit_terrain`, otherwise they cannot be undone.
+    pub fn field_mut(&mut self) -> &mut TerrainField {
+        &mut self.map_mut().field
+    }
+
+    pub fn begin_stroke(&mut self) {
+        self.field_mut().begin();
+    }
+
+    /// Turns everything since `begin_stroke` into one undo step.
+    pub fn end_stroke(&mut self) {
+        let patch = self.field_mut().finish();
+        if !patch.is_empty() {
+            self.record(Edit::Terrain(patch), false);
+        }
+    }
+
+    /// Changes tiles as one undo step.
+    pub fn edit_terrain(&mut self, edit: impl FnOnce(&mut TerrainField)) {
+        self.begin_stroke();
+        edit(self.field_mut());
+        self.end_stroke();
+    }
+
+    /// Changes layers, scatter kinds or sizes of the terrain.
+    pub fn set_terrain(&mut self, after: TerrainDef, coalesce: bool) {
+        let Some(before) = self.terrain() else {
+            return;
+        };
+        if *before != after {
+            let edit = Edit::TerrainDef {
+                before: Some(Box::new(before.clone())),
+                after: Some(Box::new(after)),
+            };
+            self.apply(edit, coalesce);
+        }
+    }
+
+    /// Gives the map a terrain with one flat tile around the origin.
+    pub fn create_terrain(&mut self, def: TerrainDef) {
+        if !self.terrain_allowed() || self.terrain().is_some() {
+            return;
+        }
+        let map = self.map_mut();
+        map.def.terrain = Some(def.clone());
+        map.settle_terrain(&[]);
+        map.field.begin();
+        for coord in [
+            IVec2::new(-1, -1),
+            IVec2::new(0, -1),
+            IVec2::new(-1, 0),
+            IVec2::ZERO,
+        ] {
+            map.field.ensure(coord);
+        }
+        let patch = map.field.finish();
+        let edit = Edit::Group(vec![
+            Edit::TerrainDef {
+                before: None,
+                after: Some(Box::new(def)),
+            },
+            Edit::Terrain(patch),
+        ]);
+        self.record(edit, false);
+    }
+
+    /// Removes a layer together with everything painted with it.
+    pub fn remove_terrain_layer(&mut self, index: usize) {
+        let Some(before) = self.terrain().cloned() else {
+            return;
+        };
+        if index >= before.layers.len() {
+            return;
+        }
+        let mut after = before.clone();
+        after.layers.remove(index);
+        self.terraform.layer = 0;
+        let map = self.map_mut();
+        map.field.begin();
+        brush::remove_layer(&mut map.field, index as u8);
+        let patch = map.field.finish();
+        map.def.terrain = Some(after.clone());
+        let edit = Edit::Group(vec![
+            Edit::Terrain(patch),
+            Edit::TerrainDef {
+                before: Some(Box::new(before)),
+                after: Some(Box::new(after)),
+            },
+        ]);
+        self.record(edit, false);
+    }
+
+    /// Removes an object kind together with everything placed of it.
+    pub fn remove_scatter_kind(&mut self, index: usize) {
+        let Some(before) = self.terrain().cloned() else {
+            return;
+        };
+        if index >= before.scatter.len() {
+            return;
+        }
+        let mut after = before.clone();
+        after.scatter.remove(index);
+        self.terraform.scatter_kind = 0;
+        let map = self.map_mut();
+        map.field.begin();
+        brush::remove_scatter_kind(&mut map.field, index as u16);
+        let patch = map.field.finish();
+        map.def.terrain = Some(after.clone());
+        let edit = Edit::Group(vec![
+            Edit::Terrain(patch),
+            Edit::TerrainDef {
+                before: Some(Box::new(before)),
+                after: Some(Box::new(after)),
+            },
+        ]);
+        self.record(edit, false);
+    }
+
+    /// Whether the viewport belongs to the terrain brushes.
+    pub fn terraforming(&self) -> bool {
+        self.workspace == Workspace::Terraform
+    }
+
+    /// Removes the terrain with all its tiles.
+    pub fn remove_terrain(&mut self) {
+        let Some(before) = self.terrain().cloned() else {
+            return;
+        };
+        let map = self.map_mut();
+        map.field.begin();
+        for coord in map.field.coords() {
+            map.field.remove(coord);
+        }
+        let patch = map.field.finish();
+        map.def.terrain = None;
+        let edit = Edit::Group(vec![
+            Edit::Terrain(patch),
+            Edit::TerrainDef {
+                before: Some(Box::new(before)),
+                after: None,
+            },
+        ]);
+        self.record(edit, false);
     }
 
     fn drop_stale_selection(&mut self) {
@@ -668,7 +1095,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let mut editor = Editor::new(Project::open(&root).unwrap());
         let layer = TilemapLayerDef {
-            tileset: mge_format::AssetRef::new("assets/tiles.png"),
+            tileset: AssetRef::new("assets/tiles.png"),
             tile_size: UVec2::splat(16),
             world_tile_size: Vec2::ONE,
             chunk_size: 32,
@@ -690,6 +1117,68 @@ mod tests {
         editor.undo();
         assert!(editor.selected_layer().unwrap().chunks.is_empty());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn terrain_is_edited_undone_saved_and_exported() {
+        use mge_runtime::terrain::{Brush, BrushEdit, Rng, brush::apply};
+
+        let (root, mut editor) = scratch("terrain");
+        editor.create_terrain(TerrainDef::default());
+        assert_eq!(editor.field().coords().len(), 4);
+        assert_eq!(editor.terrain().unwrap().tiles.len(), 4);
+        assert!(std::mem::take(&mut editor.terrain_changed));
+        assert_eq!(
+            editor.sync,
+            Sync::Rebuild,
+            "nothing but the first sync is pending"
+        );
+
+        // a stroke across the border creates the tile it reaches into
+        editor.begin_stroke();
+        let brush = Brush::default();
+        let center = Vec2::new(64.0, 10.0);
+        editor.field_mut().ensure_under(center, brush.radius);
+        let raise = BrushEdit::Raise { direction: 1.0 };
+        apply(editor.field_mut(), raise, brush, center, 0.5, &mut Rng(1));
+        editor.end_stroke();
+        assert_eq!(editor.field().coords().len(), 5);
+        assert!(editor.field().height_at(center).unwrap() > 1.0);
+        assert_eq!(editor.terrain().unwrap().tiles.len(), 5);
+
+        editor.undo();
+        assert_eq!(editor.field().coords().len(), 4);
+        assert_eq!(editor.field().height_at(Vec2::new(60.0, 10.0)), Some(0.0));
+        editor.redo();
+        let height = editor.field().height_at(center).unwrap();
+
+        editor.save();
+        assert!(!editor.project.is_dirty());
+        assert!(root.join("terrain/map_1.1_0.tile.bin").is_file());
+        let reopened = Project::open(&root).unwrap();
+        assert_eq!(reopened.maps[0].field.height_at(center), Some(height));
+
+        // renaming moves the tiles along
+        editor.rename_map("island");
+        assert!(root.join("terrain/island.1_0.tile.bin").is_file());
+        assert!(!root.join("terrain/map_1.1_0.tile.bin").exists());
+        let reopened = Project::open(&root).unwrap();
+        assert_eq!(reopened.maps[0].field.coords().len(), 5);
+
+        let target = root.join("out");
+        let report = crate::export::export(&editor.project, &target).unwrap();
+        assert!(report.missing.is_empty());
+        assert!(target.join("terrain/island.1_0.tile.bin").is_file());
+
+        // removing the terrain removes its files with the next save
+        editor.remove_terrain();
+        assert!(editor.terrain().is_none() && editor.field().is_empty());
+        editor.save();
+        assert!(!root.join("terrain/island.1_0.tile.bin").exists());
+        editor.undo();
+        assert_eq!(editor.field().coords().len(), 5);
+        assert_eq!(editor.field().height_at(center), Some(height));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -722,6 +1211,205 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn a_hole_click_can_be_undone_and_redone() {
+        use mge_runtime::terrain::{Brush, BrushEdit, Rng, brush::apply};
+
+        let (root, mut editor) = scratch("hole");
+        editor.create_terrain(TerrainDef::default());
+        let center = Vec2::new(10.0, 10.0);
+        // a click is a stroke with a single step
+        editor.begin_stroke();
+        let open = BrushEdit::Hole { open: true };
+        apply(
+            editor.field_mut(),
+            open,
+            Brush::default(),
+            center,
+            0.016,
+            &mut Rng(1),
+        );
+        editor.end_stroke();
+        assert!(editor.field().is_hole_at(center));
+        assert!(editor.can_undo());
+
+        editor.terrain_changed = false;
+        editor.undo();
+        assert!(!editor.field().is_hole_at(center));
+        assert!(editor.terrain_changed, "the preview is told to rebuild");
+        assert!(
+            editor.terrain().is_some(),
+            "creating the terrain is its own step"
+        );
+        editor.redo();
+        assert!(editor.field().is_hole_at(center));
+
+        // an unfinished stroke is closed before stepping back
+        editor.begin_stroke();
+        let close = BrushEdit::Hole { open: false };
+        apply(
+            editor.field_mut(),
+            close,
+            Brush::default(),
+            center,
+            0.016,
+            &mut Rng(1),
+        );
+        editor.undo();
+        assert!(editor.field().is_hole_at(center));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn material_and_map_edits_are_undone_in_the_order_they_were_made() {
+        let (root, mut editor) = scratch("order");
+        let index = editor.project.add_material(Default::default()).unwrap();
+        let before = editor.project.materials[index].def.clone();
+        let mut after = before.clone();
+        let MaterialDef::Standard(standard) = &mut after else {
+            panic!("new materials are standard ones");
+        };
+        standard.metallic = 0.75;
+
+        editor.add_entity("first", None, Vec::new());
+        editor.set_material(index, after.clone());
+        editor.add_entity("second", None, Vec::new());
+        let default_map = editor.project.world.default_map.clone();
+        editor.set_default_map(None);
+        let count = |editor: &Editor| editor.map().def.entities.len();
+        let entities = count(&editor);
+
+        editor.undo();
+        assert_eq!(editor.project.world.default_map, default_map);
+        editor.undo();
+        assert_eq!(count(&editor), entities - 1);
+        assert_eq!(editor.project.materials[index].def, after);
+        editor.undo();
+        assert_eq!(editor.project.materials[index].def, before);
+        editor.undo();
+        assert_eq!(count(&editor), entities - 2);
+        assert!(!editor.can_undo());
+
+        for _ in 0..4 {
+            assert!(editor.can_redo());
+            editor.redo();
+        }
+        assert!(!editor.can_redo());
+        assert_eq!(count(&editor), entities);
+        assert_eq!(editor.project.materials[index].def, after);
+        assert_eq!(editor.project.world.default_map, None);
+
+        // a new edit drops the steps that were undone, in both histories
+        editor.undo();
+        editor.undo();
+        editor.set_material(index, before.clone());
+        assert!(!editor.can_redo());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn renaming_a_material_moves_its_file_and_its_uses() {
+        use mge_format::References;
+
+        let (root, mut editor) = scratch("rename_material");
+        let index = editor.project.add_material(Default::default()).unwrap();
+        let old = editor.project.materials[index].path.clone();
+        editor.apply(Edit::Add(vec![mesh_with(&old)]), false);
+        let material_of = |editor: &Editor| {
+            let entity = editor.entity(EntityId(40))?;
+            let Some(ComponentDef::Mesh(mesh)) = entity.components.first() else {
+                return None;
+            };
+            mesh.material.clone()
+        };
+
+        editor.start_rename(RenameTarget::Material(index));
+        editor.rename.as_mut().unwrap().text = "stone".to_owned();
+        editor.finish_rename(true);
+
+        let new = AssetRef::new("materials/stone.mat.ron");
+        assert_eq!(editor.project.materials[index].name, "stone");
+        assert!(!root.join(old.as_str()).exists());
+        assert!(root.join(new.as_str()).exists());
+        assert_eq!(material_of(&editor), Some(new.clone()));
+        // steps recorded before the rename follow it too
+        editor.undo();
+        assert!(editor.entity(EntityId(40)).is_none());
+        editor.redo();
+        assert_eq!(material_of(&editor), Some(new.clone()));
+
+        let reopened = Project::open(&root).unwrap();
+        assert_eq!(reopened.materials[index].name, "stone");
+        assert!(reopened.maps[0].def.refs().contains(&new));
+
+        // a taken or unusable name changes nothing
+        let other = editor.project.add_material(Default::default()).unwrap();
+        let other_path = editor.project.materials[other].path.clone();
+        for name in ["stone", "a/b"] {
+            editor.start_rename(RenameTarget::Material(other));
+            editor.rename.as_mut().unwrap().text = name.to_owned();
+            editor.finish_rename(true);
+            assert_eq!(editor.project.materials[other].path, other_path);
+            assert!(root.join(other_path.as_str()).exists());
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn renaming_a_prefab_and_a_file_keeps_their_uses() {
+        use mge_format::References;
+
+        let (root, mut editor) = scratch("rename_prefab");
+        std::fs::create_dir_all(root.join("assets/models")).unwrap();
+        std::fs::write(root.join("assets/models/tree.glb"), b"glb").unwrap();
+        editor.project.scan_assets();
+        let model = editor.add_entity(
+            "tree",
+            None,
+            vec![ComponentDef::Model(mge_format::ModelDef {
+                source: AssetRef::new("assets/models/tree.glb"),
+                scene: 0,
+            })],
+        );
+        let prefab = editor.project.add_prefab(Vec::new()).unwrap();
+        editor.place_prefab(prefab);
+
+        editor.start_rename(RenameTarget::Prefab(prefab));
+        editor.rename.as_mut().unwrap().text = "house".to_owned();
+        editor.finish_rename(true);
+        editor.start_rename(RenameTarget::File("assets/models/tree.glb".to_owned()));
+        assert_eq!(editor.rename.as_ref().unwrap().text, "tree");
+        editor.rename.as_mut().unwrap().text = "oak".to_owned();
+        editor.finish_rename(true);
+
+        assert!(root.join("prefabs/house.prefab.ron").exists());
+        assert!(root.join("assets/models/oak.glb").exists());
+        assert!(!root.join("assets/models/tree.glb").exists());
+        assert!(
+            editor
+                .project
+                .assets
+                .contains(&"assets/models/oak.glb".to_owned())
+        );
+        let refs = editor.map().def.refs();
+        assert!(refs.contains(&AssetRef::new("prefabs/house.prefab.ron")));
+        assert!(refs.contains(&AssetRef::new("assets/models/oak.glb")));
+        assert_eq!(refs.len(), 2);
+
+        // an entity name is an ordinary undo step
+        editor.start_rename(RenameTarget::Entity(model));
+        editor.rename.as_mut().unwrap().text = "old oak".to_owned();
+        editor.finish_rename(true);
+        assert_eq!(editor.entity(model).unwrap().name, "old oak");
+        editor.undo();
+        assert_eq!(editor.entity(model).unwrap().name, "tree");
+
+        let reopened = Project::open(&root).unwrap();
+        assert_eq!(reopened.prefabs[0].name, "house");
+        assert_eq!(reopened.maps[0].def.refs().len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     fn scratch(name: &str) -> (std::path::PathBuf, Editor) {
         let root = std::env::temp_dir().join(format!("mge_editor_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -729,13 +1417,17 @@ mod tests {
         (root, editor)
     }
 
-    fn mesh_with(material: &mge_format::AssetRef) -> EntityDef {
+    fn mesh_with(material: &AssetRef) -> EntityDef {
         let mut entity = EntityDef::new(EntityId(40), "box");
-        entity.components.push(ComponentDef::Mesh(mge_format::MeshDef {
-            shape: mge_format::MeshShape::Cuboid { size: bevy::math::Vec3::ONE },
-            material: Some(material.clone()),
-            cast_shadows: true,
-        }));
+        entity
+            .components
+            .push(ComponentDef::Mesh(mge_format::MeshDef {
+                shape: mge_format::MeshShape::Cuboid {
+                    size: bevy::math::Vec3::ONE,
+                },
+                material: Some(material.clone()),
+                cast_shadows: true,
+            }));
         entity
     }
 
@@ -755,7 +1447,8 @@ mod tests {
         assert_eq!(editor.project.world.materials.len(), 1);
         assert!(!root.join(path.as_str()).exists());
         assert_eq!(editor.selected_material, None);
-        let Some(ComponentDef::Mesh(mesh)) = editor.entity(EntityId(40)).unwrap().components.first()
+        let Some(ComponentDef::Mesh(mesh)) =
+            editor.entity(EntityId(40)).unwrap().components.first()
         else {
             panic!("the mesh is gone");
         };
@@ -773,7 +1466,11 @@ mod tests {
         editor.make_prefab(EntityId(7));
         editor.delete_doomed(Doomed::Prefab(0));
         assert_eq!(editor.project.prefabs.len(), 1, "{}", editor.status);
-        assert!(editor.status.contains("could not delete"), "{}", editor.status);
+        assert!(
+            editor.status.contains("could not delete"),
+            "{}",
+            editor.status
+        );
 
         let file = "assets/shader.wesl".to_owned();
         std::fs::create_dir_all(root.join("assets")).unwrap();
@@ -782,7 +1479,10 @@ mod tests {
         let material = editor.project.add_material(Default::default()).unwrap();
         let mut entity = mesh_with(&editor.project.materials[material].path.clone());
         entity.id = EntityId(41);
-        entity.properties.insert("file".into(), mge_format::PropertyValue::String(file.clone()));
+        entity.properties.insert(
+            "file".into(),
+            mge_format::PropertyValue::String(file.clone()),
+        );
         editor.apply(Edit::Add(vec![entity]), false);
         editor.delete_doomed(Doomed::File(file.clone()));
         assert!(root.join(&file).exists(), "{}", editor.status);
@@ -826,5 +1526,31 @@ mod tests {
         assert_eq!(editor.messages.len(), 2);
         assert!(editor.messages[0].error && !editor.messages[1].error);
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// Short notice over the viewport about a changed setting.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hud {
+    pub label: &'static str,
+    pub value: String,
+    /// Position of the value in its range, from 0 to 1.
+    pub fraction: f32,
+    /// Counts up with every change to restart the timer.
+    pub serial: u32,
+}
+
+impl Editor {
+    pub fn show_hud(&mut self, label: &'static str, value: String, fraction: f32) {
+        let serial = self
+            .hud
+            .as_ref()
+            .map_or(0, |hud| hud.serial.wrapping_add(1));
+        self.hud = Some(Hud {
+            label,
+            value,
+            fraction: fraction.clamp(0.0, 1.0),
+            serial,
+        });
     }
 }

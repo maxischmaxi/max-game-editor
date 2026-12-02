@@ -29,7 +29,10 @@ pub struct ExportReport {
 
 impl ExportReport {
     pub fn summary(&self) -> String {
-        let mut text = format!("exported {} documents, {} files", self.documents, self.files);
+        let mut text = format!(
+            "exported {} documents, {} files",
+            self.documents, self.files
+        );
         if !self.missing.is_empty() {
             text += &format!(", missing: {}", self.missing.join(", "));
         }
@@ -97,6 +100,11 @@ pub fn export(project: &Project, target: &Path) -> Result<ExportReport> {
     exporter.document(&AssetRef::new(&project.world_file), project.world.clone())?;
     for map in &project.maps {
         exporter.document(&map.path, map.def.clone())?;
+        for tile in map.def.terrain.iter().flat_map(|terrain| &terrain.tiles) {
+            if let Some(data) = map.field.tile(tile.coord) {
+                exporter.document(&tile.path, data.clone())?;
+            }
+        }
     }
     for prefab in &project.prefabs {
         let def = PrefabDef {
@@ -213,7 +221,10 @@ mod tests {
         let world_file = AssetRef::new(&editor.project.world_file).to_binary();
         let world = WorldDef::from_bytes(&fs::read(target.join(world_file.as_str())).unwrap());
         let world = world.unwrap();
-        assert_eq!(report.documents, 1 + world.maps.len() + world.materials.len());
+        assert_eq!(
+            report.documents,
+            1 + world.maps.len() + world.materials.len()
+        );
         let map = &world.maps[0].path;
         assert!(map.as_str().ends_with(".map.bin"));
         let map = MapDef::from_bytes(&fs::read(target.join(map.as_str())).unwrap()).unwrap();

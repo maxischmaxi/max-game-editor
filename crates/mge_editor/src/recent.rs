@@ -38,7 +38,9 @@ impl Recent {
     }
 
     pub fn load() -> Self {
-        Self::file().map(|file| Self::read(&file)).unwrap_or_default()
+        Self::file()
+            .map(|file| Self::read(&file))
+            .unwrap_or_default()
     }
 
     pub fn read(file: &Path) -> Self {

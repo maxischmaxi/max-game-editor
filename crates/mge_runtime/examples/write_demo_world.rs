@@ -7,6 +7,9 @@ use std::path::Path;
 
 use bevy::math::{EulerRot, IVec2, Quat, UVec2, Vec2, Vec3, Vec4};
 use mge_runtime::format::*;
+use mge_runtime::terrain::{
+    Brush, BrushEdit, GenerateSettings, Landscape, Rng, TerrainField, brush, generate::generate,
+};
 
 const WOOD: &str = "materials/wood.mat.ron";
 const GRASS: &str = "materials/grass.mat.ron";
@@ -15,6 +18,8 @@ const RUBBER: &str = "materials/rubber.mat.ron";
 const STRIPES: &str = "materials/stripes.mat.ron";
 const STRIPES_SHADER: &str = "assets/shaders/stripes.wesl";
 const CRATE: &str = "prefabs/crate.prefab.ron";
+const ROCK: &str = "materials/rock.mat.ron";
+const BOULDER: &str = "prefabs/boulder.prefab.ron";
 const BOX_2D: &str = "prefabs/box_2d.prefab.ron";
 const TILESET: &str = "assets/2d/tiles.png";
 const BALL_IMAGE: &str = "assets/2d/ball.png";
@@ -81,6 +86,120 @@ fn crate_prefab() -> PrefabDef {
     PrefabDef {
         entities: vec![body],
     }
+}
+
+/// Scattered over the island by its terrain.
+fn boulder_prefab() -> PrefabDef {
+    let mut body = EntityDef::new(EntityId(1), "boulder");
+    body.transform = TransformDef::from_translation(Vec3::Y * 0.3);
+    body.components = vec![
+        mesh(MeshShape::Sphere { radius: 0.7 }, ROCK),
+        ComponentDef::Collider(ColliderDef::new(ColliderShape::Sphere { radius: 0.7 })),
+        ComponentDef::RigidBody(RigidBodyDef {
+            kind: BodyKind::Static,
+            ..RigidBodyDef::dynamic()
+        }),
+    ];
+    PrefabDef {
+        entities: vec![body],
+    }
+}
+
+/// A map whose ground is a terrain, with the tiles that belong to it.
+///
+/// The same steps the editor does: generate, paint a layer, scatter objects.
+fn island() -> (MapDef, Vec<(AssetRef, TerrainTile)>) {
+    let mut terrain = TerrainDef {
+        layers: vec![
+            TerrainLayerDef {
+                name: "grass".into(),
+                material: Some(AssetRef::new(GRASS)),
+                ..Default::default()
+            },
+            TerrainLayerDef {
+                name: "rock".into(),
+                material: Some(AssetRef::new(ROCK)),
+                ..Default::default()
+            },
+        ],
+        scatter: vec![ScatterKindDef {
+            name: "boulder".into(),
+            source: Some(AssetRef::new(BOULDER)),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut field = TerrainField::new(&terrain);
+    generate(
+        &mut field,
+        &GenerateSettings {
+            landscape: Landscape::Island,
+            seed: 7,
+            height: 30.0,
+            tiles: IVec2::splat(4),
+            ..Default::default()
+        },
+    );
+    let mut rng = Rng(7);
+    let wide = Brush {
+        radius: 28.0,
+        strength: 1.0,
+        hardness: 0.5,
+    };
+    let rock = BrushEdit::Paint {
+        layer: 1,
+        erase: false,
+    };
+    let boulders = BrushEdit::Scatter {
+        kind: 0,
+        density: 0.6,
+        scale: (0.6, 1.8),
+        random_yaw: true,
+    };
+    for _ in 0..20 {
+        brush::apply(&mut field, rock, wide, Vec2::ZERO, 0.1, &mut rng);
+    }
+    brush::apply(
+        &mut field,
+        boulders,
+        wide,
+        Vec2::new(30.0, 20.0),
+        0.1,
+        &mut rng,
+    );
+
+    let mut tiles = Vec::new();
+    for coord in field.coords() {
+        let path = TerrainDef::tile_path("island", coord);
+        terrain.tiles.push(TerrainTileRef {
+            coord,
+            path: path.clone(),
+        });
+        tiles.push((path, field.tile(coord).unwrap().clone()));
+    }
+
+    let mut sun = EntityDef::new(EntityId(1), "sun");
+    sun.transform = TransformDef {
+        rotation: Quat::from_euler(EulerRot::YXZ, 0.6, -0.9, 0.0),
+        ..TransformDef::IDENTITY
+    };
+    sun.components = vec![ComponentDef::Light(LightDef {
+        kind: LightKind::Directional {
+            illuminance: 10_000.0,
+        },
+        color: Rgba::WHITE,
+        shadows: true,
+    })];
+    let map = MapDef {
+        kind: MapKind::D3,
+        settings: MapSettings {
+            clear_color: Rgba::rgb(0.45, 0.65, 0.9),
+            ..Default::default()
+        },
+        entities: vec![sun],
+        terrain: Some(terrain),
+    };
+    (map, tiles)
 }
 
 fn car_prefab() -> PrefabDef {
@@ -237,6 +356,7 @@ fn level() -> MapDef {
             ..Default::default()
         },
         entities,
+        terrain: None,
     }
 }
 
@@ -406,6 +526,7 @@ fn level_2d() -> MapDef {
             ..MapSettings::default()
         },
         entities,
+        terrain: None,
     }
 }
 
@@ -483,11 +604,13 @@ fn main() {
             named("level", "maps/level.map.ron"),
             named("arena", "maps/arena.map.ron"),
             named("level_2d", "maps/level_2d.map.ron"),
+            named("island", "maps/island.map.ron"),
         ],
         prefabs: vec![
             named("crate", CRATE),
             named("car", "prefabs/car.prefab.ron"),
             named("box_2d", BOX_2D),
+            named("boulder", BOULDER),
         ],
         materials: vec![
             named("wood", WOOD),
@@ -495,6 +618,7 @@ fn main() {
             named("paint", PAINT),
             named("rubber", RUBBER),
             named("stripes", STRIPES),
+            named("rock", ROCK),
         ],
         default_map: Some("level".into()),
         collision_layers: vec!["default".into()],
@@ -503,6 +627,19 @@ fn main() {
     write(&root, "maps/level.map.ron", level().to_ron());
     write(&root, "maps/arena.map.ron", arena().to_ron());
     write(&root, "maps/level_2d.map.ron", level_2d().to_ron());
+    let (island, tiles) = island();
+    write(&root, "maps/island.map.ron", island.to_ron());
+    for (path, tile) in tiles {
+        let file = root.join(path.as_str());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, tile.to_bytes().unwrap()).unwrap();
+    }
+    write(&root, BOULDER, boulder_prefab().to_ron());
+    write(
+        &root,
+        ROCK,
+        material(Rgba::rgb(0.42, 0.4, 0.38), 0.85, 0.0).to_ron(),
+    );
     write(&root, BOX_2D, box_2d_prefab().to_ron());
     write_images(&root);
     write(&root, CRATE, crate_prefab().to_ron());

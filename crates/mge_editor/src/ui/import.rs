@@ -29,37 +29,44 @@ fn file_icon(item: &Item) -> &'static str {
 
 /// One table of files: what, as what, where to, why.
 fn table(ui: &mut egui::Ui, salt: (&str, usize), plan: &mut Plan, set: Option<usize>) {
-    egui::Grid::new(salt).num_columns(4).spacing([16.0, 4.0]).show(ui, |ui| {
-        for (index, item) in plan.items.iter_mut().enumerate() {
-            if item.set != set {
-                continue;
-            }
-            let name = item
-                .source
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            ui.push_id(index, |ui| {
-                // files of a model cannot be picked on their own
-                ui.add_enabled_ui(item.step != Step::WithModel, |ui| {
-                    let color = if item.enabled { theme::TEXT } else { theme::TEXT_WEAK };
-                    let text = theme::with_icon(file_icon(item), &name, color);
-                    let path = item.source.display().to_string();
-                    ui.checkbox(&mut item.enabled, text).on_hover_text(path);
+    egui::Grid::new(salt)
+        .num_columns(4)
+        .spacing([16.0, 4.0])
+        .show(ui, |ui| {
+            for (index, item) in plan.items.iter_mut().enumerate() {
+                if item.set != set {
+                    continue;
+                }
+                let name = item
+                    .source
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                ui.push_id(index, |ui| {
+                    // files of a model cannot be picked on their own
+                    ui.add_enabled_ui(item.step != Step::WithModel, |ui| {
+                        let color = if item.enabled {
+                            theme::TEXT
+                        } else {
+                            theme::TEXT_WEAK
+                        };
+                        let text = theme::with_icon(file_icon(item), &name, color);
+                        let path = item.source.display().to_string();
+                        ui.checkbox(&mut item.enabled, text).on_hover_text(path);
+                    });
                 });
-            });
-            ui.label(egui::RichText::new(kind_label(item)).color(theme::TEXT_WEAK));
-            if item.step == Step::WithModel {
-                ui.weak("next to its model");
-            } else if item.enabled {
-                ui.label(&item.target);
-            } else {
-                ui.weak("not imported");
+                ui.label(egui::RichText::new(kind_label(item)).color(theme::TEXT_WEAK));
+                if item.step == Step::WithModel {
+                    ui.weak("next to its model");
+                } else if item.enabled {
+                    ui.label(&item.target);
+                } else {
+                    ui.weak("not imported");
+                }
+                ui.weak(&item.reason);
+                ui.end_row();
             }
-            ui.weak(&item.reason);
-            ui.end_row();
-        }
-    });
+        });
 }
 
 /// Everything between the title and the buttons.
@@ -70,7 +77,10 @@ pub(super) fn body(ui: &mut egui::Ui, plan: &mut Plan) {
                 let title = format!("{}  ·  texture set", plan.sets[set].name);
                 ui.label(theme::with_icon(icon::STACK, &title, theme::TEXT_STRONG));
             });
-            let label = format!("Create material \"{}\" from these textures", plan.sets[set].material);
+            let label = format!(
+                "Create material \"{}\" from these textures",
+                plan.sets[set].material
+            );
             ui.checkbox(&mut plan.sets[set].create_material, label);
             ui.add_space(2.0);
             table(ui, ("set files", set), plan, Some(set));
@@ -103,7 +113,10 @@ pub(super) fn dialog(ctx: &egui::Context, editor: &mut Editor) {
             editor.project.root.display()
         ));
         if plan.truncated {
-            ui.colored_label(theme::WARN, "The folder holds more files than one import looks at.");
+            ui.colored_label(
+                theme::WARN,
+                "The folder holds more files than one import looks at.",
+            );
         }
         ui.add_space(10.0);
         egui::ScrollArea::both()

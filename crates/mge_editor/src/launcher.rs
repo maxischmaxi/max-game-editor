@@ -78,13 +78,17 @@ fn ui(
             .layer_id(egui::LayerId::background())
             .max_rect(ctx.viewport_rect()),
     );
-    root.painter().rect_filled(ctx.viewport_rect(), 0, theme::BG);
+    root.painter()
+        .rect_filled(ctx.viewport_rect(), 0, theme::BG);
 
     // one centered column
     let area = ctx.viewport_rect();
     let width = (area.width() - 48.0).clamp(240.0, 560.0);
     let column = egui::Rect::from_min_size(
-        egui::pos2(area.center().x - width / 2.0, area.top() + (area.height() * 0.12).min(96.0)),
+        egui::pos2(
+            area.center().x - width / 2.0,
+            area.top() + (area.height() * 0.12).min(96.0),
+        ),
         egui::vec2(width, area.height()),
     );
     let mut chosen: Option<PathBuf> = None;
@@ -102,7 +106,11 @@ fn ui(
                 dialog.start(Pick::Open);
             }
             if ui
-                .button(theme::with_icon(icon::FOLDER_PLUS, "New Project", theme::TEXT))
+                .button(theme::with_icon(
+                    icon::FOLDER_PLUS,
+                    "New Project",
+                    theme::TEXT,
+                ))
                 .clicked()
             {
                 dialog.start(Pick::New);

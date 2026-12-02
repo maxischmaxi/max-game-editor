@@ -26,11 +26,12 @@ mod physics2d;
 mod physics3d;
 pub mod shader_material;
 mod spawn;
+pub mod terrain;
 mod tilemap;
 
 use bevy::prelude::*;
 
-pub use assets::{MgeLoadError, MgeMap, MgeMaterial, MgePrefab, MgeWorld};
+pub use assets::{MgeLoadError, MgeMap, MgeMaterial, MgePrefab, MgeTerrainTile, MgeWorld};
 pub use components::*;
 pub use shader_material::{MgeShaderExt, MgeShaderMaterial, TEMPLATE_SHADER};
 pub use spawn::MeshCache;
@@ -38,6 +39,9 @@ pub use spawn::MeshCache;
 pub mod prelude {
     pub use crate::assets::{MgeMap, MgeMaterial, MgePrefab, MgeWorld};
     pub use crate::components::*;
+    pub use crate::terrain::{
+        MgeTerrain, MgeTerrainCollider, Terrain, TerrainTileEntity, TerrainTiles,
+    };
     pub use crate::{ActiveWorld, MgeCommandsExt, MgePlugin, MgeSystems};
 }
 
@@ -73,7 +77,9 @@ impl Plugin for MgePlugin {
     fn build(&self, app: &mut App) {
         // needs the renderer, headless apps only get the asset type
         bevy::asset::embedded_asset!(app, "surface.wesl");
-        if app.is_plugin_added::<bevy::pbr::PbrPlugin>() {
+        bevy::asset::embedded_asset!(app, "terrain.wesl");
+        let rendered = app.is_plugin_added::<bevy::pbr::PbrPlugin>();
+        if rendered {
             app.add_plugins(MaterialPlugin::<MgeShaderMaterial>::default());
             mipmaps::plugin(app);
         } else {
@@ -87,6 +93,8 @@ impl Plugin for MgePlugin {
             .init_asset_loader::<assets::MgeMapLoader>()
             .init_asset_loader::<assets::MgePrefabLoader>()
             .init_asset_loader::<assets::MgeMaterialLoader>()
+            .init_asset::<assets::MgeTerrainTile>()
+            .init_asset_loader::<assets::MgeTerrainTileLoader>()
             .init_resource::<MeshCache>()
             .insert_resource(MgeSettings {
                 apply_map_settings: self.apply_map_settings,
@@ -103,6 +111,10 @@ impl Plugin for MgePlugin {
                     .in_set(MgeSystems::Spawn),
             );
         tilemap::plugin(app);
+        terrain::sync::plugin(app);
+        if rendered {
+            terrain::material::plugin(app);
+        }
         #[cfg(feature = "avian2d")]
         physics2d::plugin(app);
         #[cfg(feature = "avian3d")]

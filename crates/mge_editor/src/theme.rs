@@ -43,7 +43,9 @@ pub fn apply(ctx: &egui::Context) {
         })
     };
     fonts.font_data.insert("sans".into(), weight(430.0).into());
-    fonts.font_data.insert("sans-strong".into(), weight(620.0).into());
+    fonts
+        .font_data
+        .insert("sans-strong".into(), weight(620.0).into());
     fonts
         .families
         .entry(FontFamily::Proportional)
@@ -55,9 +57,10 @@ pub fn apply(ctx: &egui::Context) {
     strong.extend(fonts.families[&FontFamily::Proportional].iter().cloned());
     fonts.families.insert(strong_family(), strong);
     // a family of its own, the text font covers the same codepoints
-    fonts
-        .families
-        .insert(FontFamily::Name("icons".into()), vec!["phosphor".to_owned()]);
+    fonts.families.insert(
+        FontFamily::Name("icons".into()),
+        vec!["phosphor".to_owned()],
+    );
     ctx.set_fonts(fonts);
 
     ctx.global_style_mut(|style| {
@@ -172,7 +175,12 @@ pub fn dock_style(style: &egui::Style) -> egui_dock::Style {
     dock.tab.hline_below_active_tab_name = false;
     dock.tab.spacing = 12.0;
 
-    let top = CornerRadius { nw: RADIUS, ne: RADIUS, sw: 0, se: 0 };
+    let top = CornerRadius {
+        nw: RADIUS,
+        ne: RADIUS,
+        sw: 0,
+        se: 0,
+    };
     let tab = |bg_fill, text_color| egui_dock::TabInteractionStyle {
         outline_color: Color32::TRANSPARENT,
         corner_radius: top,
@@ -246,24 +254,35 @@ pub fn primary_button(ui: &mut Ui, icon: &str, text: &str) -> Response {
 /// Entry of the start window: a name with a weaker line below it.
 pub fn project_row(ui: &mut Ui, enabled: bool, name: &str, detail: &str) -> Response {
     let size = Vec2::new(ui.available_width(), 46.0);
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, response) = ui.allocate_exact_size(size, sense);
-    let hover = ui
-        .ctx()
-        .animate_bool_with_time(response.id.with("hover"), response.hovered() && enabled, FAST);
+    let hover = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        response.hovered() && enabled,
+        FAST,
+    );
     ui.painter().rect_filled(
         rect,
         CornerRadius::same(8),
         SURFACE.lerp_to_gamma(SURFACE_HOVER, hover),
     );
     let fade = if enabled { 1.0 } else { 0.45 };
-    let painter = ui.painter().with_clip_rect(rect.shrink2(Vec2::new(40.0, 0.0)).expand2(Vec2::new(28.0, 0.0)));
+    let painter = ui.painter().with_clip_rect(
+        rect.shrink2(Vec2::new(40.0, 0.0))
+            .expand2(Vec2::new(28.0, 0.0)),
+    );
     painter.text(
         egui::pos2(rect.left() + 14.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         icon::FOLDER,
         icon_font(18.0),
-        TEXT_WEAK.lerp_to_gamma(ACCENT_HOVER, hover).gamma_multiply(fade),
+        TEXT_WEAK
+            .lerp_to_gamma(ACCENT_HOVER, hover)
+            .gamma_multiply(fade),
     );
     painter.text(
         egui::pos2(rect.left() + 44.0, rect.top() + 15.0),
@@ -291,12 +310,19 @@ pub fn danger_button(ui: &mut Ui, icon: &str, text: &str) -> Response {
 pub fn icon_button(ui: &mut Ui, icon: &str, tip: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(CONTROL), Sense::click());
     let enabled = ui.is_enabled();
-    let hover = ui
-        .ctx()
-        .animate_bool_with_time(response.id.with("hover"), response.hovered() && enabled, FAST);
+    let hover = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        response.hovered() && enabled,
+        FAST,
+    );
     let fill = Color32::TRANSPARENT.lerp_to_gamma(SURFACE_HOVER, hover);
-    let fill = if response.is_pointer_button_down_on() { SURFACE_ACTIVE } else { fill };
-    ui.painter().rect_filled(rect, CornerRadius::same(RADIUS), fill);
+    let fill = if response.is_pointer_button_down_on() {
+        SURFACE_ACTIVE
+    } else {
+        fill
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(RADIUS), fill);
     let color = if enabled {
         TEXT_WEAK.lerp_to_gamma(TEXT_STRONG, hover)
     } else {
@@ -325,7 +351,8 @@ pub fn icon_toggle(ui: &mut Ui, on: &mut bool, icon: &str, tip: &str) -> Respons
     let fill = Color32::TRANSPARENT
         .lerp_to_gamma(SURFACE_HOVER, hover)
         .lerp_to_gamma(ACCENT_SOFT, lit);
-    ui.painter().rect_filled(rect, CornerRadius::same(RADIUS), fill);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(RADIUS), fill);
     let color = TEXT_WEAK
         .lerp_to_gamma(TEXT_STRONG, hover)
         .lerp_to_gamma(ACCENT_HOVER, lit);
@@ -347,17 +374,18 @@ pub fn segmented(ui: &mut Ui, salt: &str, current: usize, items: &[(&str, &str)]
     let size = Vec2::new(cell.x * items.len() as f32 + pad * 2.0, CONTROL);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let id = ui.id().with(salt);
-    ui.painter().rect_filled(rect, CornerRadius::same(RADIUS), BG);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(RADIUS), BG);
 
     let cell_rect = |index: f32| {
-        egui::Rect::from_min_size(
-            rect.min + Vec2::new(pad + cell.x * index, pad),
-            cell,
-        )
+        egui::Rect::from_min_size(rect.min + Vec2::new(pad + cell.x * index, pad), cell)
     };
     let slide = ui.ctx().animate_value_with_time(id, current as f32, 0.16);
-    ui.painter()
-        .rect_filled(cell_rect(slide), CornerRadius::same(RADIUS - 2), SURFACE_ACTIVE);
+    ui.painter().rect_filled(
+        cell_rect(slide),
+        CornerRadius::same(RADIUS - 2),
+        SURFACE_ACTIVE,
+    );
 
     let mut clicked = None;
     for (index, (icon, tip)) in items.iter().enumerate() {
@@ -385,6 +413,52 @@ pub fn segmented(ui: &mut Ui, salt: &str, current: usize, items: &[(&str, &str)]
     clicked
 }
 
+/// Row of text tabs, the current one is underlined.
+pub fn tabs(ui: &mut Ui, salt: &str, current: usize, items: &[&str]) -> Option<usize> {
+    let id = ui.id().with(salt);
+    let font = FontId::new(13.0, strong_family());
+    let mut clicked = None;
+    for (index, text) in items.iter().enumerate() {
+        let galley = ui
+            .painter()
+            .layout_no_wrap((*text).to_owned(), font.clone(), TEXT);
+        let size = Vec2::new(galley.size().x + 20.0, CONTROL);
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let response = ui.interact(rect, id.with(index), Sense::click());
+        if response.clicked() {
+            clicked = Some(index);
+        }
+        let on = index == current;
+        let lit = ui
+            .ctx()
+            .animate_bool_with_time(id.with((index, "on")), on, FAST);
+        let color = if on {
+            TEXT_STRONG
+        } else if response.hovered() {
+            TEXT
+        } else {
+            TEXT_WEAK
+        };
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            *text,
+            font.clone(),
+            color,
+        );
+        let line = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 8.0, rect.bottom() - 2.0),
+            egui::pos2(rect.right() - 8.0, rect.bottom()),
+        );
+        ui.painter().rect_filled(
+            line,
+            CornerRadius::same(1),
+            Color32::TRANSPARENT.lerp_to_gamma(ACCENT, lit),
+        );
+    }
+    clicked
+}
+
 /// Full width entry of a list with an icon, indented by `depth`.
 pub fn list_row(ui: &mut Ui, selected: bool, depth: usize, icon: &str, text: &str) -> Response {
     let width = ui.available_width();
@@ -395,7 +469,8 @@ pub fn list_row(ui: &mut Ui, selected: bool, depth: usize, icon: &str, text: &st
     let fill = Color32::TRANSPARENT
         .lerp_to_gamma(SURFACE, hover)
         .lerp_to_gamma(ACCENT_SOFT, lit);
-    ui.painter().rect_filled(rect, CornerRadius::same(RADIUS), fill);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(RADIUS), fill);
 
     let left = rect.left() + 8.0 + depth as f32 * 14.0;
     let painter = ui.painter().with_clip_rect(rect);
@@ -414,6 +489,30 @@ pub fn list_row(ui: &mut Ui, selected: bool, depth: usize, icon: &str, text: &st
         TEXT.lerp_to_gamma(TEXT_STRONG, lit.max(hover)),
     );
     response
+}
+
+/// Name field in place of a [`list_row`]. Returns whether the name is kept
+/// once editing ends.
+pub fn rename_row(ui: &mut Ui, depth: usize, text: &mut String, fresh: &mut bool) -> Option<bool> {
+    let indent = 4.0 + depth as f32 * 14.0;
+    let response = ui
+        .horizontal(|ui| {
+            ui.add_space(indent);
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    .desired_width(ui.available_width())
+                    .margin(egui::Margin::symmetric(6, 2)),
+            )
+        })
+        .inner;
+    if std::mem::take(fresh) {
+        response.request_focus();
+        return None;
+    }
+    if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        return Some(false);
+    }
+    response.lost_focus().then_some(true)
 }
 
 /// Thin vertical line between groups of a toolbar.

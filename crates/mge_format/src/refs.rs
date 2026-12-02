@@ -2,11 +2,12 @@
 
 use crate::{
     AssetRef, ColliderShape, ComponentDef, EntityDef, MapDef, MaterialDef, MeshShape,
-    OverridePatch, PrefabDef, PropertyValue, StandardMaterialDef, WorldDef,
+    OverridePatch, PrefabDef, PropertyValue, StandardMaterialDef, TerrainDef, TerrainTile,
+    WorldDef,
 };
 
 /// Suffixes of the document files, text and binary.
-pub const DOCUMENT_KINDS: [&str; 4] = ["world", "map", "prefab", "mat"];
+pub const DOCUMENT_KINDS: [&str; 5] = ["world", "map", "prefab", "mat", "tile"];
 
 pub trait References: Clone {
     /// Calls `visit` for every reference, in a stable order.
@@ -109,7 +110,28 @@ impl References for MapDef {
         for entity in &mut self.entities {
             entity.visit_refs(visit);
         }
+        if let Some(terrain) = &mut self.terrain {
+            terrain.visit_refs(visit);
+        }
     }
+}
+
+impl References for TerrainDef {
+    fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
+        for layer in &mut self.layers {
+            layer.material.iter_mut().for_each(&mut *visit);
+        }
+        for kind in &mut self.scatter {
+            kind.source.iter_mut().for_each(&mut *visit);
+        }
+        for tile in &mut self.tiles {
+            visit(&mut tile.path);
+        }
+    }
+}
+
+impl References for TerrainTile {
+    fn visit_refs(&mut self, _visit: &mut dyn FnMut(&mut AssetRef)) {}
 }
 
 impl References for PrefabDef {

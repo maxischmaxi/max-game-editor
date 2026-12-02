@@ -1,5 +1,5 @@
 (
-    version: 1,
+    version: 2,
     data: (
         name: "demo",
         maps: [
@@ -15,6 +15,10 @@
                 name: "level_2d",
                 path: "maps/level_2d.map.ron",
             ),
+            (
+                name: "island",
+                path: "maps/island.map.ron",
+            ),
         ],
         prefabs: [
             (
@@ -28,6 +32,10 @@
             (
                 name: "box_2d",
                 path: "prefabs/box_2d.prefab.ron",
+            ),
+            (
+                name: "boulder",
+                path: "prefabs/boulder.prefab.ron",
             ),
         ],
         materials: [
@@ -50,6 +58,10 @@
             (
                 name: "stripes",
                 path: "materials/stripes.mat.ron",
+            ),
+            (
+                name: "rock",
+                path: "materials/rock.mat.ron",
             ),
         ],
         default_map: Some("level"),

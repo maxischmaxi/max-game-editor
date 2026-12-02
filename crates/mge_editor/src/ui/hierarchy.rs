@@ -6,7 +6,7 @@ use bevy_egui::egui;
 use mge_format::{AssetRef, ComponentDef, EntityDef, EntityId};
 
 use crate::{
-    state::Editor,
+    state::{Editor, Rename, RenameTarget},
     theme::{self, icon},
 };
 
@@ -19,11 +19,14 @@ enum Action {
     Delete(EntityId),
     MakePrefab(EntityId),
     EditPrefab(AssetRef),
+    Rename(EntityId),
 }
 
 pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     let mut action = None;
     let mut rows = Vec::new();
+    let mut rename = editor.rename.take();
+    let mut renamed = None;
     // registered first, so the rows stay on top of it
     let background = ui.interact(
         ui.available_rect_before_wrap(),
@@ -46,12 +49,27 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         };
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            tree.show(ui, None, 0, &mut action, &mut rows);
+            let mut out = Out {
+                action: &mut action,
+                rows: &mut rows,
+                rename: &mut rename,
+                renamed: &mut renamed,
+            };
+            tree.show(ui, None, 0, &mut out);
             if entities.is_empty() {
                 ui.add_space(8.0);
                 ui.weak("Nothing here yet. Use Add in the toolbar.");
             }
         });
+    }
+
+    editor.rename = rename;
+    if let Some(keep) = renamed {
+        editor.finish_rename(keep);
+    }
+    let f2 = editor.keyboard_free && ui.input(|input| input.key_pressed(egui::Key::F2));
+    if let Some(id) = editor.selection.filter(|_| f2) {
+        action = Some(Action::Rename(id));
     }
 
     // the menus need the editor mutably, so they are drawn after the tree
@@ -79,6 +97,10 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         Some(Action::Duplicate(id)) => editor.duplicate(id),
         Some(Action::Delete(id)) => editor.delete(id),
         Some(Action::MakePrefab(id)) => editor.make_prefab(id),
+        Some(Action::Rename(id)) => {
+            editor.select(Some(id));
+            editor.start_rename(RenameTarget::Entity(id));
+        }
         Some(Action::EditPrefab(prefab)) => {
             let index = editor.project.prefabs.iter().position(|p| p.path == prefab);
             match index {
@@ -95,14 +117,20 @@ fn row_menu(ui: &mut egui::Ui, editor: &mut Editor, id: EntityId, action: &mut O
         return;
     };
     let name = entity.name.clone();
-    let instance = entity.components.iter().find_map(|component| match component {
-        ComponentDef::PrefabInstance(instance) => Some(instance.prefab.clone()),
-        _ => None,
-    });
+    let instance = entity
+        .components
+        .iter()
+        .find_map(|component| match component {
+            ComponentDef::PrefabInstance(instance) => Some(instance.prefab.clone()),
+            _ => None,
+        });
     let can_paste = !editor.clipboard.is_empty();
 
     if theme::menu_item(ui, icon::CROSSHAIR, "Focus") {
         *action = Some(Action::Focus(id));
+    }
+    if theme::menu_item(ui, icon::TEXTBOX, "Rename") {
+        *action = Some(Action::Rename(id));
     }
     ui.separator();
     if theme::menu_item(ui, icon::COPY, "Copy") {
@@ -136,31 +164,38 @@ fn row_menu(ui: &mut egui::Ui, editor: &mut Editor, id: EntityId, action: &mut O
     }
 }
 
+/// What drawing the tree hands back.
+struct Out<'a> {
+    action: &'a mut Option<Action>,
+    rows: &'a mut Vec<(EntityId, egui::Response)>,
+    rename: &'a mut Option<Rename>,
+    renamed: &'a mut Option<bool>,
+}
+
 struct Tree<'a> {
     children: BTreeMap<Option<EntityId>, Vec<&'a EntityDef>>,
     selection: Option<EntityId>,
 }
 
 impl Tree<'_> {
-    fn show(
-        &self,
-        ui: &mut egui::Ui,
-        parent: Option<EntityId>,
-        depth: usize,
-        action: &mut Option<Action>,
-        rows: &mut Vec<(EntityId, egui::Response)>,
-    ) {
+    fn show(&self, ui: &mut egui::Ui, parent: Option<EntityId>, depth: usize, out: &mut Out) {
         let Some(entities) = self.children.get(&parent) else {
             return;
         };
         for entity in entities {
-            let selected = self.selection == Some(entity.id);
-            let response = theme::list_row(ui, selected, depth, entity_icon(entity), &entity.name);
-            if response.clicked() {
-                *action = Some(Action::Select(entity.id));
+            let here = |target: &RenameTarget| *target == RenameTarget::Entity(entity.id);
+            if !super::rename_field(ui, out.rename, here, depth, out.renamed) {
+                let selected = self.selection == Some(entity.id);
+                let response =
+                    theme::list_row(ui, selected, depth, entity_icon(entity), &entity.name);
+                if response.double_clicked() {
+                    *out.action = Some(Action::Rename(entity.id));
+                } else if response.clicked() {
+                    *out.action = Some(Action::Select(entity.id));
+                }
+                out.rows.push((entity.id, response));
             }
-            rows.push((entity.id, response));
-            self.show(ui, Some(entity.id), depth + 1, action, rows);
+            self.show(ui, Some(entity.id), depth + 1, out);
         }
     }
 }

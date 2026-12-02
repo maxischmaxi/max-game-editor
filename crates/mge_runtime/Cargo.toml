@@ -22,6 +22,10 @@ bevy = { workspace = true, features = [
     "bevy_gltf",
     "bevy_sprite_render",
     "bevy_world_serialization",
+    # image formats models and textures usually come in
+    "png",
+    "jpeg",
+    "webp",
 ] }
 
 [dev-dependencies]
@@ -30,6 +34,10 @@ png = "0.18"
 
 [[example]]
 name = "basic_3d"
+required-features = ["avian3d"]
+
+[[example]]
+name = "terrain"
 required-features = ["avian3d"]
 
 [[example]]

@@ -1,0 +1,128 @@
+(
+    version: 2,
+    data: (
+        kind: D3,
+        settings: (
+            clear_color: (0.45, 0.65, 0.9, 1.0),
+            ambient_color: (1.0, 1.0, 1.0, 1.0),
+            ambient_brightness: 80.0,
+            gravity: (0.0, -9.81, 0.0),
+        ),
+        entities: [
+            (
+                id: 1,
+                name: "sun",
+                parent: None,
+                transform: (
+                    translation: (0.0, 0.0, 0.0),
+                    rotation: (-0.41553843, 0.26610032, 0.12854111, 0.86023),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Light((
+                        kind: Directional(
+                            illuminance: 10000.0,
+                        ),
+                        color: (1.0, 1.0, 1.0, 1.0),
+                        shadows: true,
+                    )),
+                ],
+            ),
+        ],
+        terrain: Some((
+            tile_size: 64.0,
+            cells: 64,
+            layers: [
+                (
+                    name: "grass",
+                    material: Some("materials/grass.mat.ron"),
+                    size: 4.0,
+                ),
+                (
+                    name: "rock",
+                    material: Some("materials/rock.mat.ron"),
+                    size: 4.0,
+                ),
+            ],
+            scatter: [
+                (
+                    name: "boulder",
+                    source: Some("prefabs/boulder.prefab.ron"),
+                    scale_min: 0.8,
+                    scale_max: 1.2,
+                    random_yaw: true,
+                    align_to_normal: 0.0,
+                    cull_distance: 150.0,
+                ),
+            ],
+            tiles: [
+                (
+                    coord: (-2, -2),
+                    path: "terrain/island.-2_-2.tile.bin",
+                ),
+                (
+                    coord: (-1, -2),
+                    path: "terrain/island.-1_-2.tile.bin",
+                ),
+                (
+                    coord: (0, -2),
+                    path: "terrain/island.0_-2.tile.bin",
+                ),
+                (
+                    coord: (1, -2),
+                    path: "terrain/island.1_-2.tile.bin",
+                ),
+                (
+                    coord: (-2, -1),
+                    path: "terrain/island.-2_-1.tile.bin",
+                ),
+                (
+                    coord: (-1, -1),
+                    path: "terrain/island.-1_-1.tile.bin",
+                ),
+                (
+                    coord: (0, -1),
+                    path: "terrain/island.0_-1.tile.bin",
+                ),
+                (
+                    coord: (1, -1),
+                    path: "terrain/island.1_-1.tile.bin",
+                ),
+                (
+                    coord: (-2, 0),
+                    path: "terrain/island.-2_0.tile.bin",
+                ),
+                (
+                    coord: (-1, 0),
+                    path: "terrain/island.-1_0.tile.bin",
+                ),
+                (
+                    coord: (0, 0),
+                    path: "terrain/island.0_0.tile.bin",
+                ),
+                (
+                    coord: (1, 0),
+                    path: "terrain/island.1_0.tile.bin",
+                ),
+                (
+                    coord: (-2, 1),
+                    path: "terrain/island.-2_1.tile.bin",
+                ),
+                (
+                    coord: (-1, 1),
+                    path: "terrain/island.-1_1.tile.bin",
+                ),
+                (
+                    coord: (0, 1),
+                    path: "terrain/island.0_1.tile.bin",
+                ),
+                (
+                    coord: (1, 1),
+                    path: "terrain/island.1_1.tile.bin",
+                ),
+            ],
+        )),
+    ),
+)

@@ -11,6 +11,7 @@ mod map;
 mod material;
 mod physics;
 mod refs;
+mod terrain;
 mod world;
 
 pub use common::*;
@@ -20,7 +21,11 @@ pub use map::*;
 pub use material::*;
 pub use physics::*;
 pub use refs::*;
+pub use terrain::*;
 pub use world::*;
 
 /// Bumped on every breaking change of the format.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
+
+/// Oldest version whose RON files still load, their new fields take defaults.
+pub const OLDEST_RON_VERSION: u32 = 1;

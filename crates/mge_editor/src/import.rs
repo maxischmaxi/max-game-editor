@@ -30,7 +30,12 @@ struct ImportDialog(Option<Mutex<Receiver<Vec<PathBuf>>>>);
 pub fn plugin(app: &mut App) {
     app.init_resource::<ImportDialog>().add_systems(
         Update,
-        (import_dialog, dropped_files, write_materials, rebuild_on_reload),
+        (
+            import_dialog,
+            dropped_files,
+            write_materials,
+            rebuild_on_reload,
+        ),
     );
 }
 
@@ -71,8 +76,12 @@ fn pack(roughness: Option<&Path>, metalness: Option<&Path>, target: &Path) -> Re
     let packed = image::RgbImage::from_fn(width, height, |x, y| {
         image::Rgb([
             255,
-            roughness.as_ref().map_or(255, |picture| picture.get_pixel(x, y).0[0]),
-            metalness.as_ref().map_or(0, |picture| picture.get_pixel(x, y).0[0]),
+            roughness
+                .as_ref()
+                .map_or(255, |picture| picture.get_pixel(x, y).0[0]),
+            metalness
+                .as_ref()
+                .map_or(0, |picture| picture.get_pixel(x, y).0[0]),
         ])
     });
     packed.save(target)?;
@@ -81,7 +90,10 @@ fn pack(roughness: Option<&Path>, metalness: Option<&Path>, target: &Path) -> Re
 
 /// Material that uses the enabled textures of a set.
 fn set_material(plan: &Plan, set: usize) -> Option<StandardMaterialDef> {
-    let texture = |role| plan.texture(set, role).map(|item| AssetRef::new(item.target.clone()));
+    let texture = |role| {
+        plan.texture(set, role)
+            .map(|item| AssetRef::new(item.target.clone()))
+    };
     let mut def = StandardMaterialDef {
         base_color_texture: texture(Role::BaseColor),
         normal_map_texture: texture(Role::NormalGl).or_else(|| texture(Role::NormalDx)),
@@ -159,14 +171,23 @@ pub fn run(editor: &mut Editor, plan: &Plan) {
             continue;
         };
         // the name was free when the plan was made
-        let taken = |name: &str| editor.project.materials.iter().any(|material| material.name == name);
+        let taken = |name: &str| {
+            editor
+                .project
+                .materials
+                .iter()
+                .any(|material| material.name == name)
+        };
         let mut name = set.material.clone();
         let mut n = 2;
         while taken(&name) {
             name = format!("{}_{n}", set.material);
             n += 1;
         }
-        match editor.project.add_material_named(name, MaterialDef::Standard(def)) {
+        match editor
+            .project
+            .add_material_named(name, MaterialDef::Standard(def))
+        {
             Ok(material) => {
                 materials += 1;
                 first.get_or_insert(material);
@@ -212,10 +233,12 @@ fn import_dialog(mut editor: ResMut<Editor>, mut dialog: ResMut<ImportDialog>) {
         // the dialog blocks, keep it off the main thread
         std::thread::spawn(move || {
             let picked = match pick {
-                ImportPick::Files => rfd::FileDialog::new().set_title("Import files").pick_files(),
-                ImportPick::Folder => {
-                    rfd::FileDialog::new().set_title("Import folder").pick_folders()
-                }
+                ImportPick::Files => rfd::FileDialog::new()
+                    .set_title("Import files")
+                    .pick_files(),
+                ImportPick::Folder => rfd::FileDialog::new()
+                    .set_title("Import folder")
+                    .pick_folders(),
             };
             let _ = sender.send(picked.unwrap_or_default());
         });
@@ -295,7 +318,9 @@ mod tests {
     }
 
     fn picture(path: &Path, color: [u8; 3]) {
-        image::RgbImage::from_pixel(2, 2, image::Rgb(color)).save(path).unwrap();
+        image::RgbImage::from_pixel(2, 2, image::Rgb(color))
+            .save(path)
+            .unwrap();
     }
 
     #[test]
@@ -310,22 +335,43 @@ mod tests {
 
         let plan = import_plan::plan(&[source], &editor.project);
         run(&mut editor, &plan);
-        assert!(editor.status.starts_with("imported 3 file(s), created 1 material(s)"), "{}", editor.status);
+        assert!(
+            editor
+                .status
+                .starts_with("imported 3 file(s), created 1 material(s)"),
+            "{}",
+            editor.status
+        );
 
         let textures = root.join("project/assets/textures/iron");
-        let normal = image::open(textures.join("iron_NormalGL.png")).unwrap().into_rgb8();
+        let normal = image::open(textures.join("iron_NormalGL.png"))
+            .unwrap()
+            .into_rgb8();
         assert_eq!(normal.get_pixel(0, 0).0, [128, 215, 255]);
-        let packed = image::open(textures.join("iron_MetallicRoughness.png")).unwrap().into_rgb8();
+        let packed = image::open(textures.join("iron_MetallicRoughness.png"))
+            .unwrap()
+            .into_rgb8();
         assert_eq!(packed.get_pixel(0, 0).0, [255, 90, 250]);
         assert!(!textures.join("iron_Displacement.png").exists());
 
-        let material = editor.project.materials.iter().find(|material| material.name == "iron").unwrap();
+        let material = editor
+            .project
+            .materials
+            .iter()
+            .find(|material| material.name == "iron")
+            .unwrap();
         let MaterialDef::Standard(def) = &material.def else {
             panic!("standard material expected");
         };
         let path = |texture: &Option<AssetRef>| texture.as_ref().map(|texture| texture.0.clone());
-        assert_eq!(path(&def.base_color_texture).as_deref(), Some("assets/textures/iron/iron_Color.png"));
-        assert_eq!(path(&def.normal_map_texture).as_deref(), Some("assets/textures/iron/iron_NormalGL.png"));
+        assert_eq!(
+            path(&def.base_color_texture).as_deref(),
+            Some("assets/textures/iron/iron_Color.png")
+        );
+        assert_eq!(
+            path(&def.normal_map_texture).as_deref(),
+            Some("assets/textures/iron/iron_NormalGL.png")
+        );
         assert_eq!(
             path(&def.metallic_roughness_texture).as_deref(),
             Some("assets/textures/iron/iron_MetallicRoughness.png")

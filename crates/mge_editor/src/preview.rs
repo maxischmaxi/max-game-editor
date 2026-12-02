@@ -9,14 +9,14 @@ use bevy::{
     prelude::*,
     window::PrimaryWindow,
 };
+use bevy_egui::{EguiContexts, EguiTextureHandle};
 use mge_format::{
     ColliderDef, ColliderShape, ComponentDef, EntityDef, EntityId, LightDef, LightKind, Rgba,
-    TransformDef,
+    TerrainDef, TransformDef,
 };
-use bevy_egui::{EguiContexts, EguiTextureHandle};
 use mge_runtime::{
-    MapReady, MapRoot, MgeColliders, MgeEntity, MgeMap, MgeSystems, MgeTilemapLayer,
-    PrefabInstance, assets::Deps,
+    MapReady, MapRoot, MgeColliders, MgeEntity, MgeMap, MgeSystems, MgeTerrainTile,
+    MgeTilemapLayer, PrefabInstance, assets::Deps, terrain::MgeTerrain,
 };
 
 use crate::{
@@ -51,6 +51,7 @@ pub struct LiveIndex(pub HashMap<EntityId, Entity>);
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<LiveIndex>()
+        .init_resource::<TerrainPreview>()
         .add_systems(Startup, setup)
         .add_systems(PreUpdate, sync_preview.before(MgeSystems::Spawn))
         .add_systems(
@@ -63,11 +64,9 @@ pub fn plugin(app: &mut App) {
         )
         .configure_sets(
             PostUpdate,
-            TransformGizmoSystems.run_if(
-                |editor: Res<Editor>, state: Res<TransformGizmoState>| {
-                    editor.viewport_hovered || state.active
-                },
-            ),
+            TransformGizmoSystems.run_if(|editor: Res<Editor>, state: Res<TransformGizmoState>| {
+                editor.viewport_hovered || state.active
+            }),
         )
         .add_observer(index_map);
 }
@@ -85,23 +84,99 @@ fn project_root() -> AssetPath<'static> {
     AssetPath::from_path_buf(default()).with_source(PROJECT_SOURCE)
 }
 
+/// Tiles of the open document as assets. They live in memory only, so edits
+/// show up without saving.
+#[derive(Resource, Default)]
+struct TerrainPreview {
+    /// Prefab and map the tiles belong to.
+    document: Option<(Option<usize>, usize)>,
+    tiles: HashMap<IVec2, Handle<MgeTerrainTile>>,
+}
+
+/// What the terrain needs besides its tiles, which the editor provides itself.
+fn terrain_deps(
+    terrain: &TerrainDef,
+    tiles: &HashMap<IVec2, Handle<MgeTerrainTile>>,
+    deps: &mut Deps,
+    server: &AssetServer,
+) {
+    let mut loaded = terrain.clone();
+    loaded.tiles.clear();
+    deps.add_terrain(&loaded, &project_root(), &mut &*server);
+    deps.tiles = tiles
+        .iter()
+        .map(|(coord, handle)| (*coord, handle.clone()))
+        .collect();
+}
+
+#[allow(clippy::too_many_arguments)]
 fn sync_preview(
+    mut commands: Commands,
     mut editor: ResMut<Editor>,
     preview: Res<Preview>,
     server: Res<AssetServer>,
     mut maps: ResMut<Assets<MgeMap>>,
+    mut tiles: ResMut<Assets<MgeTerrainTile>>,
+    mut terrain: ResMut<TerrainPreview>,
     index: Res<LiveIndex>,
     mut transforms: Query<&mut Transform>,
     mut layers: Query<&mut MgeTilemapLayer>,
 ) {
-    match std::mem::take(&mut editor.sync) {
+    let editor = editor.bypass_change_detection();
+    let document = Some((editor.active_prefab, editor.active_map));
+    let mut relink = std::mem::take(&mut editor.terrain_changed);
+    if terrain.document != document {
+        terrain.document = document;
+        editor.field_mut().take_changed();
+        terrain.tiles = editor
+            .field()
+            .tiles()
+            .map(|(coord, tile)| (coord, tiles.add(MgeTerrainTile { tile: tile.clone() })))
+            .collect();
+        relink = true;
+    } else {
+        for coord in editor.field_mut().take_changed() {
+            let tile = editor.field().tile(coord).cloned();
+            match (tile, terrain.tiles.get(&coord)) {
+                (Some(tile), Some(handle)) => {
+                    let _ = tiles.insert(handle.id(), MgeTerrainTile { tile });
+                }
+                (Some(tile), None) => {
+                    let handle = tiles.add(MgeTerrainTile { tile });
+                    terrain.tiles.insert(coord, handle);
+                    relink = true;
+                }
+                (None, _) => relink |= terrain.tiles.remove(&coord).is_some(),
+            }
+        }
+    }
+    let sync = std::mem::take(&mut editor.sync);
+    if relink && sync != Sync::Rebuild {
+        // the terrain is patched in place, the rest of the map stays
+        match editor.terrain() {
+            Some(def) => {
+                let mut deps = Deps::default();
+                terrain_deps(def, &terrain.tiles, &mut deps, &server);
+                commands
+                    .entity(preview.root)
+                    .insert(MgeTerrain::new(def, &deps));
+            }
+            None => {
+                commands.entity(preview.root).remove::<MgeTerrain>();
+            }
+        }
+    }
+    match sync {
         Sync::None => {}
         Sync::Tiles => {
             for entity in &editor.map().def.entities {
-                let def = entity.components.iter().find_map(|component| match component {
-                    ComponentDef::TilemapLayer(layer) => Some(layer),
-                    _ => None,
-                });
+                let def = entity
+                    .components
+                    .iter()
+                    .find_map(|component| match component {
+                        ComponentDef::TilemapLayer(layer) => Some(layer),
+                        _ => None,
+                    });
                 if let Some(def) = def
                     && let Some(mut layer) = index
                         .0
@@ -133,7 +208,10 @@ fn sync_preview(
             if editor.active_prefab.is_some() {
                 def.entities.push(preview_light());
             }
-            let deps = Deps::collect(&def.entities, &project_root(), &mut &*server);
+            let mut deps = Deps::collect(&def.entities, &project_root(), &mut &*server);
+            if let Some(def) = &def.terrain {
+                terrain_deps(def, &terrain.tiles, &mut deps, &server);
+            }
             // replacing the asset makes the runtime respawn the map
             if let Some(mut map) = maps.get_mut(&preview.handle) {
                 *map = MgeMap { def, deps };
@@ -179,7 +257,7 @@ fn focus_selection(
     // the gizmo would be in the way of the brush
     let target = editor
         .selection
-        .filter(|_| !editor.painting())
+        .filter(|_| !editor.painting() && !editor.terraforming())
         .and_then(|id| index.0.get(&id))
         .copied();
     for entity in &focused {
@@ -318,7 +396,7 @@ fn pick(
     mut ray_cast: MeshRayCast,
     mut pressed_at: Local<Option<Vec2>>,
 ) {
-    if editor.painting() {
+    if editor.painting() || editor.terraforming() {
         *pressed_at = None;
         return;
     }
@@ -346,9 +424,9 @@ fn pick(
     let sprite = sprites
         .iter()
         .filter_map(|(entity, transform, sprite)| {
-            let size = sprite.custom_size.or_else(|| {
-                images.get(&sprite.image).map(|image| image.size_f32())
-            })?;
+            let size = sprite
+                .custom_size
+                .or_else(|| images.get(&sprite.image).map(|image| image.size_f32()))?;
             let plane = InfinitePlane3d::new(transform.back());
             let distance = ray.intersect_plane(transform.translation(), plane)?;
             let local = transform
@@ -386,15 +464,22 @@ fn draw_markers(
     mut gizmos: Gizmos,
 ) {
     for entity in &editor.map().def.entities {
-        let color = match entity.components.iter().find_map(|component| match component {
-            ComponentDef::Light(_) => Some(Color::srgb(1.0, 0.85, 0.3)),
-            ComponentDef::Camera(_) => Some(Color::srgb(0.4, 0.7, 1.0)),
-            _ => None,
-        }) {
+        let color = match entity
+            .components
+            .iter()
+            .find_map(|component| match component {
+                ComponentDef::Light(_) => Some(Color::srgb(1.0, 0.85, 0.3)),
+                ComponentDef::Camera(_) => Some(Color::srgb(0.4, 0.7, 1.0)),
+                _ => None,
+            }) {
             Some(color) => color,
             None => continue,
         };
-        let Some(transform) = index.0.get(&entity.id).and_then(|e| transforms.get(*e).ok()) else {
+        let Some(transform) = index
+            .0
+            .get(&entity.id)
+            .and_then(|e| transforms.get(*e).ok())
+        else {
             continue;
         };
         let position = transform.translation();
@@ -430,7 +515,10 @@ fn draw_colliders(
     let selected = editor.selection.and_then(|id| index.0.get(&id)).copied();
     for (entity, transform, colliders) in &colliders {
         let is_selected = selected.is_some_and(|selected| {
-            entity == selected || parents.iter_ancestors(entity).any(|parent| parent == selected)
+            entity == selected
+                || parents
+                    .iter_ancestors(entity)
+                    .any(|parent| parent == selected)
         });
         for collider in &colliders.0 {
             let color = if is_selected {
@@ -464,7 +552,11 @@ fn draw_collider(
             gizmos.primitive_3d(&Cuboid::from_size(*size * scale), pose, color);
         }
         ColliderShape::Sphere { radius } => {
-            gizmos.primitive_3d(&Sphere::new(radius * scale.abs().max_element()), pose, color);
+            gizmos.primitive_3d(
+                &Sphere::new(radius * scale.abs().max_element()),
+                pose,
+                color,
+            );
         }
         ColliderShape::Capsule { radius, height } => {
             let capsule = Capsule3d::new(radius * radial, height * scale.y.abs());

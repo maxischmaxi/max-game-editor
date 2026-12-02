@@ -5,28 +5,29 @@ mod hierarchy;
 mod import;
 mod inspector;
 mod material;
+mod settings;
+mod terraform;
+mod viewport;
 
 use bevy::{
     gizmos::transform_gizmo::{TransformGizmoMode, TransformGizmoSettings, TransformGizmoSpace},
+    input::keyboard::Key,
     math::{Vec2, Vec3},
     prelude::*,
     window::WindowCloseRequested,
 };
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
-use mge_format::{
-    CameraDef, ComponentDef, LightDef, LightKind, MapKind, MeshDef, MeshShape, Rgba,
-};
+use mge_format::{CameraDef, ComponentDef, LightDef, LightKind, MapKind, MeshDef, MeshShape, Rgba};
 
 use crate::{
     recent::{Pick, ProjectDialog, Recent, display_name, relaunch},
-    state::{Doomed, Editor, ImportPick, Leave},
+    settings::Settings,
+    state::{Doomed, Editor, ImportPick, Leave, Rename, RenameTarget},
+    terraform::{MAX_RADIUS, MIN_RADIUS},
     theme,
+    workspace::{self, Workspace},
 };
-
-const SNAP_TRANSLATE: f32 = 0.5;
-const SNAP_ROTATE_DEGREES: f32 = 15.0;
-const SNAP_SCALE: f32 = 0.1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tab {
@@ -34,10 +35,16 @@ pub enum Tab {
     Hierarchy,
     Inspector,
     Assets,
+    TerrainTools,
+    TerrainLayers,
 }
 
+/// One layout of panels for every workspace.
 #[derive(Resource)]
-struct Dock(DockState<Tab>);
+struct Dock {
+    scene: DockState<Tab>,
+    terraform: DockState<Tab>,
+}
 
 impl Default for Dock {
     fn default() -> Self {
@@ -46,7 +53,15 @@ impl Default for Dock {
         let [center, _] = surface.split_right(NodeIndex::root(), 0.78, vec![Tab::Inspector]);
         let [center, _] = surface.split_left(center, 0.2, vec![Tab::Hierarchy]);
         surface.split_below(center, 0.78, vec![Tab::Assets]);
-        Self(state)
+
+        let mut terraform = DockState::new(vec![Tab::Viewport]);
+        let surface = terraform.main_surface_mut();
+        let [_, tools] = surface.split_right(NodeIndex::root(), 0.76, vec![Tab::TerrainTools]);
+        surface.split_below(tools, 0.55, vec![Tab::TerrainLayers]);
+        Self {
+            scene: state,
+            terraform,
+        }
     }
 }
 
@@ -63,6 +78,7 @@ fn ui(
     mut dock: ResMut<Dock>,
     mut gizmo: ResMut<TransformGizmoSettings>,
     keys: Res<ButtonInput<KeyCode>>,
+    letters: Res<ButtonInput<Key>>,
     mut themed: Local<bool>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
@@ -74,8 +90,9 @@ fn ui(
         return Ok(());
     }
 
-    if !ctx.egui_wants_keyboard_input() {
-        shortcuts(editor, &mut gizmo, &keys);
+    editor.keyboard_free = !ctx.egui_wants_keyboard_input();
+    if editor.keyboard_free {
+        shortcuts(editor, &mut gizmo, &keys, &letters);
     }
     editor.collect_status();
 
@@ -101,13 +118,28 @@ fn ui(
 
     editor.viewport = None;
     editor.viewport_hovered = false;
-    DockArea::new(&mut dock.0)
+    let state = match editor.workspace {
+        Workspace::Scene => &mut dock.scene,
+        Workspace::Terraform => &mut dock.terraform,
+    };
+    DockArea::new(state)
         .style(theme::dock_style(root.style()))
         .show_close_buttons(false)
         .show_leaf_close_all_buttons(false)
         .show_leaf_collapse_buttons(false)
         .show_inside(&mut root, &mut Tabs { editor });
+    // a click into the viewport ends typing, so shortcuts work again
+    if editor.viewport_hovered && ctx.input(|input| input.pointer.any_pressed()) {
+        ctx.memory_mut(|memory| {
+            if let Some(id) = memory.focused() {
+                memory.surrender_focus(id);
+            }
+        });
+    }
+    viewport::overlay(ctx, editor);
+    terraform::generate_window(ctx, editor);
     messages_window(ctx, editor);
+    settings::window(ctx, editor, &mut gizmo);
     confirm_dialog(ctx, editor);
     import::dialog(ctx, editor);
     leave_dialog(ctx, editor);
@@ -153,7 +185,9 @@ fn status_bar(ui: &mut egui::Ui, editor: &mut Editor) {
                 // leaves room for the project folder
                 let width = (ui.available_width() * 0.6).max(80.0);
                 let text = theme::with_icon(icon, &message.text, color.gamma_multiply(alpha));
-                let label = egui::Label::new(text).truncate().sense(egui::Sense::click());
+                let label = egui::Label::new(text)
+                    .truncate()
+                    .sense(egui::Sense::click());
                 let response = ui
                     .allocate_ui(egui::vec2(width, ui.available_height()), |ui| ui.add(label))
                     .inner
@@ -177,9 +211,11 @@ fn status_bar(ui: &mut egui::Ui, editor: &mut Editor) {
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let root = editor.project.root.display().to_string();
-            let label = egui::Label::new(egui::RichText::new(&root).small().color(theme::TEXT_WEAK))
-                .sense(egui::Sense::click());
-            ui.add(label).context_menu(|ui| theme::copy_item(ui, "Copy Path", &root));
+            let label =
+                egui::Label::new(egui::RichText::new(&root).small().color(theme::TEXT_WEAK))
+                    .sense(egui::Sense::click());
+            ui.add(label)
+                .context_menu(|ui| theme::copy_item(ui, "Copy Path", &root));
         });
     });
 }
@@ -197,6 +233,8 @@ impl TabViewer for Tabs<'_> {
             Tab::Hierarchy => "Hierarchy",
             Tab::Inspector => "Inspector",
             Tab::Assets => "Assets",
+            Tab::TerrainTools => "Terrain",
+            Tab::TerrainLayers => "Layers",
         }
         .into()
     }
@@ -219,6 +257,8 @@ impl TabViewer for Tabs<'_> {
             Tab::Hierarchy => hierarchy::ui(ui, self.editor),
             Tab::Inspector => inspector::ui(ui, self.editor),
             Tab::Assets => assets::ui(ui, self.editor),
+            Tab::TerrainTools => terraform::tools(ui, self.editor),
+            Tab::TerrainLayers => terraform::layers(ui, self.editor),
         }
     }
 
@@ -253,24 +293,72 @@ impl TabViewer for Tabs<'_> {
     }
 }
 
-fn shortcuts(editor: &mut Editor, gizmo: &mut TransformGizmoSettings, keys: &ButtonInput<KeyCode>) {
+/// Letter that was just pressed, as it is printed on the key.
+///
+/// Shortcuts follow the keyboard layout, on a german one Z and Y swap places.
+/// Layouts without latin letters fall back to the position of the key.
+fn pressed_letter(keys: &ButtonInput<KeyCode>, letters: &ButtonInput<Key>) -> Option<char> {
+    let mut other_script = false;
+    for key in letters.get_just_pressed() {
+        let Key::Character(text) = key else {
+            continue;
+        };
+        let mut chars = text.chars();
+        let (Some(letter), None) = (chars.next(), chars.next()) else {
+            continue;
+        };
+        if letter.is_ascii_alphabetic() {
+            return Some(letter.to_ascii_lowercase());
+        }
+        other_script |= letter.is_alphabetic();
+    }
+    if !other_script {
+        return None;
+    }
+    [
+        (KeyCode::KeyZ, 'z'),
+        (KeyCode::KeyY, 'y'),
+        (KeyCode::KeyS, 's'),
+        (KeyCode::KeyV, 'v'),
+        (KeyCode::KeyD, 'd'),
+        (KeyCode::KeyC, 'c'),
+    ]
+    .into_iter()
+    .find(|(key, _)| keys.just_pressed(*key))
+    .map(|(_, letter)| letter)
+}
+
+fn shortcuts(
+    editor: &mut Editor,
+    gizmo: &mut TransformGizmoSettings,
+    keys: &ButtonInput<KeyCode>,
+    letters: &ButtonInput<Key>,
+) {
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     if ctrl {
-        if keys.just_pressed(KeyCode::KeyZ) {
-            if shift { editor.redo() } else { editor.undo() }
-        } else if keys.just_pressed(KeyCode::KeyY) {
-            editor.redo();
-        } else if keys.just_pressed(KeyCode::KeyS) {
-            editor.save();
-        } else if keys.just_pressed(KeyCode::KeyV) {
-            editor.paste();
-        } else if let Some(id) = editor.selection {
-            if keys.just_pressed(KeyCode::KeyD) {
-                editor.duplicate(id);
-            } else if keys.just_pressed(KeyCode::KeyC) {
-                editor.copy(id);
-            }
+        match (pressed_letter(keys, letters), editor.selection) {
+            (Some('z'), _) if shift => editor.redo(),
+            (Some('z'), _) => editor.undo(),
+            (Some('y'), _) => editor.redo(),
+            (Some('s'), _) => editor.save(),
+            (Some('v'), _) => editor.paste(),
+            (Some('d'), Some(id)) => editor.duplicate(id),
+            (Some('c'), Some(id)) => editor.copy(id),
+            _ => {}
+        }
+        return;
+    }
+    if editor.terraforming() {
+        let brush = &mut editor.terraform.brush;
+        if keys.just_pressed(KeyCode::BracketLeft) {
+            brush.radius = (brush.radius / 1.25).max(MIN_RADIUS);
+        }
+        if keys.just_pressed(KeyCode::BracketRight) {
+            brush.radius = (brush.radius * 1.25).min(MAX_RADIUS);
+        }
+        if keys.just_pressed(KeyCode::KeyF) {
+            editor.focus_requested = true;
         }
         return;
     }
@@ -279,13 +367,14 @@ fn shortcuts(editor: &mut Editor, gizmo: &mut TransformGizmoSettings, keys: &But
     {
         editor.delete(id);
     }
-    if keys.just_pressed(KeyCode::KeyW) {
+    // the letters fly the camera
+    if keys.just_pressed(KeyCode::Digit1) {
         gizmo.mode = TransformGizmoMode::Translate;
     }
-    if keys.just_pressed(KeyCode::KeyE) {
+    if keys.just_pressed(KeyCode::Digit2) {
         gizmo.mode = TransformGizmoMode::Rotate;
     }
-    if keys.just_pressed(KeyCode::KeyR) {
+    if keys.just_pressed(KeyCode::Digit3) {
         gizmo.mode = TransformGizmoMode::Scale;
     }
     if keys.just_pressed(KeyCode::KeyF) {
@@ -317,9 +406,13 @@ impl BarMenus {
 
     fn new(ui: &egui::Ui) -> Self {
         // popup ids of the previous frame
-        let known: Vec<egui::Id> = ui.data(|data| data.get_temp(Self::key())).unwrap_or_default();
+        let known: Vec<egui::Id> = ui
+            .data(|data| data.get_temp(Self::key()))
+            .unwrap_or_default();
         Self {
-            any_open: known.iter().any(|id| egui::Popup::is_id_open(ui.ctx(), *id)),
+            any_open: known
+                .iter()
+                .any(|id| egui::Popup::is_id_open(ui.ctx(), *id)),
             popups: Vec::new(),
         }
     }
@@ -418,12 +511,16 @@ fn file_menu(ui: &mut egui::Ui, editor: &mut Editor) {
     }
 }
 
+fn settings_item(ui: &mut egui::Ui, editor: &mut Editor) {
+    ui.separator();
+    if item(ui, true, "Settings…", "") {
+        editor.show_settings = true;
+    }
+}
+
 fn edit_menu(ui: &mut egui::Ui, editor: &mut Editor) {
     ui.set_min_width(200.0);
-    let (can_undo, can_redo) = {
-        let history = &editor.map().history;
-        (history.can_undo(), history.can_redo())
-    };
+    let (can_undo, can_redo) = (editor.can_undo(), editor.can_redo());
     if item(ui, can_undo, "Undo", "Ctrl+Z") {
         editor.undo();
     }
@@ -450,6 +547,7 @@ fn edit_menu(ui: &mut egui::Ui, editor: &mut Editor) {
     {
         editor.delete(id);
     }
+    settings_item(ui, editor);
 }
 
 fn view_menu(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoSettings) {
@@ -470,7 +568,7 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoS
     }
     let mut snap = gizmo.snap_translate.is_some();
     if ui.checkbox(&mut snap, "Snapping").changed() {
-        set_snap(gizmo, snap);
+        set_snap(gizmo, &editor.settings, snap);
     }
     ui.checkbox(&mut editor.show_colliders, "Show Colliders");
     ui.checkbox(&mut editor.show_messages, "Messages");
@@ -496,19 +594,44 @@ fn map_menu(ui: &mut egui::Ui, editor: &mut Editor) {
             switch = Some(editor.project.add_map(kind));
         }
     }
+    if item(ui, editor.active_prefab.is_none(), "Rename Map", "") {
+        editor.start_rename(RenameTarget::Map(editor.active_map));
+    }
     if let Some(index) = switch {
         editor.switch_map(index);
     }
 }
 
+/// Draws the name field where the entry being renamed is, `done` gets how
+/// editing ended. Returns false when the entry itself is to be drawn.
+fn rename_field(
+    ui: &mut egui::Ui,
+    rename: &mut Option<Rename>,
+    here: impl Fn(&RenameTarget) -> bool,
+    depth: usize,
+    done: &mut Option<bool>,
+) -> bool {
+    let Some(rename) = rename.as_mut().filter(|rename| here(&rename.target)) else {
+        return false;
+    };
+    if let Some(keep) = theme::rename_row(ui, depth, &mut rename.text, &mut rename.fresh) {
+        *done = Some(keep);
+    }
+    true
+}
+
 fn map_label(name: &str, dirty: bool) -> String {
-    if dirty { format!("{name} •") } else { name.to_owned() }
+    if dirty {
+        format!("{name} •")
+    } else {
+        name.to_owned()
+    }
 }
 
 const MODES: [(&str, &str, TransformGizmoMode); 3] = [
-    ("Move", "W", TransformGizmoMode::Translate),
-    ("Rotate", "E", TransformGizmoMode::Rotate),
-    ("Scale", "R", TransformGizmoMode::Scale),
+    ("Move", "1", TransformGizmoMode::Translate),
+    ("Rotate", "2", TransformGizmoMode::Rotate),
+    ("Scale", "3", TransformGizmoMode::Scale),
 ];
 
 fn set_local(gizmo: &mut TransformGizmoSettings, local: bool) {
@@ -519,10 +642,10 @@ fn set_local(gizmo: &mut TransformGizmoSettings, local: bool) {
     };
 }
 
-fn set_snap(gizmo: &mut TransformGizmoSettings, snap: bool) {
-    gizmo.snap_translate = snap.then_some(SNAP_TRANSLATE);
-    gizmo.snap_rotate = snap.then_some(SNAP_ROTATE_DEGREES.to_radians());
-    gizmo.snap_scale = snap.then_some(SNAP_SCALE);
+pub(crate) fn set_snap(gizmo: &mut TransformGizmoSettings, settings: &Settings, snap: bool) {
+    gizmo.snap_translate = snap.then_some(settings.snap_translate);
+    gizmo.snap_rotate = snap.then_some(settings.snap_rotate.to_radians());
+    gizmo.snap_scale = snap.then_some(settings.snap_scale);
 }
 
 /// Asks what to do with unsaved changes before the project is left.
@@ -544,11 +667,13 @@ fn messages_window(ctx: &egui::Context, editor: &mut Editor) {
                     .collect::<Vec<_>>()
                     .join("\n");
                 let enabled = !editor.messages.is_empty();
-                let copy = egui::Button::new(theme::with_icon(theme::icon::COPY, "Copy All", theme::TEXT));
+                let copy =
+                    egui::Button::new(theme::with_icon(theme::icon::COPY, "Copy All", theme::TEXT));
                 if ui.add_enabled(enabled, copy).clicked() {
                     ui.ctx().copy_text(all);
                 }
-                let clear = egui::Button::new(theme::with_icon(theme::icon::TRASH, "Clear", theme::TEXT));
+                let clear =
+                    egui::Button::new(theme::with_icon(theme::icon::TRASH, "Clear", theme::TEXT));
                 if ui.add_enabled(enabled, clear).clicked() {
                     editor.messages.clear();
                 }
@@ -567,7 +692,11 @@ fn messages_window(ctx: &egui::Context, editor: &mut Editor) {
                                 if theme::icon_button(ui, theme::icon::COPY, "Copy").clicked() {
                                     ui.ctx().copy_text(message.text.clone());
                                 }
-                                let color = if message.error { theme::DANGER } else { theme::TEXT };
+                                let color = if message.error {
+                                    theme::DANGER
+                                } else {
+                                    theme::TEXT
+                                };
                                 let text = egui::RichText::new(&message.text).color(color);
                                 ui.add(egui::Label::new(text).wrap().selectable(true));
                             });
@@ -680,29 +809,64 @@ fn toolbar(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoSet
     use theme::icon;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
+        let labels = Workspace::ALL.map(Workspace::label);
+        let current = Workspace::ALL
+            .iter()
+            .position(|workspace| *workspace == editor.workspace)
+            .unwrap_or(0);
+        if let Some(index) = theme::tabs(ui, "workspace", current, &labels) {
+            editor.workspace = Workspace::ALL[index];
+            workspace::remember(&editor.project.root, editor.workspace);
+        }
+        theme::divider(ui);
         let mut switch = None;
         let map_icon = match editor.map().def.kind {
             MapKind::D2 => icon::SQUARES_FOUR,
             MapKind::D3 => icon::CUBE,
         };
-        egui::ComboBox::from_id_salt("map")
-            .selected_text(theme::with_icon(
-                map_icon,
-                &editor.project.maps[editor.active_map].name,
-                theme::TEXT,
-            ))
-            .width(150.0)
-            .show_ui(ui, |ui| {
-                for (index, map) in editor.project.maps.iter().enumerate() {
-                    let label = map_label(&map.name, map.dirty);
-                    if ui
-                        .selectable_label(index == editor.active_map, label)
-                        .clicked()
-                    {
-                        switch = Some(index);
+        let active = editor.active_map;
+        let mut rename = editor.rename.take();
+        let mut renamed = None;
+        let mut start = false;
+        let here = |target: &RenameTarget| *target == RenameTarget::Map(active);
+        let editing = ui
+            .allocate_ui(egui::vec2(170.0, theme::CONTROL), |ui| {
+                rename_field(ui, &mut rename, here, 0, &mut renamed)
+            })
+            .inner;
+        editor.rename = rename;
+        if let Some(keep) = renamed {
+            editor.finish_rename(keep);
+        }
+        if !editing {
+            egui::ComboBox::from_id_salt("map")
+                .selected_text(theme::with_icon(
+                    map_icon,
+                    &editor.project.maps[editor.active_map].name,
+                    theme::TEXT,
+                ))
+                .width(150.0)
+                .show_ui(ui, |ui| {
+                    for (index, map) in editor.project.maps.iter().enumerate() {
+                        let label = map_label(&map.name, map.dirty);
+                        if ui
+                            .selectable_label(index == editor.active_map, label)
+                            .clicked()
+                        {
+                            switch = Some(index);
+                        }
                     }
-                }
-            });
+                })
+                .response
+                .context_menu(|ui| {
+                    if theme::menu_item(ui, icon::TEXTBOX, "Rename Map") {
+                        start = true;
+                    }
+                });
+        }
+        if start {
+            editor.start_rename(RenameTarget::Map(active));
+        }
         if let Some(index) = switch {
             editor.switch_map(index);
         }
@@ -726,10 +890,7 @@ fn toolbar(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoSet
         if theme::icon_button(ui, icon::FLOPPY_DISK, "Save  (Ctrl+S)").clicked() {
             editor.save();
         }
-        let (can_undo, can_redo) = {
-            let history = &editor.map().history;
-            (history.can_undo(), history.can_redo())
-        };
+        let (can_undo, can_redo) = (editor.can_undo(), editor.can_redo());
         ui.add_enabled_ui(can_undo, |ui| {
             if theme::icon_button(ui, icon::ARROW_COUNTER_CLOCKWISE, "Undo  (Ctrl+Z)").clicked() {
                 editor.undo();
@@ -741,37 +902,16 @@ fn toolbar(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoSet
             }
         });
         theme::divider(ui);
-
-        let current = MODES
-            .iter()
-            .position(|(_, _, mode)| *mode == gizmo.mode)
-            .unwrap_or(0);
-        let tools = [
-            (icon::ARROWS_OUT_CARDINAL, "Move  (W)"),
-            (icon::ARROWS_CLOCKWISE, "Rotate  (E)"),
-            (icon::RESIZE, "Scale  (R)"),
-        ];
-        if let Some(index) = theme::segmented(ui, "tool", current, &tools) {
-            gizmo.mode = MODES[index].2;
+        if editor.terraforming() {
+            terraform::toolbar(ui, editor);
+        } else {
+            scene_tools(ui, editor, gizmo);
         }
-        theme::divider(ui);
-
-        let mut local = gizmo.space == TransformGizmoSpace::Local;
-        if theme::icon_toggle(ui, &mut local, icon::CUBE_FOCUS, "Local space").changed() {
-            set_local(gizmo, local);
-        }
-        let mut snap = gizmo.snap_translate.is_some();
-        if theme::icon_toggle(ui, &mut snap, icon::MAGNET, "Snapping").changed() {
-            set_snap(gizmo, snap);
-        }
-        theme::icon_toggle(
-            ui,
-            &mut editor.show_colliders,
-            icon::BOUNDING_BOX,
-            "Show colliders",
-        );
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if theme::icon_button(ui, icon::GEAR, "Editor settings").clicked() {
+                editor.show_settings = !editor.show_settings;
+            }
             if ui
                 .button(theme::with_icon(icon::EXPORT, "Export", theme::TEXT))
                 .on_hover_text("Write the world for a game")
@@ -779,14 +919,45 @@ fn toolbar(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoSet
             {
                 editor.export_requested = true;
             }
-            let add = egui::Button::new(
-                theme::with_icon(icon::PLUS, "Add", egui::Color32::WHITE),
-            )
-            .fill(theme::ACCENT);
+            let add = egui::Button::new(theme::with_icon(icon::PLUS, "Add", egui::Color32::WHITE))
+                .fill(theme::ACCENT);
             egui::containers::menu::MenuButton::from_button(add)
                 .ui(ui, |ui| add_menu(ui, editor, None));
         });
     });
+}
+
+/// Gizmo modes and the switches next to them.
+fn scene_tools(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoSettings) {
+    use theme::icon;
+    let current = MODES
+        .iter()
+        .position(|(_, _, mode)| *mode == gizmo.mode)
+        .unwrap_or(0);
+    let tools = [
+        (icon::ARROWS_OUT_CARDINAL, "Move  (1)"),
+        (icon::ARROWS_CLOCKWISE, "Rotate  (2)"),
+        (icon::RESIZE, "Scale  (3)"),
+    ];
+    if let Some(index) = theme::segmented(ui, "tool", current, &tools) {
+        gizmo.mode = MODES[index].2;
+    }
+    theme::divider(ui);
+
+    let mut local = gizmo.space == TransformGizmoSpace::Local;
+    if theme::icon_toggle(ui, &mut local, icon::CUBE_FOCUS, "Local space").changed() {
+        set_local(gizmo, local);
+    }
+    let mut snap = gizmo.snap_translate.is_some();
+    if theme::icon_toggle(ui, &mut snap, icon::MAGNET, "Snapping").changed() {
+        set_snap(gizmo, &editor.settings, snap);
+    }
+    theme::icon_toggle(
+        ui,
+        &mut editor.show_colliders,
+        icon::BOUNDING_BOX,
+        "Show colliders",
+    );
 }
 
 /// Menu entries creating a new entity below `parent`.
@@ -809,16 +980,38 @@ pub fn add_menu(ui: &mut egui::Ui, editor: &mut Editor, parent: Option<mge_forma
         ("empty", vec![]),
         ("cube", mesh(MeshShape::Cuboid { size: Vec3::ONE })),
         ("sphere", mesh(MeshShape::Sphere { radius: 0.5 })),
-        ("capsule", mesh(MeshShape::Capsule { radius: 0.5, height: 2.0 })),
-        ("cylinder", mesh(MeshShape::Cylinder { radius: 0.5, height: 1.0 })),
-        ("plane", mesh(MeshShape::Plane { size: Vec2::splat(10.0) })),
+        (
+            "capsule",
+            mesh(MeshShape::Capsule {
+                radius: 0.5,
+                height: 2.0,
+            }),
+        ),
+        (
+            "cylinder",
+            mesh(MeshShape::Cylinder {
+                radius: 0.5,
+                height: 1.0,
+            }),
+        ),
+        (
+            "plane",
+            mesh(MeshShape::Plane {
+                size: Vec2::splat(10.0),
+            }),
+        ),
         (
             "directional light",
-            light(LightKind::Directional { illuminance: 10_000.0 }),
+            light(LightKind::Directional {
+                illuminance: 10_000.0,
+            }),
         ),
         (
             "point light",
-            light(LightKind::Point { intensity: 1_000_000.0, range: 20.0 }),
+            light(LightKind::Point {
+                intensity: 1_000_000.0,
+                range: 20.0,
+            }),
         ),
         (
             "spot light",
@@ -853,7 +1046,9 @@ pub fn add_menu(ui: &mut egui::Ui, editor: &mut Editor, parent: Option<mge_forma
         ),
         (
             "camera",
-            vec![ComponentDef::Camera(CameraDef::Orthographic { height: 10.0 })],
+            vec![ComponentDef::Camera(CameraDef::Orthographic {
+                height: 10.0,
+            })],
         ),
     ];
     let entries: Vec<_> = match editor.view_kind() {
@@ -886,7 +1081,10 @@ mod tests {
     /// Runs two passes and returns the id clash reports egui painted.
     fn clashes(ctx: &egui::Context, mut draw: impl FnMut(&mut egui::Ui)) -> Vec<String> {
         let input = || egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 2400.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 2400.0),
+            )),
             ..Default::default()
         };
         ctx.run_ui(input(), &mut draw).textures_delta.clear();
@@ -904,7 +1102,9 @@ mod tests {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         // fonts are bound from the second pass on
-        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
         ctx
     }
 
@@ -913,6 +1113,10 @@ mod tests {
             columns[0].push_id("hierarchy", |ui| hierarchy::ui(ui, editor));
             columns[1].push_id("inspector", |ui| inspector::ui(ui, editor));
             columns[2].push_id("assets", |ui| assets::ui(ui, editor));
+        });
+        ui.columns(2, |columns| {
+            columns[0].push_id("terrain tools", |ui| terraform::tools(ui, editor));
+            columns[1].push_id("terrain layers", |ui| terraform::layers(ui, editor));
         });
     }
 
@@ -935,7 +1139,8 @@ mod tests {
         let found = clashes(&ctx, |ui| {
             let mut value = 0;
             for _ in 0..2 {
-                egui::ComboBox::from_id_salt("same").show_index(ui, &mut value, 2, |i| i.to_string());
+                egui::ComboBox::from_id_salt("same")
+                    .show_index(ui, &mut value, 2, |i| i.to_string());
             }
         });
         assert!(!found.is_empty());
@@ -943,11 +1148,19 @@ mod tests {
 
     #[test]
     fn the_import_dialog_uses_no_id_twice() {
-        let root = std::env::temp_dir().join(format!("mge_editor_import_ids_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("mge_editor_import_ids_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let source = root.join("source");
         std::fs::create_dir_all(&source).unwrap();
-        for file in ["a_Color.png", "a_Roughness.png", "b_Color.png", "b_NormalDX.png", "c.glb", "d.txt"] {
+        for file in [
+            "a_Color.png",
+            "a_Roughness.png",
+            "b_Color.png",
+            "b_NormalDX.png",
+            "c.glb",
+            "d.txt",
+        ] {
             std::fs::write(source.join(file), b"x").unwrap();
         }
         let project = Project::open(&root.join("project")).unwrap();
@@ -956,6 +1169,25 @@ mod tests {
         let ctx = context();
         let found = clashes(&ctx, |ui| import::body(ui, &mut plan));
         assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+
+    #[test]
+    fn shortcuts_follow_the_letter_on_the_key() {
+        let press = |code: KeyCode, text: &str| {
+            let mut keys = ButtonInput::<KeyCode>::default();
+            let mut letters = ButtonInput::<Key>::default();
+            keys.press(code);
+            letters.press(Key::Character(text.into()));
+            pressed_letter(&keys, &letters)
+        };
+        // german layout: the key labelled z sits where y is on a us keyboard
+        assert_eq!(press(KeyCode::KeyY, "z"), Some('z'));
+        assert_eq!(press(KeyCode::KeyZ, "y"), Some('y'));
+        // shift gives the capital letter
+        assert_eq!(press(KeyCode::KeyY, "Z"), Some('z'));
+        // without latin letters the position of the key counts
+        assert_eq!(press(KeyCode::KeyZ, "я"), Some('z'));
+        assert_eq!(press(KeyCode::Digit1, "1"), None);
     }
 
     #[test]
@@ -977,7 +1209,13 @@ mod tests {
         for map in 0..editor.project.maps.len() {
             editor.switch_map(map);
             check(format!("map {map}"), &mut editor);
-            let ids: Vec<_> = editor.map().def.entities.iter().map(|entity| entity.id).collect();
+            let ids: Vec<_> = editor
+                .map()
+                .def
+                .entities
+                .iter()
+                .map(|entity| entity.id)
+                .collect();
             for id in ids {
                 editor.select(Some(id));
                 check(format!("map {map} entity {}", id.0), &mut editor);
@@ -985,7 +1223,13 @@ mod tests {
         }
         for prefab in 0..editor.project.prefabs.len() {
             editor.open_prefab(prefab);
-            let ids: Vec<_> = editor.map().def.entities.iter().map(|entity| entity.id).collect();
+            let ids: Vec<_> = editor
+                .map()
+                .def
+                .entities
+                .iter()
+                .map(|entity| entity.id)
+                .collect();
             for id in ids {
                 editor.select(Some(id));
                 check(format!("prefab {prefab} entity {}", id.0), &mut editor);

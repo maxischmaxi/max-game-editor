@@ -1,12 +1,10 @@
 //! Editor of the selected material. Edits are written to disk right away.
 
-use std::mem::discriminant;
-
 use bevy::math::Vec4;
 use bevy_egui::egui::{self, DragValue};
 use mge_format::{
-    AlphaModeDef, AssetRef, CustomMaterialDef, MAX_SHADER_PARAMS, MAX_SHADER_TEXTURES,
-    BlendDef, MaterialDef, ShaderParam, ShaderTexture, StandardMaterialDef,
+    AlphaModeDef, AssetRef, BlendDef, CustomMaterialDef, MAX_SHADER_PARAMS, MAX_SHADER_TEXTURES,
+    MaterialDef, ShaderParam, ShaderTexture, StandardMaterialDef,
 };
 
 use super::inspector::{Catalog, choice, color, grid, pick, pick_required, row};
@@ -26,24 +24,33 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, index: usize) {
 
     let mut delete = false;
     let mut duplicate = false;
-    let full = editor.project.root.join(material.path.as_str()).display().to_string();
+    let full = editor
+        .project
+        .root
+        .join(material.path.as_str())
+        .display()
+        .to_string();
     let header = ui
         .horizontal(|ui| {
             ui.heading(&material.name);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 delete |= theme::icon_button(ui, theme::icon::TRASH, "Delete material").clicked();
-                duplicate |= theme::icon_button(ui, theme::icon::COPY, "Duplicate material").clicked();
+                duplicate |=
+                    theme::icon_button(ui, theme::icon::COPY, "Duplicate material").clicked();
             });
         })
         .response;
     let path = ui.weak(material.path.as_str());
-    header.union(path).interact(egui::Sense::click()).context_menu(|ui| {
-        duplicate |= theme::menu_item(ui, theme::icon::COPY, "Duplicate");
-        theme::copy_item(ui, "Copy Name", &material.name);
-        theme::copy_item(ui, "Copy Path", &full);
-        ui.separator();
-        delete |= theme::menu_item(ui, theme::icon::TRASH, "Delete");
-    });
+    header
+        .union(path)
+        .interact(egui::Sense::click())
+        .context_menu(|ui| {
+            duplicate |= theme::menu_item(ui, theme::icon::COPY, "Duplicate");
+            theme::copy_item(ui, "Copy Name", &material.name);
+            theme::copy_item(ui, "Copy Path", &full);
+            ui.separator();
+            delete |= theme::menu_item(ui, theme::icon::TRASH, "Delete");
+        });
     ui.separator();
     if delete || duplicate {
         if delete {
@@ -87,12 +94,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, index: usize) {
     }
 
     if after != before {
-        // both swap the kind of material the preview has to spawn
-        let shader_swapped = after.base().needs_surface_shader() != before.base().needs_surface_shader();
-        if discriminant(&after) != discriminant(&before) || shader_swapped {
-            editor.rebuild_after_reload = true;
-        }
-        editor.project.set_material(index, after);
+        editor.set_material(index, after);
     }
 }
 
@@ -166,8 +168,10 @@ fn standard_ui(
             } else {
                 "Repeats of the textures across the surface"
             };
-            ui.add(DragValue::new(&mut uv.tiling.x).speed(0.05).prefix("x ")).on_hover_text(hint);
-            ui.add(DragValue::new(&mut uv.tiling.y).speed(0.05).prefix("y ")).on_hover_text(hint);
+            ui.add(DragValue::new(&mut uv.tiling.x).speed(0.05).prefix("x "))
+                .on_hover_text(hint);
+            ui.add(DragValue::new(&mut uv.tiling.y).speed(0.05).prefix("y "))
+                .on_hover_text(hint);
         });
         row(ui, "offset", |ui| {
             ui.add(DragValue::new(&mut uv.offset.x).speed(0.01).prefix("x "));
@@ -190,7 +194,9 @@ fn standard_ui(
             );
         });
         if triplanar.enabled {
-            row(ui, "edge sharpness", |ui| unit(ui, &mut triplanar.sharpness));
+            row(ui, "edge sharpness", |ui| {
+                unit(ui, &mut triplanar.sharpness)
+            });
         }
     });
 
@@ -198,16 +204,24 @@ fn standard_ui(
     theme::section(ui, "Detail");
     grid(ui, "detail", |ui| {
         let detail = &mut material.detail;
-        row(ui, "detail color", |ui| pick(ui, "detail color", &mut detail.color_texture, images));
-        row(ui, "detail normal", |ui| pick(ui, "detail normal", &mut detail.normal_texture, images));
+        row(ui, "detail color", |ui| {
+            pick(ui, "detail color", &mut detail.color_texture, images)
+        });
+        row(ui, "detail normal", |ui| {
+            pick(ui, "detail normal", &mut detail.normal_texture, images)
+        });
         if detail.active() {
             row(ui, "detail tiling", |ui| {
                 let hint = "Repeats of the detail textures per tile";
-                ui.add(DragValue::new(&mut detail.tiling.x).speed(0.1).prefix("x ")).on_hover_text(hint);
-                ui.add(DragValue::new(&mut detail.tiling.y).speed(0.1).prefix("y ")).on_hover_text(hint);
+                ui.add(DragValue::new(&mut detail.tiling.x).speed(0.1).prefix("x "))
+                    .on_hover_text(hint);
+                ui.add(DragValue::new(&mut detail.tiling.y).speed(0.1).prefix("y "))
+                    .on_hover_text(hint);
             });
             if detail.color_texture.is_some() {
-                row(ui, "color strength", |ui| unit(ui, &mut detail.color_strength));
+                row(ui, "color strength", |ui| {
+                    unit(ui, &mut detail.color_strength)
+                });
             }
             if detail.normal_texture.is_some() {
                 row(ui, "normal strength", |ui| {
@@ -215,8 +229,12 @@ fn standard_ui(
                 });
             }
             row(ui, "fade distance", |ui| {
-                ui.add(DragValue::new(&mut detail.fade_distance).speed(0.5).range(0.0..=10000.0))
-                    .on_hover_text("Distance at which the detail is gone, 0 keeps it everywhere");
+                ui.add(
+                    DragValue::new(&mut detail.fade_distance)
+                        .speed(0.5)
+                        .range(0.0..=10000.0),
+                )
+                .on_hover_text("Distance at which the detail is gone, 0 keeps it everywhere");
             });
         }
     });
@@ -234,7 +252,9 @@ fn standard_ui(
                 ui.add(egui::Slider::new(&mut variation.patch_size, 0.05..=4.0).logarithmic(true))
                     .on_hover_text("Size of a patch in tiles");
             });
-            row(ui, "blend sharpness", |ui| unit(ui, &mut variation.blend_sharpness));
+            row(ui, "blend sharpness", |ui| {
+                unit(ui, &mut variation.blend_sharpness)
+            });
         }
         row(ui, "macro strength", |ui| {
             ui.add(egui::Slider::new(&mut variation.macro_strength, 0.0..=1.0))
@@ -256,7 +276,10 @@ fn standard_ui(
                     BlendDef::Smooth => "smooth",
                 };
                 choice(ui, current, &mut material.blend, || {
-                    vec![("dithered", BlendDef::Dithered), ("smooth", BlendDef::Smooth)]
+                    vec![
+                        ("dithered", BlendDef::Dithered),
+                        ("smooth", BlendDef::Smooth),
+                    ]
                 });
             });
         });

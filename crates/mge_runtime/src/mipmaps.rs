@@ -15,7 +15,9 @@ pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<MipQueue>().add_systems(
         Update,
         (
-            collect.run_if(on_message::<AssetEvent<MgeMaterial>>.or_else(on_message::<AssetEvent<Image>>)),
+            collect.run_if(
+                on_message::<AssetEvent<MgeMaterial>>.or_else(on_message::<AssetEvent<Image>>),
+            ),
             build.run_if(|queue: Res<MipQueue>| !queue.is_idle()),
         )
             .chain(),
@@ -48,7 +50,11 @@ fn collect(
         let (AssetEvent::Added { id } | AssetEvent::Modified { id }) = event else {
             continue;
         };
-        for texture in materials.get(*id).into_iter().flat_map(|material| &material.textures) {
+        for texture in materials
+            .get(*id)
+            .into_iter()
+            .flat_map(|material| &material.textures)
+        {
             queue.wanted.insert(texture.id());
             queue.pending.insert(texture.id());
         }
@@ -72,8 +78,12 @@ fn collect(
 fn build(mut queue: ResMut<MipQueue>, mut images: ResMut<Assets<Image>>) {
     let queue = &mut *queue;
 
-    let finished: Vec<AssetId<Image>> =
-        queue.running.iter().filter(|(_, task)| task.is_finished()).map(|(id, _)| *id).collect();
+    let finished: Vec<AssetId<Image>> = queue
+        .running
+        .iter()
+        .filter(|(_, task)| task.is_finished())
+        .map(|(id, _)| *id)
+        .collect();
     for id in finished {
         let Some(task) = queue.running.remove(&id) else {
             continue;
@@ -85,7 +95,10 @@ fn build(mut queue: ResMut<MipQueue>, mut images: ResMut<Assets<Image>>) {
         if queue.pending.contains(&id) {
             continue;
         }
-        if let Some(mut image) = images.get_mut(id).filter(|image| mip_source(image).is_some()) {
+        if let Some(mut image) = images
+            .get_mut(id)
+            .filter(|image| mip_source(image).is_some())
+        {
             let size = image.texture_descriptor.size;
             image.texture_descriptor.mip_level_count = mip_levels(size.width, size.height);
             image.data_order = TextureDataOrder::LayerMajor;
@@ -94,14 +107,19 @@ fn build(mut queue: ResMut<MipQueue>, mut images: ResMut<Assets<Image>>) {
     }
 
     // textures still loading stay pending
-    let loaded: Vec<AssetId<Image>> =
-        queue.pending.iter().copied().filter(|id| images.contains(*id)).collect();
+    let loaded: Vec<AssetId<Image>> = queue
+        .pending
+        .iter()
+        .copied()
+        .filter(|id| images.contains(*id))
+        .collect();
     for id in loaded {
         queue.pending.remove(&id);
         let Some((data, width, height, srgb)) = images.get(id).and_then(mip_source) else {
             continue;
         };
-        let task = AsyncComputeTaskPool::get().spawn(async move { mip_chain(data, width, height, srgb) });
+        let task =
+            AsyncComputeTaskPool::get().spawn(async move { mip_chain(data, width, height, srgb) });
         queue.running.insert(id, task);
     }
 }
@@ -130,16 +148,24 @@ fn mip_levels(width: u32, height: u32) -> u32 {
 
 fn to_linear(value: u8) -> f32 {
     let c = f32::from(value) / 255.0;
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 fn to_srgb(c: f32) -> u8 {
-    let c = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+    let c = if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
     (c * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
 /// The image followed by all its smaller levels, each a box filter of the one before.
-fn mip_chain(data: Vec<u8>, width: u32, height: u32, srgb: bool) -> Vec<u8> {
+pub(crate) fn mip_chain(data: Vec<u8>, width: u32, height: u32, srgb: bool) -> Vec<u8> {
     let decode: Vec<f32> = (0..=255u8).map(to_linear).collect();
     let (mut width, mut height) = (width as usize, height as usize);
     let mut chain = data;
@@ -157,7 +183,13 @@ fn mip_chain(data: Vec<u8>, width: u32, height: u32, srgb: bool) -> Vec<u8> {
                     let texels = corners.map(|corner| chain[corner + channel]);
                     // colors are averaged as light, not as stored values
                     next.push(if srgb && channel < 3 {
-                        to_srgb(texels.iter().map(|texel| decode[*texel as usize]).sum::<f32>() / 4.0)
+                        to_srgb(
+                            texels
+                                .iter()
+                                .map(|texel| decode[*texel as usize])
+                                .sum::<f32>()
+                                / 4.0,
+                        )
                     } else {
                         ((texels.iter().map(|texel| u32::from(*texel)).sum::<u32>() + 2) / 4) as u8
                     });

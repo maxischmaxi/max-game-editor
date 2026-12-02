@@ -89,6 +89,7 @@ fn level() -> MapDef {
         kind: MapKind::D3,
         settings: MapSettings::default(),
         entities: vec![ground, lamp, crate_a, crate_b, sign],
+        terrain: None,
     }
 }
 

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::FORMAT_VERSION;
+use crate::{FORMAT_VERSION, OLDEST_RON_VERSION};
 
 /// First bytes of every binary document.
 pub const MAGIC: [u8; 4] = *b"MGE\0";
@@ -13,6 +13,7 @@ pub enum DocumentKind {
     Map = 2,
     Prefab = 3,
     Material = 4,
+    TerrainTile = 5,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -58,7 +59,7 @@ pub trait Document: Serialize + DeserializeOwned + Sized {
 
     fn from_ron(text: &str) -> Result<Self, FormatError> {
         let doc: Versioned<Self> = ron::from_str(text)?;
-        check_version(doc.version)?;
+        check_version(doc.version, OLDEST_RON_VERSION)?;
         Ok(doc.data)
     }
 
@@ -82,7 +83,7 @@ pub trait Document: Serialize + DeserializeOwned + Sized {
             });
         }
         let version = u32::from_le_bytes(bytes[MAGIC.len() + 1..HEADER_LEN].try_into().unwrap());
-        check_version(version)?;
+        check_version(version, FORMAT_VERSION)?;
         Ok(postcard::from_bytes(&bytes[HEADER_LEN..])?)
     }
 
@@ -101,8 +102,8 @@ pub fn is_binary(bytes: &[u8]) -> bool {
     bytes.starts_with(&MAGIC)
 }
 
-fn check_version(found: u32) -> Result<(), FormatError> {
-    if found == FORMAT_VERSION {
+fn check_version(found: u32, oldest: u32) -> Result<(), FormatError> {
+    if (oldest..=FORMAT_VERSION).contains(&found) {
         Ok(())
     } else {
         Err(FormatError::Version {

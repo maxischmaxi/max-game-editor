@@ -5,7 +5,7 @@ use mge_format::{AssetRef, ComponentDef, MaterialDef, ModelDef};
 
 use super::inspector::is_model;
 use crate::{
-    state::{Doomed, Editor, ImportPick},
+    state::{Doomed, Editor, ImportPick, RenameTarget},
     theme,
 };
 
@@ -22,6 +22,7 @@ enum Action {
     PlacePrefab(usize),
     Delete(Doomed),
     DuplicateMaterial(usize),
+    Rename(RenameTarget),
 }
 
 pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
@@ -46,22 +47,36 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         if button(ui, icon::DOWNLOAD_SIMPLE, "Import", "Pick files to import") {
             action = Some(Action::Import(ImportPick::Files));
         }
-        if button(ui, icon::FOLDER_OPEN, "Import Folder", "Import everything inside a folder") {
+        if button(
+            ui,
+            icon::FOLDER_OPEN,
+            "Import Folder",
+            "Import everything inside a folder",
+        ) {
             action = Some(Action::Import(ImportPick::Folder));
         }
         theme::divider(ui);
         if button(ui, icon::PALETTE, "Material", "New material") {
             action = Some(Action::NewMaterial);
         }
-        if button(ui, icon::CODE, "Shader Material", "New material with its own shader") {
+        if button(
+            ui,
+            icon::CODE,
+            "Shader Material",
+            "New material with its own shader",
+        ) {
             action = Some(Action::NewShaderMaterial);
         }
         if button(ui, icon::PACKAGE, "Prefab", "New prefab") {
             action = Some(Action::NewPrefab);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if theme::icon_button(ui, icon::ARROWS_COUNTER_CLOCKWISE, "Rescan the project folder")
-                .clicked()
+            if theme::icon_button(
+                ui,
+                icon::ARROWS_COUNTER_CLOCKWISE,
+                "Rescan the project folder",
+            )
+            .clicked()
             {
                 action = Some(Action::Refresh);
             }
@@ -70,6 +85,8 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     });
     ui.add_space(4.0);
 
+    let mut rename = editor.rename.take();
+    let mut renamed = None;
     let root = &editor.project.root;
     // registered first, so the rows stay on top of it
     let background = ui.interact(
@@ -88,6 +105,10 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                     MaterialDef::Custom(_) => icon::CODE,
                     _ => icon::PALETTE,
                 };
+                let here = |target: &RenameTarget| *target == RenameTarget::Material(index);
+                if super::rename_field(ui, &mut rename, here, 0, &mut renamed) {
+                    continue;
+                }
                 let apply = has_mesh.then_some((icon::PAINT_BRUSH, "Apply to the selection"));
                 let (row, extra, delete) = entry(ui, selected, kind, &material.name, apply);
                 if row.clicked() {
@@ -103,8 +124,16 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                     if theme::menu_item(ui, icon::PENCIL_SIMPLE, "Edit") {
                         action = Some(Action::SelectMaterial(index));
                     }
-                    if theme::menu_item_enabled(ui, has_mesh, icon::PAINT_BRUSH, "Apply to Selection") {
+                    if theme::menu_item_enabled(
+                        ui,
+                        has_mesh,
+                        icon::PAINT_BRUSH,
+                        "Apply to Selection",
+                    ) {
                         action = Some(Action::ApplyMaterial(index));
+                    }
+                    if theme::menu_item(ui, icon::TEXTBOX, "Rename") {
+                        action = Some(Action::Rename(RenameTarget::Material(index)));
                     }
                     if theme::menu_item(ui, icon::COPY, "Duplicate") {
                         action = Some(Action::DuplicateMaterial(index));
@@ -124,6 +153,10 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
             let ui = &mut columns[1];
             theme::section(ui, "Prefabs");
             for (index, prefab) in editor.project.prefabs.iter().enumerate() {
+                let here = |target: &RenameTarget| *target == RenameTarget::Prefab(index);
+                if super::rename_field(ui, &mut rename, here, 0, &mut renamed) {
+                    continue;
+                }
                 let edited = editor.active_prefab == Some(index);
                 let label = super::map_label(&prefab.name, prefab.dirty);
                 // a prefab cannot contain itself
@@ -145,6 +178,9 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                     if theme::menu_item_enabled(ui, !edited, icon::PLUS, "Place in Map") {
                         action = Some(Action::PlacePrefab(index));
                     }
+                    if theme::menu_item(ui, icon::TEXTBOX, "Rename") {
+                        action = Some(Action::Rename(RenameTarget::Prefab(index)));
+                    }
                     theme::copy_item(ui, "Copy Name", &prefab.name);
                     theme::copy_item(ui, "Copy Path", &full_path(root, prefab.path.as_str()));
                     ui.separator();
@@ -160,6 +196,11 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
             let ui = &mut columns[2];
             theme::section(ui, "Files");
             for file in &editor.project.assets {
+                let here =
+                    |target: &RenameTarget| matches!(target, RenameTarget::File(f) if f == file);
+                if super::rename_field(ui, &mut rename, here, 0, &mut renamed) {
+                    continue;
+                }
                 let name = file.strip_prefix("assets/").unwrap_or(file);
                 let place = is_model(file).then_some((icon::PLUS, "Place in the map"));
                 let (row, extra, delete) = entry(ui, false, file_icon(file), name, place);
@@ -172,6 +213,9 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                 row.context_menu(|ui| {
                     if is_model(file) && theme::menu_item(ui, icon::PLUS, "Place in Map") {
                         action = Some(Action::Place(file.clone()));
+                    }
+                    if theme::menu_item(ui, icon::TEXTBOX, "Rename") {
+                        action = Some(Action::Rename(RenameTarget::File(file.clone())));
                     }
                     // the form references in materials and shaders use
                     theme::copy_item(ui, "Copy Project Path", file);
@@ -211,8 +255,14 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         theme::copy_item(ui, "Copy Project Path", &root.display().to_string());
     });
 
+    editor.rename = rename;
+    if let Some(keep) = renamed {
+        editor.finish_rename(keep);
+    }
+
     match action {
         None => {}
+        Some(Action::Rename(target)) => editor.start_rename(target),
         Some(Action::Delete(doomed)) => editor.confirm = Some(doomed),
         Some(Action::DuplicateMaterial(index)) => editor.duplicate_material(index),
         Some(Action::Import(pick)) => editor.import_requested = Some(pick),
@@ -297,7 +347,11 @@ fn entry(
 
 fn file_icon(file: &str) -> &'static str {
     use theme::icon;
-    let extension = file.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    let extension = file
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     match extension.as_str() {
         "png" | "jpg" | "jpeg" | "webp" | "ktx2" | "hdr" | "exr" => icon::FILE_IMAGE,
         "wesl" | "wgsl" => icon::FILE_CODE,

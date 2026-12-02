@@ -5,10 +5,9 @@ use std::collections::BTreeMap;
 use bevy::math::{EulerRot, Quat, UVec2, Vec2, Vec3};
 use bevy_egui::egui::{self, DragValue};
 use mge_format::{
-    AssetRef, BodyKind, CameraDef, ColliderDef, ColliderShape, ComponentDef, EntityDef, LightDef,
-    LightKind, MassDef, MeshDef, MeshShape, ModelDef, OverridePatch, PrefabInstanceDef,
-    PrefabOverride, PropertyValue, RigidBodyDef, Rgba, SpriteDef, TilemapLayerDef, TransformDef,
-    EMPTY_TILE,
+    AssetRef, BodyKind, CameraDef, ColliderDef, ColliderShape, ComponentDef, EMPTY_TILE, EntityDef,
+    LightDef, LightKind, MassDef, MeshDef, MeshShape, ModelDef, OverridePatch, PrefabInstanceDef,
+    PrefabOverride, PropertyValue, Rgba, RigidBodyDef, SpriteDef, TilemapLayerDef, TransformDef,
 };
 
 use super::material;
@@ -89,7 +88,10 @@ fn tile_palette(ui: &mut egui::Ui, editor: &mut Editor) {
     ui.separator();
     theme::section(ui, "Tiles");
     ui.horizontal(|ui| {
-        if ui.selectable_label(editor.tile_brush.is_none(), "Select").clicked() {
+        if ui
+            .selectable_label(editor.tile_brush.is_none(), "Select")
+            .clicked()
+        {
             editor.tile_brush = None;
         }
         if ui
@@ -123,8 +125,7 @@ fn tile_palette(ui: &mut egui::Ui, editor: &mut Editor) {
                         continue;
                     };
                     let min = egui::pos2(x as f32 * step.x, y as f32 * step.y);
-                    let image =
-                        egui::Image::new(texture).uv(egui::Rect::from_min_size(min, step));
+                    let image = egui::Image::new(texture).uv(egui::Rect::from_min_size(min, step));
                     let button =
                         egui::Button::image(image).selected(editor.tile_brush == Some(tile));
                     if ui.add(button).clicked() {
@@ -146,7 +147,9 @@ fn map_settings(ui: &mut egui::Ui, editor: &mut Editor) {
     }
     grid(ui, "map", |ui| {
         row(ui, "clear color", |ui| color(ui, &mut after.clear_color));
-        row(ui, "ambient color", |ui| color(ui, &mut after.ambient_color));
+        row(ui, "ambient color", |ui| {
+            color(ui, &mut after.ambient_color)
+        });
         row(ui, "ambient brightness", |ui| {
             drag(ui, &mut after.ambient_brightness, 1.0, 0.0);
         });
@@ -161,7 +164,9 @@ fn map_settings(ui: &mut egui::Ui, editor: &mut Editor) {
 fn map_document(ui: &mut egui::Ui, editor: &mut Editor) {
     let name = editor.map().name.clone();
     let id = ui.id().with("map name");
-    let mut text = ui.data_mut(|data| data.get_temp::<String>(id)).unwrap_or(name.clone());
+    let mut text = ui
+        .data_mut(|data| data.get_temp::<String>(id))
+        .unwrap_or(name.clone());
     ui.horizontal(|ui| {
         ui.label("Name");
         let response = ui.text_edit_singleline(&mut text);
@@ -176,8 +181,7 @@ fn map_document(ui: &mut egui::Ui, editor: &mut Editor) {
     });
     let mut is_default = editor.project.world.default_map.as_deref() == Some(name.as_str());
     if ui.checkbox(&mut is_default, "Default map").changed() && is_default {
-        editor.project.world.default_map = Some(name.clone());
-        editor.project.world_dirty = true;
+        editor.set_default_map(Some(name.clone()));
     }
     if editor.project.maps.len() > 1 {
         // a second click inside the menu confirms, the file is removed
@@ -234,7 +238,8 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                 .horizontal(|ui| {
                     ui.label(theme::strong(theme::title(component_name(component))));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::icon_button(ui, theme::icon::TRASH, "Remove component").clicked() {
+                        if theme::icon_button(ui, theme::icon::TRASH, "Remove component").clicked()
+                        {
                             remove = Some(index);
                         }
                     });
@@ -265,65 +270,81 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
         entity.components.remove(index);
     }
 
-    ui.menu_button(theme::with_icon(theme::icon::PLUS, "Add Component", theme::TEXT), |ui| {
-        let options: [(&str, fn() -> ComponentDef); 6] = [
-            ("mesh", || {
-                ComponentDef::Mesh(MeshDef {
-                    shape: MeshShape::Cuboid { size: Vec3::ONE },
-                    material: None,
-                    cast_shadows: true,
-                })
-            }),
-            ("model", || {
-                ComponentDef::Model(ModelDef {
-                    source: AssetRef::new(""),
-                    scene: 0,
-                })
-            }),
-            ("light", || {
-                ComponentDef::Light(LightDef {
-                    kind: LightKind::Point { intensity: 1_000_000.0, range: 20.0 },
-                    color: Rgba::WHITE,
-                    shadows: true,
-                })
-            }),
-            ("camera", || {
-                ComponentDef::Camera(CameraDef::Perspective {
-                    fov_y: std::f32::consts::FRAC_PI_4,
-                })
-            }),
-            ("collider", || {
-                ComponentDef::Collider(ColliderDef::new(ColliderShape::Box { size: Vec3::ONE }))
-            }),
-            ("rigid body", || ComponentDef::RigidBody(RigidBodyDef::dynamic())),
-        ];
-        let first_image = catalog.images.first().copied().unwrap_or_default();
-        let flat = [
-            ("sprite", ComponentDef::Sprite(new_sprite(first_image))),
-            ("tilemap layer", ComponentDef::TilemapLayer(new_tilemap(first_image))),
-        ];
-        let options = options
-            .into_iter()
-            .map(|(label, make)| (label, make()))
-            .chain(flat);
-        for (label, new) in options {
-            // one rigid body per entity, several colliders are fine
-            let taken = !matches!(new, ComponentDef::Collider(_))
-                && entity
-                    .components
-                    .iter()
-                    .any(|c| std::mem::discriminant(c) == std::mem::discriminant(&new));
-            if ui.add_enabled(!taken, egui::Button::new(theme::title(label))).clicked() {
-                entity.components.push(new);
-                ui.close();
+    ui.menu_button(
+        theme::with_icon(theme::icon::PLUS, "Add Component", theme::TEXT),
+        |ui| {
+            let options: [(&str, fn() -> ComponentDef); 6] = [
+                ("mesh", || {
+                    ComponentDef::Mesh(MeshDef {
+                        shape: MeshShape::Cuboid { size: Vec3::ONE },
+                        material: None,
+                        cast_shadows: true,
+                    })
+                }),
+                ("model", || {
+                    ComponentDef::Model(ModelDef {
+                        source: AssetRef::new(""),
+                        scene: 0,
+                    })
+                }),
+                ("light", || {
+                    ComponentDef::Light(LightDef {
+                        kind: LightKind::Point {
+                            intensity: 1_000_000.0,
+                            range: 20.0,
+                        },
+                        color: Rgba::WHITE,
+                        shadows: true,
+                    })
+                }),
+                ("camera", || {
+                    ComponentDef::Camera(CameraDef::Perspective {
+                        fov_y: std::f32::consts::FRAC_PI_4,
+                    })
+                }),
+                ("collider", || {
+                    ComponentDef::Collider(ColliderDef::new(ColliderShape::Box { size: Vec3::ONE }))
+                }),
+                ("rigid body", || {
+                    ComponentDef::RigidBody(RigidBodyDef::dynamic())
+                }),
+            ];
+            let first_image = catalog.images.first().copied().unwrap_or_default();
+            let flat = [
+                ("sprite", ComponentDef::Sprite(new_sprite(first_image))),
+                (
+                    "tilemap layer",
+                    ComponentDef::TilemapLayer(new_tilemap(first_image)),
+                ),
+            ];
+            let options = options
+                .into_iter()
+                .map(|(label, make)| (label, make()))
+                .chain(flat);
+            for (label, new) in options {
+                // one rigid body per entity, several colliders are fine
+                let taken = !matches!(new, ComponentDef::Collider(_))
+                    && entity
+                        .components
+                        .iter()
+                        .any(|c| std::mem::discriminant(c) == std::mem::discriminant(&new));
+                if ui
+                    .add_enabled(!taken, egui::Button::new(theme::title(label)))
+                    .clicked()
+                {
+                    entity.components.push(new);
+                    ui.close();
+                }
             }
-        }
-    });
+        },
+    );
 }
 
 fn transform_ui(ui: &mut egui::Ui, transform: &mut TransformDef) {
     grid(ui, "transform", |ui| {
-        row(ui, "position", |ui| vec3(ui, &mut transform.translation, 0.05));
+        row(ui, "position", |ui| {
+            vec3(ui, &mut transform.translation, 0.05)
+        });
         row(ui, "rotation", |ui| euler(ui, &mut transform.rotation));
         row(ui, "scale", |ui| vec3(ui, &mut transform.scale, 0.01));
     });
@@ -400,7 +421,9 @@ fn tilemap_ui(ui: &mut egui::Ui, layer: &mut TilemapLayerDef, catalog: &Catalog)
         pick_required(ui, "tileset", &mut layer.tileset, &catalog.images);
     });
     row(ui, "tile pixels", |ui| uvec2(ui, &mut layer.tile_size));
-    row(ui, "tile size", |ui| vec2(ui, &mut layer.world_tile_size, 0.05));
+    row(ui, "tile size", |ui| {
+        vec2(ui, &mut layer.world_tile_size, 0.05)
+    });
     row(ui, "chunk size", |ui| {
         // the placed tiles are stored per chunk
         ui.add_enabled(
@@ -530,10 +553,12 @@ fn override_ui(
                     .into_iter()
                     .map(|(name, value)| OverridePatch::Property(name, value)),
             );
-        instance.overrides.extend(patches.map(|patch| PrefabOverride {
-            target: target.id,
-            patch,
-        }));
+        instance
+            .overrides
+            .extend(patches.map(|patch| PrefabOverride {
+                target: target.id,
+                patch,
+            }));
     }
 }
 
@@ -659,12 +684,33 @@ fn mesh_ui(ui: &mut egui::Ui, mesh: &mut MeshDef, catalog: &Catalog) {
             vec![
                 ("cuboid", MeshShape::Cuboid { size: Vec3::ONE }),
                 ("sphere", MeshShape::Sphere { radius: 0.5 }),
-                ("capsule", MeshShape::Capsule { radius: 0.5, height: 2.0 }),
-                ("cylinder", MeshShape::Cylinder { radius: 0.5, height: 1.0 }),
-                ("plane", MeshShape::Plane { size: Vec2::splat(10.0) }),
+                (
+                    "capsule",
+                    MeshShape::Capsule {
+                        radius: 0.5,
+                        height: 2.0,
+                    },
+                ),
+                (
+                    "cylinder",
+                    MeshShape::Cylinder {
+                        radius: 0.5,
+                        height: 1.0,
+                    },
+                ),
+                (
+                    "plane",
+                    MeshShape::Plane {
+                        size: Vec2::splat(10.0),
+                    },
+                ),
                 (
                     "asset",
-                    MeshShape::Asset { source: AssetRef::new(""), mesh: 0, primitive: 0 },
+                    MeshShape::Asset {
+                        source: AssetRef::new(""),
+                        mesh: 0,
+                        primitive: 0,
+                    },
                 ),
             ]
         });
@@ -677,8 +723,14 @@ fn mesh_ui(ui: &mut egui::Ui, mesh: &mut MeshDef, catalog: &Catalog) {
             row(ui, "height", |ui| drag(ui, height, 0.02, 0.0));
         }
         MeshShape::Plane { size } => row(ui, "size", |ui| vec2(ui, size, 0.05)),
-        MeshShape::Asset { source, mesh, primitive } => {
-            row(ui, "file", |ui| pick_required(ui, "file", source, &catalog.models));
+        MeshShape::Asset {
+            source,
+            mesh,
+            primitive,
+        } => {
+            row(ui, "file", |ui| {
+                pick_required(ui, "file", source, &catalog.models)
+            });
             row(ui, "mesh", |ui| {
                 ui.add(DragValue::new(mesh));
             });
@@ -713,8 +765,19 @@ fn light_ui(ui: &mut egui::Ui, light: &mut LightDef) {
     row(ui, "kind", |ui| {
         choice(ui, current, &mut light.kind, || {
             vec![
-                ("directional", LightKind::Directional { illuminance: 10_000.0 }),
-                ("point", LightKind::Point { intensity: 1_000_000.0, range: 20.0 }),
+                (
+                    "directional",
+                    LightKind::Directional {
+                        illuminance: 10_000.0,
+                    },
+                ),
+                (
+                    "point",
+                    LightKind::Point {
+                        intensity: 1_000_000.0,
+                        range: 20.0,
+                    },
+                ),
                 (
                     "spot",
                     LightKind::Spot {
@@ -735,7 +798,12 @@ fn light_ui(ui: &mut egui::Ui, light: &mut LightDef) {
             row(ui, "intensity", |ui| drag(ui, intensity, 1000.0, 0.0));
             row(ui, "range", |ui| drag(ui, range, 0.1, 0.0));
         }
-        LightKind::Spot { intensity, range, inner_angle, outer_angle } => {
+        LightKind::Spot {
+            intensity,
+            range,
+            inner_angle,
+            outer_angle,
+        } => {
             row(ui, "intensity", |ui| drag(ui, intensity, 1000.0, 0.0));
             row(ui, "range", |ui| drag(ui, range, 0.1, 0.0));
             row(ui, "inner angle", |ui| degrees(ui, inner_angle));
@@ -758,7 +826,9 @@ fn camera_ui(ui: &mut egui::Ui, camera: &mut CameraDef) {
             vec![
                 (
                     "perspective",
-                    CameraDef::Perspective { fov_y: std::f32::consts::FRAC_PI_4 },
+                    CameraDef::Perspective {
+                        fov_y: std::f32::consts::FRAC_PI_4,
+                    },
                 ),
                 ("orthographic", CameraDef::Orthographic { height: 10.0 }),
             ]
@@ -788,13 +858,31 @@ fn collider_ui(ui: &mut egui::Ui, collider: &mut ColliderDef, catalog: &Catalog)
             vec![
                 ("box", ColliderShape::Box { size: Vec3::ONE }),
                 ("sphere", ColliderShape::Sphere { radius: 0.5 }),
-                ("capsule", ColliderShape::Capsule { radius: 0.5, height: 2.0 }),
-                ("cylinder", ColliderShape::Cylinder { radius: 0.5, height: 1.0 }),
+                (
+                    "capsule",
+                    ColliderShape::Capsule {
+                        radius: 0.5,
+                        height: 2.0,
+                    },
+                ),
+                (
+                    "cylinder",
+                    ColliderShape::Cylinder {
+                        radius: 0.5,
+                        height: 1.0,
+                    },
+                ),
                 ("convex hull", ColliderShape::ConvexHull { mesh: None }),
                 ("trimesh", ColliderShape::Trimesh { mesh: None }),
                 ("rect (2d)", ColliderShape::Rect { size: Vec2::ONE }),
                 ("circle (2d)", ColliderShape::Circle { radius: 0.5 }),
-                ("capsule (2d)", ColliderShape::Capsule2d { radius: 0.5, height: 2.0 }),
+                (
+                    "capsule (2d)",
+                    ColliderShape::Capsule2d {
+                        radius: 0.5,
+                        height: 2.0,
+                    },
+                ),
                 (
                     "polygon (2d)",
                     ColliderShape::Polygon {
@@ -820,7 +908,9 @@ fn collider_ui(ui: &mut egui::Ui, collider: &mut ColliderDef, catalog: &Catalog)
             row(ui, "height", |ui| drag(ui, height, 0.02, 0.0));
         }
         ColliderShape::ConvexHull { mesh } | ColliderShape::Trimesh { mesh } => {
-            row(ui, "mesh", |ui| pick(ui, "collider mesh", mesh, &catalog.models));
+            row(ui, "mesh", |ui| {
+                pick(ui, "collider mesh", mesh, &catalog.models)
+            });
             row(ui, "", |ui| {
                 ui.weak("Empty uses the visible mesh");
             });
@@ -833,7 +923,17 @@ fn collider_ui(ui: &mut egui::Ui, collider: &mut ColliderDef, catalog: &Catalog)
                 row(ui, &format!("point {index}"), |ui| {
                     ui.horizontal(|ui| {
                         vec2(ui, point, 0.05);
-                        if ui.add_enabled(removable, egui::Button::new(egui::RichText::new(theme::icon::X).font(theme::icon_font(12.0))).small()).clicked() {
+                        if ui
+                            .add_enabled(
+                                removable,
+                                egui::Button::new(
+                                    egui::RichText::new(theme::icon::X)
+                                        .font(theme::icon_font(12.0)),
+                                )
+                                .small(),
+                            )
+                            .clicked()
+                        {
                             remove = Some(index);
                         }
                     });
@@ -849,16 +949,30 @@ fn collider_ui(ui: &mut egui::Ui, collider: &mut ColliderDef, catalog: &Catalog)
             });
         }
     }
-    row(ui, "offset", |ui| vec3(ui, &mut collider.offset.translation, 0.05));
-    row(ui, "offset rotation", |ui| euler(ui, &mut collider.offset.rotation));
+    row(ui, "offset", |ui| {
+        vec3(ui, &mut collider.offset.translation, 0.05)
+    });
+    row(ui, "offset rotation", |ui| {
+        euler(ui, &mut collider.offset.rotation)
+    });
     row(ui, "sensor", |ui| {
         ui.checkbox(&mut collider.sensor, "");
     });
-    row(ui, "friction", |ui| drag(ui, &mut collider.friction, 0.01, 0.0));
-    row(ui, "restitution", |ui| drag(ui, &mut collider.restitution, 0.01, 0.0));
-    row(ui, "density", |ui| drag(ui, &mut collider.density, 0.05, 0.0));
-    row(ui, "layers", |ui| bits(ui, &mut collider.layers.memberships));
-    row(ui, "collides with", |ui| bits(ui, &mut collider.layers.filters));
+    row(ui, "friction", |ui| {
+        drag(ui, &mut collider.friction, 0.01, 0.0)
+    });
+    row(ui, "restitution", |ui| {
+        drag(ui, &mut collider.restitution, 0.01, 0.0)
+    });
+    row(ui, "density", |ui| {
+        drag(ui, &mut collider.density, 0.05, 0.0)
+    });
+    row(ui, "layers", |ui| {
+        bits(ui, &mut collider.layers.memberships)
+    });
+    row(ui, "collides with", |ui| {
+        bits(ui, &mut collider.layers.filters)
+    });
 }
 
 fn body_ui(ui: &mut egui::Ui, body: &mut RigidBodyDef) {
@@ -877,7 +991,11 @@ fn body_ui(ui: &mut egui::Ui, body: &mut RigidBodyDef) {
         ui.horizontal(|ui| {
             let mut explicit = matches!(body.mass, MassDef::Explicit(_));
             if ui.checkbox(&mut explicit, "Explicit").changed() {
-                body.mass = if explicit { MassDef::Explicit(1.0) } else { MassDef::Auto };
+                body.mass = if explicit {
+                    MassDef::Explicit(1.0)
+                } else {
+                    MassDef::Auto
+                };
             }
             match &mut body.mass {
                 MassDef::Explicit(mass) => drag(ui, mass, 0.5, 0.001),
@@ -887,18 +1005,30 @@ fn body_ui(ui: &mut egui::Ui, body: &mut RigidBodyDef) {
             }
         });
     });
-    row(ui, "linear damping", |ui| drag(ui, &mut body.linear_damping, 0.01, 0.0));
-    row(ui, "angular damping", |ui| drag(ui, &mut body.angular_damping, 0.01, 0.0));
+    row(ui, "linear damping", |ui| {
+        drag(ui, &mut body.linear_damping, 0.01, 0.0)
+    });
+    row(ui, "angular damping", |ui| {
+        drag(ui, &mut body.angular_damping, 0.01, 0.0)
+    });
     row(ui, "gravity scale", |ui| {
         ui.add(DragValue::new(&mut body.gravity_scale).speed(0.01));
     });
-    row(ui, "lock position", |ui| axes(ui, &mut body.locked_axes.translation));
-    row(ui, "lock rotation", |ui| axes(ui, &mut body.locked_axes.rotation));
+    row(ui, "lock position", |ui| {
+        axes(ui, &mut body.locked_axes.translation)
+    });
+    row(ui, "lock rotation", |ui| {
+        axes(ui, &mut body.locked_axes.rotation)
+    });
     row(ui, "ccd", |ui| {
         ui.checkbox(&mut body.ccd, "");
     });
-    row(ui, "start velocity", |ui| vec3(ui, &mut body.initial_linear_velocity, 0.05));
-    row(ui, "start spin", |ui| vec3(ui, &mut body.initial_angular_velocity, 0.05));
+    row(ui, "start velocity", |ui| {
+        vec3(ui, &mut body.initial_linear_velocity, 0.05)
+    });
+    row(ui, "start spin", |ui| {
+        vec3(ui, &mut body.initial_angular_velocity, 0.05)
+    });
 }
 
 pub(super) fn grid(ui: &mut egui::Ui, id: &str, content: impl FnOnce(&mut egui::Ui)) {
@@ -944,7 +1074,12 @@ fn vec3(ui: &mut egui::Ui, value: &mut Vec3, speed: f64) {
 fn degrees(ui: &mut egui::Ui, radians: &mut f32) {
     let mut value = radians.to_degrees();
     if ui
-        .add(DragValue::new(&mut value).speed(0.5).range(0.0..=179.0).suffix("°"))
+        .add(
+            DragValue::new(&mut value)
+                .speed(0.5)
+                .range(0.0..=179.0)
+                .suffix("°"),
+        )
         .changed()
     {
         *radians = value.to_radians();
@@ -996,7 +1131,10 @@ pub(super) fn pick(
     reference: &mut Option<AssetRef>,
     options: &[&str],
 ) {
-    let current = reference.as_ref().map_or("none", AssetRef::as_str).to_owned();
+    let current = reference
+        .as_ref()
+        .map_or("none", AssetRef::as_str)
+        .to_owned();
     egui::ComboBox::from_id_salt(salt)
         .selected_text(&current)
         .show_ui(ui, |ui| {
@@ -1019,7 +1157,11 @@ pub(super) fn pick_required(
     options: &[&str],
 ) {
     let current = reference.as_str().to_owned();
-    let text = if current.is_empty() { "choose a file" } else { &current };
+    let text = if current.is_empty() {
+        "choose a file"
+    } else {
+        &current
+    };
     egui::ComboBox::from_id_salt(salt)
         .selected_text(text)
         .show_ui(ui, |ui| {

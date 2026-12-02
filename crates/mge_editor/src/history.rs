@@ -1,11 +1,16 @@
 //! Undoable edits of a map or prefab document.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use mge_format::{EntityDef, MapDef, MapSettings};
+use mge_format::{AssetRef, EntityDef, MapDef, MapSettings, MaterialDef, References, TerrainDef};
+use mge_runtime::terrain::{TerrainField, TerrainPatch};
 
 /// Edits of the same entity within this window collapse into one undo step.
 const COALESCE_WINDOW: Duration = Duration::from_millis(600);
+
+/// Memory the terrain snapshots of the undo steps may take, older steps go first.
+const TERRAIN_BUDGET: usize = 256 << 20;
 
 #[derive(Debug, Clone)]
 pub enum Edit {
@@ -22,12 +27,20 @@ pub enum Edit {
         before: MapSettings,
         after: MapSettings,
     },
+    /// Layers, scatter kinds and size of the terrain, `None` is no terrain.
+    /// The list of tiles is not part of it, it follows the tiles themselves.
+    TerrainDef {
+        before: Option<Box<TerrainDef>>,
+        after: Option<Box<TerrainDef>>,
+    },
+    /// Heights, weights, holes and objects of the touched tiles.
+    Terrain(TerrainPatch),
     /// Several edits that form one undo step.
     Group(Vec<Edit>),
 }
 
 impl Edit {
-    pub fn apply(&self, map: &mut MapDef) {
+    pub fn apply(&self, map: &mut MapDef, field: &mut TerrainField) {
         match self {
             Edit::Entity { after, .. } => replace(map, after),
             Edit::Add(entities) => map.entities.extend(entities.iter().cloned()),
@@ -37,11 +50,13 @@ impl Edit {
                 }
             }
             Edit::Settings { after, .. } => map.settings = *after,
-            Edit::Group(edits) => edits.iter().for_each(|edit| edit.apply(map)),
+            Edit::TerrainDef { after, .. } => map.terrain = after.as_deref().cloned(),
+            Edit::Terrain(patch) => field.apply(patch),
+            Edit::Group(edits) => edits.iter().for_each(|edit| edit.apply(map, field)),
         }
     }
 
-    pub fn revert(&self, map: &mut MapDef) {
+    pub fn revert(&self, map: &mut MapDef, field: &mut TerrainField) {
         match self {
             Edit::Entity { before, .. } => replace(map, before),
             Edit::Add(entities) => {
@@ -54,7 +69,9 @@ impl Edit {
                 }
             }
             Edit::Settings { before, .. } => map.settings = *before,
-            Edit::Group(edits) => edits.iter().rev().for_each(|edit| edit.revert(map)),
+            Edit::TerrainDef { before, .. } => map.terrain = before.as_deref().cloned(),
+            Edit::Terrain(patch) => field.revert(patch),
+            Edit::Group(edits) => edits.iter().rev().for_each(|edit| edit.revert(map, field)),
         }
     }
 
@@ -69,6 +86,51 @@ impl Edit {
             _ => false,
         }
     }
+
+    /// True if nothing but the terrain changes, the spawned entities then stay.
+    pub fn terrain_only(&self) -> bool {
+        match self {
+            Edit::TerrainDef { .. } | Edit::Terrain(_) => true,
+            Edit::Group(edits) => edits.iter().all(Edit::terrain_only),
+            _ => false,
+        }
+    }
+
+    /// Tiles the edit touches.
+    pub fn tiles(&self, found: &mut Vec<bevy::math::IVec2>) {
+        match self {
+            Edit::Terrain(patch) => found.extend(patch.tiles.iter().map(|tile| tile.coord)),
+            Edit::Group(edits) => edits.iter().for_each(|edit| edit.tiles(found)),
+            _ => {}
+        }
+    }
+
+    /// Calls `visit` for every asset reference the edit keeps.
+    fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
+        match self {
+            Edit::Entity { before, after } => {
+                before.visit_refs(visit);
+                after.visit_refs(visit);
+            }
+            Edit::Add(entities) => entities.iter_mut().for_each(|e| e.visit_refs(visit)),
+            Edit::Remove(entities) => entities.iter_mut().for_each(|(_, e)| e.visit_refs(visit)),
+            Edit::TerrainDef { before, after } => {
+                for def in [before, after].into_iter().flatten() {
+                    def.visit_refs(visit);
+                }
+            }
+            Edit::Group(edits) => edits.iter_mut().for_each(|edit| edit.visit_refs(visit)),
+            Edit::Settings { .. } | Edit::Terrain(_) => {}
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Edit::Terrain(patch) => patch.bytes(),
+            Edit::Group(edits) => edits.iter().map(Edit::bytes).sum(),
+            _ => 0,
+        }
+    }
 }
 
 fn replace(map: &mut MapDef, entity: &EntityDef) {
@@ -77,50 +139,111 @@ fn replace(map: &mut MapDef, entity: &EntityDef) {
     }
 }
 
+/// Number that orders the steps of all histories.
+fn stamp() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 #[derive(Debug, Default)]
 pub struct History {
     undo: Vec<Edit>,
     redo: Vec<Edit>,
+    // stamps of the steps, same order as the edits
+    undo_stamps: Vec<u64>,
+    redo_stamps: Vec<u64>,
     last_push: Option<Instant>,
 }
 
 impl History {
+    /// Follows a renamed file, so older steps do not bring the old path back.
+    pub fn redirect(&mut self, old: &AssetRef, new: &AssetRef) {
+        for edit in self.undo.iter_mut().chain(&mut self.redo) {
+            edit.visit_refs(&mut |reference| {
+                if reference == old {
+                    *reference = new.clone();
+                }
+            });
+        }
+    }
+
     /// Records an edit that was already applied.
     pub fn push(&mut self, edit: Edit, coalesce: bool) {
-        self.redo.clear();
+        self.clear_redo();
         let recent = self
             .last_push
             .is_some_and(|at| at.elapsed() < COALESCE_WINDOW);
         self.last_push = Some(Instant::now());
-        if coalesce
-            && recent
-            && let Edit::Entity { after, .. } = &edit
-            && let Some(Edit::Entity {
-                before: last_before,
-                after: last_after,
-            }) = self.undo.last_mut()
-            && last_before.id == after.id
-        {
-            *last_after = after.clone();
+        let merged = match (&edit, self.undo.last_mut()) {
+            _ if !(coalesce && recent) => false,
+            (
+                Edit::Entity { after, .. },
+                Some(Edit::Entity {
+                    before: last_before,
+                    after: last_after,
+                }),
+            ) if last_before.id == after.id => {
+                *last_after = after.clone();
+                true
+            }
+            (
+                Edit::TerrainDef { after, .. },
+                Some(Edit::TerrainDef {
+                    after: last_after, ..
+                }),
+            ) => {
+                *last_after = after.clone();
+                true
+            }
+            _ => false,
+        };
+        if merged {
+            *self.undo_stamps.last_mut().unwrap() = stamp();
             return;
         }
+        let heavy = edit.bytes() > 0;
         self.undo.push(edit);
+        self.undo_stamps.push(stamp());
+        if heavy {
+            let mut bytes: usize = self.undo.iter().map(Edit::bytes).sum();
+            while bytes > TERRAIN_BUDGET && self.undo.len() > 1 {
+                bytes -= self.undo.remove(0).bytes();
+                self.undo_stamps.remove(0);
+            }
+        }
     }
 
-    pub fn undo(&mut self, map: &mut MapDef) -> Option<&Edit> {
+    pub fn undo(&mut self, map: &mut MapDef, field: &mut TerrainField) -> Option<&Edit> {
         let edit = self.undo.pop()?;
-        edit.revert(map);
+        edit.revert(map, field);
         self.last_push = None;
         self.redo.push(edit);
+        self.redo_stamps.extend(self.undo_stamps.pop());
         self.redo.last()
     }
 
-    pub fn redo(&mut self, map: &mut MapDef) -> Option<&Edit> {
+    pub fn redo(&mut self, map: &mut MapDef, field: &mut TerrainField) -> Option<&Edit> {
         let edit = self.redo.pop()?;
-        edit.apply(map);
+        edit.apply(map, field);
         self.last_push = None;
         self.undo.push(edit);
+        self.undo_stamps.extend(self.redo_stamps.pop());
         self.undo.last()
+    }
+
+    pub fn clear_redo(&mut self) {
+        self.redo.clear();
+        self.redo_stamps.clear();
+    }
+
+    /// Stamp of the step `undo` would take back.
+    pub fn undo_stamp(&self) -> Option<u64> {
+        self.undo_stamps.last().copied()
+    }
+
+    /// Stamp of the step `redo` would bring back.
+    pub fn redo_stamp(&self) -> Option<u64> {
+        self.redo_stamps.last().copied()
     }
 
     pub fn can_undo(&self) -> bool {
@@ -129,6 +252,116 @@ impl History {
 
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
+    }
+}
+
+/// Edit of something that belongs to the project and not to one map.
+#[derive(Debug, Clone)]
+pub enum ProjectEdit {
+    Material {
+        path: AssetRef,
+        before: Box<MaterialDef>,
+        after: Box<MaterialDef>,
+    },
+    DefaultMap {
+        before: Option<String>,
+        after: Option<String>,
+    },
+}
+
+#[derive(Debug, Default)]
+pub struct ProjectHistory {
+    undo: Vec<(u64, ProjectEdit)>,
+    redo: Vec<(u64, ProjectEdit)>,
+    last_push: Option<Instant>,
+}
+
+impl ProjectHistory {
+    /// Follows a renamed file, see [`History::redirect`].
+    pub fn redirect(&mut self, old: &AssetRef, new: &AssetRef) {
+        let mut swap = |reference: &mut AssetRef| {
+            if reference == old {
+                *reference = new.clone();
+            }
+        };
+        for (_, edit) in self.undo.iter_mut().chain(&mut self.redo) {
+            if let ProjectEdit::Material {
+                path,
+                before,
+                after,
+            } = edit
+            {
+                swap(path);
+                before.visit_refs(&mut swap);
+                after.visit_refs(&mut swap);
+            }
+        }
+    }
+
+    /// Renamed maps keep their place as the default map.
+    pub fn rename_map(&mut self, old: &str, new: &str) {
+        for (_, edit) in self.undo.iter_mut().chain(&mut self.redo) {
+            if let ProjectEdit::DefaultMap { before, after } = edit {
+                for name in [before, after].into_iter().flatten() {
+                    if name == old {
+                        *name = new.to_owned();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Records an edit that was already applied.
+    pub fn push(&mut self, edit: ProjectEdit) {
+        self.redo.clear();
+        let recent = self
+            .last_push
+            .is_some_and(|at| at.elapsed() < COALESCE_WINDOW);
+        self.last_push = Some(Instant::now());
+        if recent
+            && let ProjectEdit::Material { path, after, .. } = &edit
+            && let Some((
+                last_stamp,
+                ProjectEdit::Material {
+                    path: last_path,
+                    after: last_after,
+                    ..
+                },
+            )) = self.undo.last_mut()
+            && last_path == path
+        {
+            *last_after = after.clone();
+            *last_stamp = stamp();
+            return;
+        }
+        self.undo.push((stamp(), edit));
+    }
+
+    /// Moves the newest step to the redo side and returns it.
+    pub fn undo(&mut self) -> Option<ProjectEdit> {
+        let step = self.undo.pop()?;
+        self.last_push = None;
+        self.redo.push(step.clone());
+        Some(step.1)
+    }
+
+    pub fn redo(&mut self) -> Option<ProjectEdit> {
+        let step = self.redo.pop()?;
+        self.last_push = None;
+        self.undo.push(step.clone());
+        Some(step.1)
+    }
+
+    pub fn clear_redo(&mut self) {
+        self.redo.clear();
+    }
+
+    pub fn undo_stamp(&self) -> Option<u64> {
+        self.undo.last().map(|step| step.0)
+    }
+
+    pub fn redo_stamp(&self) -> Option<u64> {
+        self.redo.last().map(|step| step.0)
     }
 }
 
@@ -145,24 +378,25 @@ mod tests {
     fn undo_redo_roundtrip() {
         let mut map = MapDef::default();
         let mut history = History::default();
+        let mut field = TerrainField::default();
 
         let add = Edit::Add(vec![entity(1), entity(2), entity(3)]);
-        add.apply(&mut map);
+        add.apply(&mut map, &mut field);
         history.push(add, false);
 
         let remove = Edit::Remove(vec![(0, entity(1)), (2, entity(3))]);
-        remove.apply(&mut map);
+        remove.apply(&mut map, &mut field);
         history.push(remove, false);
         assert_eq!(map.entities.len(), 1);
 
-        history.undo(&mut map);
+        history.undo(&mut map, &mut field);
         let ids: Vec<u64> = map.entities.iter().map(|e| e.id.0).collect();
         assert_eq!(ids, [1, 2, 3]);
 
-        history.undo(&mut map);
+        history.undo(&mut map, &mut field);
         assert!(map.entities.is_empty());
-        history.redo(&mut map);
-        history.redo(&mut map);
+        history.redo(&mut map, &mut field);
+        history.redo(&mut map, &mut field);
         assert_eq!(map.entities.len(), 1);
         assert!(!history.can_redo());
     }
@@ -170,6 +404,7 @@ mod tests {
     #[test]
     fn coalesces_edits_of_one_entity() {
         let mut history = History::default();
+        let mut field = TerrainField::default();
         let mut map = MapDef::default();
         map.entities.push(entity(1));
         for x in 1..=3 {
@@ -181,10 +416,10 @@ mod tests {
                 after: Box::new(after),
             };
             assert!(edit.transform_only());
-            edit.apply(&mut map);
+            edit.apply(&mut map, &mut field);
             history.push(edit, true);
         }
-        history.undo(&mut map);
+        history.undo(&mut map, &mut field);
         assert_eq!(map.entities[0].transform, TransformDef::IDENTITY);
         assert!(!history.can_undo());
     }

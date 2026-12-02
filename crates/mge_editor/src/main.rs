@@ -10,9 +10,12 @@ mod launcher;
 mod preview;
 mod project;
 mod recent;
+mod settings;
 mod state;
+mod terraform;
 mod theme;
 mod ui;
+mod workspace;
 
 use std::path::PathBuf;
 
@@ -61,6 +64,9 @@ fn main() {
     let title = format!("mge editor - {}", project.world.name);
 
     let mut editor = Editor::new(project);
+    // back to where the project was left
+    editor.workspace = workspace::last(&editor.project.root);
+    editor.settings = settings::Settings::load();
     // optional name of the map to start with
     if let Some(name) = std::env::args().nth(2) {
         match editor.project.maps.iter().position(|map| map.name == name) {
@@ -77,10 +83,7 @@ fn main() {
     );
     app.add_plugins((
         DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title,
-                ..default()
-            }),
+            primary_window: Some(Window { title, ..default() }),
             // closing asks first when there are unsaved changes
             close_when_requested: false,
             ..default()
@@ -97,6 +100,14 @@ fn main() {
         ..default()
     })
     .insert_resource(editor)
-    .add_plugins((camera::plugin, preview::plugin, import::plugin, export::plugin, ui::plugin))
+    .add_plugins((
+        camera::plugin,
+        preview::plugin,
+        import::plugin,
+        terraform::plugin,
+        export::plugin,
+        settings::plugin,
+        ui::plugin,
+    ))
     .run();
 }

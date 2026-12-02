@@ -2,13 +2,14 @@ use bevy::asset::io::Reader;
 use bevy::asset::{AssetLoader, AssetPath, LoadContext, UntypedAssetId};
 use bevy::gltf::GltfAssetLabel;
 use bevy::image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
+use bevy::math::IVec2;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldAsset;
 use mge_format::{
     AlphaModeDef, AssetRef, BlendDef, ColliderShape, ComponentDef, Document, EntityDef,
     FormatError, MapDef, MaterialDef, MeshShape, OverridePatch, PrefabDef, Rgba,
-    StandardMaterialDef, WorldDef,
+    StandardMaterialDef, TerrainDef, TerrainTile, WorldDef,
 };
 use thiserror::Error;
 
@@ -59,6 +60,14 @@ pub struct MgeMaterial {
     pub textures: Vec<Handle<Image>>,
 }
 
+/// One loaded tile of a terrain.
+///
+/// Changing it at runtime rebuilds the mesh and the collider of the tile.
+#[derive(Asset, TypePath, Debug, Clone)]
+pub struct MgeTerrainTile {
+    pub tile: TerrainTile,
+}
+
 /// Handles of everything the entities of a document reference.
 #[derive(Debug, Default)]
 pub struct Deps {
@@ -67,6 +76,8 @@ pub struct Deps {
     pub materials: HashMap<AssetRef, Handle<MgeMaterial>>,
     pub prefabs: HashMap<AssetRef, Handle<MgePrefab>>,
     pub images: HashMap<AssetRef, Handle<Image>>,
+    /// Terrain tiles by their coordinate.
+    pub tiles: HashMap<IVec2, Handle<MgeTerrainTile>>,
 }
 
 /// Something that can hand out asset handles, used to fill [`Deps`].
@@ -94,11 +105,51 @@ impl Deps {
         let materials = self.materials.values().map(|handle| handle.id().untyped());
         let prefabs = self.prefabs.values().map(|handle| handle.id().untyped());
         let images = self.images.values().map(|handle| handle.id().untyped());
+        let tiles = self.tiles.values().map(|handle| handle.id().untyped());
         scenes
             .chain(meshes)
             .chain(materials)
             .chain(prefabs)
             .chain(images)
+            .chain(tiles)
+    }
+
+    /// Loads the tiles of a terrain and everything its layers and scatter kinds use.
+    pub fn add_terrain(
+        &mut self,
+        terrain: &TerrainDef,
+        root: &AssetPath<'static>,
+        ctx: &mut impl DepLoader,
+    ) {
+        for tile in &terrain.tiles {
+            self.tiles
+                .entry(tile.coord)
+                .or_insert_with(|| ctx.load_dep(resolve(root, &tile.path)));
+        }
+        for material in terrain
+            .layers
+            .iter()
+            .filter_map(|layer| layer.material.as_ref())
+        {
+            self.materials
+                .entry(material.clone())
+                .or_insert_with(|| ctx.load_dep(resolve(root, material)));
+        }
+        for source in terrain
+            .scatter
+            .iter()
+            .filter_map(|kind| kind.source.as_ref())
+        {
+            if source.is_document() {
+                self.prefabs
+                    .entry(source.clone())
+                    .or_insert_with(|| ctx.load_dep(resolve(root, source)));
+            } else {
+                self.scenes.entry((source.clone(), 0)).or_insert_with(|| {
+                    ctx.load_dep(GltfAssetLabel::Scene(0).from_asset(resolve(root, source)))
+                });
+            }
+        }
     }
 
     /// Loads everything `entities` reference, paths are relative to `root`.
@@ -284,12 +335,38 @@ impl AssetLoader for MgeMapLoader {
     ) -> Result<MgeMap, MgeLoadError> {
         let def: MapDef = read_document(reader).await?;
         let root = world_root(ctx.path());
-        let deps = Deps::collect(&def.entities, &root, ctx);
+        let mut deps = Deps::collect(&def.entities, &root, ctx);
+        if let Some(terrain) = &def.terrain {
+            deps.add_terrain(terrain, &root, ctx);
+        }
         Ok(MgeMap { def, deps })
     }
 
     fn extensions(&self) -> &[&str] {
         &["map.ron", "map.bin"]
+    }
+}
+
+#[derive(TypePath, Default)]
+pub struct MgeTerrainTileLoader;
+
+impl AssetLoader for MgeTerrainTileLoader {
+    type Asset = MgeTerrainTile;
+    type Settings = ();
+    type Error = MgeLoadError;
+
+    async fn load(
+        &self,
+        reader: &mut dyn Reader,
+        _settings: &(),
+        _ctx: &mut LoadContext<'_>,
+    ) -> Result<MgeTerrainTile, MgeLoadError> {
+        let tile = read_document(reader).await?;
+        Ok(MgeTerrainTile { tile })
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["tile.bin"]
     }
 }
 

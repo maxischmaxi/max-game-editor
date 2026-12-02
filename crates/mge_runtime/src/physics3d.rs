@@ -8,13 +8,62 @@ use mge_format::{
 };
 
 use crate::MgeSettings;
+use crate::assets::MgeTerrainTile;
 use crate::components::{ColliderMeshes, MapInfo, MapReady, MgeColliders, MgeRigidBody};
 use crate::spawn::transform_of;
+use crate::terrain::MgeTerrainCollider;
 
 pub(crate) fn plugin(app: &mut App) {
     app.add_observer(add_rigid_body)
         .add_observer(add_colliders)
-        .add_observer(apply_gravity);
+        .add_observer(apply_gravity)
+        .add_systems(PostUpdate, build_terrain_colliders);
+}
+
+/// Heightfield of every terrain tile whose heights or holes changed.
+fn build_terrain_colliders(
+    tiles: Query<(Entity, &MgeTerrainCollider), Changed<MgeTerrainCollider>>,
+    assets: Res<Assets<MgeTerrainTile>>,
+    mut commands: Commands,
+) {
+    use avian3d::parry::shape::{HeightField, HeightFieldCellStatus, SharedShape};
+    use avian3d::parry::utils::Array2;
+
+    for (entity, collider) in &tiles {
+        let Some(asset) = assets.get(&collider.tile) else {
+            continue;
+        };
+        let tile = &asset.tile;
+        let cells = collider.layout.cells as usize;
+        let samples = cells + 1;
+        if !tile.fits(collider.layout.cells) {
+            continue;
+        }
+        // parry wants rows along z and stores them column by column
+        let mut heights = Vec::with_capacity(samples * samples);
+        for x in 0..samples {
+            for z in 0..samples {
+                heights.push(tile.heights[x + z * samples]);
+            }
+        }
+        let size = collider.layout.tile_size;
+        let mut field = HeightField::new(
+            Array2::new(samples, samples, heights),
+            Vec3::new(size, 1.0, size),
+        );
+        if !tile.holes.is_empty() {
+            for z in 0..cells {
+                for x in 0..cells {
+                    if tile.is_hole(x + z * cells) {
+                        field.set_cell_status(z, x, HeightFieldCellStatus::CELL_REMOVED);
+                    }
+                }
+            }
+        }
+        commands
+            .entity(entity)
+            .insert((RigidBody::Static, Collider::from(SharedShape::new(field))));
+    }
 }
 
 fn add_rigid_body(

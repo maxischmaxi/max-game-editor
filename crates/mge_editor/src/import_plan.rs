@@ -145,7 +145,10 @@ fn extension(path: &Path) -> String {
 }
 
 fn is_image(ext: &str) -> bool {
-    matches!(ext, "png" | "jpg" | "jpeg" | "webp" | "tga" | "bmp" | "ktx2" | "hdr" | "exr")
+    matches!(
+        ext,
+        "png" | "jpg" | "jpeg" | "webp" | "tga" | "bmp" | "ktx2" | "hdr" | "exr"
+    )
 }
 
 /// Words that say nothing about the surface, like `1K` or `PNG`.
@@ -158,7 +161,10 @@ fn is_filler(word: &str) -> bool {
 
 /// Splits a file stem into its set prefix and its role.
 fn split_stem(stem: &str) -> (String, Option<Role>) {
-    let parts: Vec<&str> = stem.split(['_', '-', '.', ' ']).filter(|part| !part.is_empty()).collect();
+    let parts: Vec<&str> = stem
+        .split(['_', '-', '.', ' '])
+        .filter(|part| !part.is_empty())
+        .collect();
     let mut words: Vec<String> = parts.iter().map(|part| part.to_ascii_lowercase()).collect();
     while words.last().is_some_and(|word| is_filler(word)) {
         words.pop();
@@ -184,10 +190,15 @@ fn walk(path: &Path, found: &mut Vec<PathBuf>, truncated: &mut bool) {
         let Ok(entries) = fs::read_dir(path) else {
             return;
         };
-        let mut entries: Vec<PathBuf> = entries.filter_map(|entry| entry.ok()).map(|entry| entry.path()).collect();
+        let mut entries: Vec<PathBuf> = entries
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .collect();
         entries.sort();
         for entry in entries {
-            let hidden = entry.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.'));
+            let hidden = entry
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with('.'));
             if !hidden {
                 walk(&entry, found, truncated);
             }
@@ -198,7 +209,9 @@ fn walk(path: &Path, found: &mut Vec<PathBuf>, truncated: &mut bool) {
 }
 
 fn file_name(path: &Path) -> String {
-    path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 fn unique(base: &str, taken: &mut HashSet<String>) -> String {
@@ -237,27 +250,43 @@ pub fn plan(picked: &[PathBuf], project: &Project) -> Plan {
         .collect();
     for (index, file) in files.iter().enumerate() {
         let (prefix, role) = &stems[index];
-        if let (Some(role), true, false) = (role, is_image(&extension(file)), model_parts.contains(file)) {
+        if let (Some(role), true, false) =
+            (role, is_image(&extension(file)), model_parts.contains(file))
+        {
             let dir = file.parent().unwrap_or(Path::new(".")).to_path_buf();
-            groups.entry((dir, prefix.to_ascii_lowercase())).or_default().push((index, *role));
+            groups
+                .entry((dir, prefix.to_ascii_lowercase()))
+                .or_default()
+                .push((index, *role));
         }
     }
 
     let mut set_of: BTreeMap<usize, (usize, Role)> = BTreeMap::new();
     let mut set_dirs: Vec<(PathBuf, String)> = Vec::new();
     let mut set_names: HashSet<String> = HashSet::new();
-    let mut materials: HashSet<String> =
-        project.materials.iter().map(|material| material.name.to_ascii_lowercase()).collect();
+    let mut materials: HashSet<String> = project
+        .materials
+        .iter()
+        .map(|material| material.name.to_ascii_lowercase())
+        .collect();
     for ((dir, key), members) in &groups {
         let prefix = &stems[members[0].0].0;
-        let base = if prefix.is_empty() { "textures".to_owned() } else { prefix.clone() };
+        let base = if prefix.is_empty() {
+            "textures".to_owned()
+        } else {
+            prefix.clone()
+        };
         let name = unique(&base, &mut set_names);
         let material = unique(&name, &mut materials);
         for (index, role) in members {
             set_of.insert(*index, (plan.sets.len(), *role));
         }
         set_dirs.push((dir.clone(), key.clone()));
-        plan.sets.push(TextureSet { name, material, create_material: true });
+        plan.sets.push(TextureSet {
+            name,
+            material,
+            create_material: true,
+        });
     }
 
     let mut targets: HashSet<String> = HashSet::new();
@@ -275,7 +304,11 @@ pub fn plan(picked: &[PathBuf], project: &Project) -> Plan {
             enabled: true,
         };
         if model_parts.contains(file) {
-            item.kind = if is_image(&ext) { Kind::Texture } else { Kind::Other };
+            item.kind = if is_image(&ext) {
+                Kind::Texture
+            } else {
+                Kind::Other
+            };
             item.step = Step::WithModel;
             item.reason = "Used by a model, copied next to it".to_owned();
         } else if let Some((set, role)) = set_of.get(&index).copied() {
@@ -285,7 +318,9 @@ pub fn plan(picked: &[PathBuf], project: &Project) -> Plan {
             item.set = Some(set);
             item.target = format!("assets/textures/{set_name}/{name}");
             let has = |wanted: Role| {
-                set_of.values().any(|(other, role)| *other == set && *role == wanted)
+                set_of
+                    .values()
+                    .any(|(other, role)| *other == set && *role == wanted)
             };
             match role {
                 Role::BaseColor => item.reason = "Color of the surface".to_owned(),
@@ -294,13 +329,15 @@ pub fn plan(picked: &[PathBuf], project: &Project) -> Plan {
                 }
                 Role::NormalDx if has(Role::NormalGl) => {
                     item.enabled = false;
-                    item.reason = "DirectX layout, the OpenGL variant of the set is used".to_owned();
+                    item.reason =
+                        "DirectX layout, the OpenGL variant of the set is used".to_owned();
                 }
                 Role::NormalDx => {
                     item.step = Step::FlipGreen;
                     item.target = format!("assets/textures/{set_name}/{set_name}_NormalGL.png");
                     item.reason =
-                        "DirectX layout, converted to OpenGL by inverting the green channel".to_owned();
+                        "DirectX layout, converted to OpenGL by inverting the green channel"
+                            .to_owned();
                 }
                 Role::Roughness | Role::Metallic if has(Role::Roughness) && has(Role::Metallic) => {
                     item.step = Step::Pack;
@@ -314,7 +351,8 @@ pub fn plan(picked: &[PathBuf], project: &Project) -> Plan {
                     item.step = Step::Pack;
                     item.target =
                         format!("assets/textures/{set_name}/{set_name}_MetallicRoughness.png");
-                    item.reason = "Written into the blue channel Bevy reads metalness from".to_owned();
+                    item.reason =
+                        "Written into the blue channel Bevy reads metalness from".to_owned();
                 }
                 Role::Occlusion => item.reason = "Darkens creases in indirect light".to_owned(),
                 Role::Emissive => item.reason = "Glowing parts of the surface".to_owned(),
@@ -324,14 +362,19 @@ pub fn plan(picked: &[PathBuf], project: &Project) -> Plan {
                 }
                 Role::Opacity => {
                     item.enabled = false;
-                    item.reason = "Materials read transparency from the base color alpha".to_owned();
+                    item.reason =
+                        "Materials read transparency from the base color alpha".to_owned();
                 }
             }
         } else if is_image(&ext) {
             item.kind = Kind::Texture;
             item.target = format!("assets/textures/{name}");
             let dir = file.parent().unwrap_or(Path::new(".")).to_path_buf();
-            let stem = file.file_stem().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+            let stem = file
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_ascii_lowercase();
             // a picture named like the set, without a role
             let preview = set_dirs
                 .iter()
@@ -347,7 +390,11 @@ pub fn plan(picked: &[PathBuf], project: &Project) -> Plan {
                 "glb" | "gltf" => {
                     item.kind = Kind::Model;
                     item.step = Step::CopyModel;
-                    let stem = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    let stem = file
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
                     item.target = if ext == "gltf" {
                         format!("assets/models/{stem}/{name}")
                     } else {
@@ -404,8 +451,16 @@ mod tests {
     fn stems_split_into_prefix_and_role() {
         let cases = [
             ("Ground110_1K-PNG_Color", "Ground110", Some(Role::BaseColor)),
-            ("Ground110_1K-PNG_NormalDX", "Ground110", Some(Role::NormalDx)),
-            ("Ground110_1K-PNG_AmbientOcclusion", "Ground110", Some(Role::Occlusion)),
+            (
+                "Ground110_1K-PNG_NormalDX",
+                "Ground110",
+                Some(Role::NormalDx),
+            ),
+            (
+                "Ground110_1K-PNG_AmbientOcclusion",
+                "Ground110",
+                Some(Role::Occlusion),
+            ),
             ("rock_wall_nor_gl_2k", "rock_wall", Some(Role::NormalGl)),
             ("rock_wall_diff_2k", "rock_wall", Some(Role::BaseColor)),
             ("Bricks_BaseColor", "Bricks", Some(Role::BaseColor)),
@@ -430,7 +485,10 @@ mod tests {
     }
 
     fn item<'a>(plan: &'a Plan, name: &str) -> &'a Item {
-        plan.items.iter().find(|item| file_name(&item.source) == name).unwrap()
+        plan.items
+            .iter()
+            .find(|item| file_name(&item.source) == name)
+            .unwrap()
     }
 
     #[test]
@@ -455,13 +513,19 @@ mod tests {
 
         let color = item(&plan, "Ground110_1K-PNG_Color.png");
         assert!(color.enabled);
-        assert_eq!(color.target, "assets/textures/Ground110/Ground110_1K-PNG_Color.png");
+        assert_eq!(
+            color.target,
+            "assets/textures/Ground110/Ground110_1K-PNG_Color.png"
+        );
         assert!(item(&plan, "Ground110_1K-PNG_NormalGL.png").enabled);
         assert!(!item(&plan, "Ground110_1K-PNG_NormalDX.png").enabled);
         assert!(!item(&plan, "Ground110_1K-PNG_Displacement.png").enabled);
         assert!(!item(&plan, "Ground110.png").enabled);
         assert!(!item(&plan, "Ground110_1K-PNG.tres").enabled);
-        assert_eq!(item(&plan, "stripes.wesl").target, "assets/shaders/stripes.wesl");
+        assert_eq!(
+            item(&plan, "stripes.wesl").target,
+            "assets/shaders/stripes.wesl"
+        );
         assert!(plan.items.iter().all(|item| !item.reason.is_empty()));
     }
 

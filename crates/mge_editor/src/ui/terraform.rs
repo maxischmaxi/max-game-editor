@@ -1,0 +1,551 @@
+//! Panels of the terraform workspace: tools, brush, layers and objects.
+
+use bevy::math::IVec2;
+use bevy_egui::egui::{self, DragValue, Slider};
+use mge_format::{MAX_TERRAIN_LAYERS, ScatterKindDef, TerrainDef, TerrainLayerDef};
+use mge_runtime::terrain::{Landscape, generate::generate};
+
+use super::inspector::{Catalog, drag, grid, pick, row};
+use crate::{
+    state::{Editor, RenameTarget},
+    terraform::{HeightmapIo, MAX_RADIUS, MIN_RADIUS, Tool},
+    theme,
+};
+
+const NO_TERRAIN: &str = "Terrain is only available in 3D maps.";
+
+/// Current tool and what it does, shown in the toolbar.
+pub fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
+    let tool = editor.terraform.tool;
+    ui.label(theme::with_icon(
+        theme::icon::PAINT_BRUSH,
+        tool.label(),
+        theme::TEXT_STRONG,
+    ));
+    ui.label(egui::RichText::new(tool.hint()).color(theme::TEXT_WEAK));
+}
+
+pub fn tools(ui: &mut egui::Ui, editor: &mut Editor) {
+    if !editor.terrain_allowed() {
+        ui.weak(NO_TERRAIN);
+        return;
+    }
+    let Some(terrain) = editor.terrain().cloned() else {
+        create(ui, editor);
+        return;
+    };
+
+    theme::section(ui, "Tool");
+    ui.horizontal_wrapped(|ui| {
+        for tool in Tool::ALL {
+            let on = editor.terraform.tool == tool;
+            if ui
+                .selectable_label(on, tool.label())
+                .on_hover_text(tool.hint())
+                .clicked()
+            {
+                editor.terraform.tool = tool;
+            }
+        }
+    });
+    ui.add_space(2.0);
+    ui.label(egui::RichText::new(editor.terraform.tool.hint()).color(theme::TEXT_WEAK));
+
+    theme::section(ui, "Brush");
+    let state = &mut editor.terraform;
+    grid(ui, "brush", |ui| {
+        row(ui, "radius", |ui| {
+            ui.add(Slider::new(&mut state.brush.radius, MIN_RADIUS..=MAX_RADIUS).logarithmic(true))
+                .on_hover_text("Ctrl and the mouse wheel, or [ and ]");
+        });
+        row(ui, "strength", |ui| {
+            ui.add(Slider::new(&mut state.brush.strength, 0.01..=1.0))
+                .on_hover_text("Shift and the mouse wheel");
+        });
+        row(ui, "hardness", |ui| {
+            ui.add(Slider::new(&mut state.brush.hardness, 0.0..=1.0))
+                .on_hover_text(
+                    "Part of the radius that gets the full strength. Alt and the mouse wheel",
+                );
+        });
+        match state.tool {
+            Tool::Noise => row(ui, "bump size", |ui| {
+                ui.add(Slider::new(&mut state.noise_scale, 1.0..=100.0).logarithmic(true));
+            }),
+            Tool::Erode => row(ui, "steepest slope", |ui| {
+                ui.add(Slider::new(&mut state.talus, 5.0..=80.0).suffix("°"))
+                    .on_hover_text("Slopes steeper than this slide down");
+            }),
+            Tool::Scatter => {
+                row(ui, "density", |ui| {
+                    ui.add(Slider::new(&mut state.density, 0.1..=50.0).logarithmic(true))
+                        .on_hover_text("Objects per 100 square units");
+                });
+            }
+            _ => {}
+        }
+    });
+
+    match editor.terraform.tool {
+        Tool::Paint => paint_with(ui, editor, &terrain),
+        Tool::Scatter => scatter_with(ui, editor, &terrain),
+        _ => {}
+    }
+
+    theme::section(ui, "Terrain");
+    let tiles = editor.field().coords().len();
+    let size = terrain.tile_size;
+    ui.label(
+        egui::RichText::new(format!(
+            "{tiles} tiles of {size} × {size} units, {} cells each",
+            terrain.cells
+        ))
+        .color(theme::TEXT_WEAK),
+    );
+    ui.add_space(4.0);
+    if ui
+        .button("Generate…")
+        .on_hover_text("Fill the terrain with hills, mountains or an island")
+        .clicked()
+    {
+        editor.terraform.show_generate = true;
+    }
+
+    theme::section(ui, "Heightmap");
+    grid(ui, "heightmap", |ui| {
+        row(ui, "black is", |ui| {
+            drag(ui, &mut editor.terraform.height_low, 0.5, f32::MIN);
+        });
+        row(ui, "white is", |ui| {
+            drag(ui, &mut editor.terraform.height_high, 0.5, f32::MIN);
+        });
+    });
+    ui.horizontal(|ui| {
+        if ui
+            .button(theme::with_icon(
+                theme::icon::DOWNLOAD_SIMPLE,
+                "Import…",
+                theme::TEXT,
+            ))
+            .on_hover_text("Stretch a png or r16 picture over all tiles")
+            .clicked()
+        {
+            editor.terraform.heightmap_requested = Some(HeightmapIo::Import);
+        }
+        if ui
+            .button(theme::with_icon(
+                theme::icon::EXPORT,
+                "Export…",
+                theme::TEXT,
+            ))
+            .on_hover_text("Write all tiles as a 16 bit png or r16 picture")
+            .clicked()
+        {
+            editor.terraform.heightmap_requested = Some(HeightmapIo::Export);
+        }
+    });
+
+    ui.add_space(12.0);
+    if theme::danger_button(ui, theme::icon::TRASH, "Remove terrain")
+        .on_hover_text("Can be undone")
+        .clicked()
+    {
+        editor.remove_terrain();
+    }
+}
+
+/// Layer the paint tool uses, picked right next to the brush.
+fn paint_with(ui: &mut egui::Ui, editor: &mut Editor, terrain: &TerrainDef) {
+    theme::section(ui, "Paint with");
+    for (index, layer) in terrain.layers.iter().enumerate() {
+        ui.push_id(("paint with", index), |ui| {
+            let on = index == usize::from(editor.terraform.layer);
+            let material = layer
+                .material
+                .as_ref()
+                .map_or("no material", |m| m.as_str());
+            let text = format!("{}  ·  {material}", layer.name);
+            if theme::list_row(ui, on, 0, theme::icon::STACK, &text).clicked() {
+                editor.terraform.layer = index as u8;
+            }
+        });
+    }
+    let note = match terrain.layers.len() {
+        0 => "There is nothing to paint with yet.",
+        1 => "The first layer covers the whole ground. Add a second one to paint over it.",
+        _ => "",
+    };
+    if !note.is_empty() {
+        ui.label(egui::RichText::new(note).color(theme::WARN));
+    }
+    if terrain.layers.len() < MAX_TERRAIN_LAYERS {
+        ui.add_space(4.0);
+        let add = theme::with_icon(theme::icon::PLUS, "Add layer", theme::TEXT);
+        if ui.button(add).clicked() {
+            let mut def = terrain.clone();
+            def.layers.push(TerrainLayerDef {
+                name: format!("layer {}", def.layers.len() + 1),
+                ..Default::default()
+            });
+            editor.terraform.layer = (def.layers.len() - 1) as u8;
+            editor.set_terrain(def, false);
+        }
+    }
+}
+
+/// Object the scatter tool places.
+fn scatter_with(ui: &mut egui::Ui, editor: &mut Editor, terrain: &TerrainDef) {
+    theme::section(ui, "Scatter");
+    for (index, kind) in terrain.scatter.iter().enumerate() {
+        ui.push_id(("scatter with", index), |ui| {
+            let on = index == usize::from(editor.terraform.scatter_kind);
+            if theme::list_row(ui, on, 0, theme::icon::PACKAGE, &kind.name).clicked() {
+                editor.terraform.scatter_kind = index as u16;
+            }
+        });
+    }
+    if terrain.scatter.is_empty() {
+        ui.label(
+            egui::RichText::new("Add an object in the Layers panel first.").color(theme::WARN),
+        );
+    }
+}
+
+/// Sizes of a terrain that does not exist yet.
+fn create(ui: &mut egui::Ui, editor: &mut Editor) {
+    theme::section(ui, "New terrain");
+    ui.label(
+        egui::RichText::new("This map has no terrain yet. Tiles are added where you sculpt.")
+            .color(theme::TEXT_WEAK),
+    );
+    ui.add_space(4.0);
+    let def = &mut editor.terraform.new_terrain;
+    grid(ui, "new terrain", |ui| {
+        row(ui, "tile size", |ui| {
+            ui.add(
+                DragValue::new(&mut def.tile_size)
+                    .speed(1.0)
+                    .range(8.0..=1024.0),
+            )
+            .on_hover_text("Edge of one tile in world units");
+        });
+        row(ui, "cells", |ui| {
+            ui.add(DragValue::new(&mut def.cells).speed(1.0).range(8..=255))
+                .on_hover_text("Cells along the edge of a tile. More cells give finer detail");
+        });
+    });
+    ui.add_space(6.0);
+    if theme::primary_button(ui, theme::icon::PLUS, "Create terrain").clicked() {
+        let def = editor.terraform.new_terrain.clone();
+        editor.create_terrain(def);
+    }
+}
+
+pub fn layers(ui: &mut egui::Ui, editor: &mut Editor) {
+    if !editor.terrain_allowed() {
+        ui.weak(NO_TERRAIN);
+        return;
+    }
+    let Some(mut def) = editor.terrain().cloned() else {
+        ui.weak("Create a terrain to give it layers.");
+        return;
+    };
+    let catalog = Catalog::new(&editor.project);
+    let mut sources: Vec<&str> = catalog.prefabs.iter().map(|p| p.path.as_str()).collect();
+    sources.extend(&catalog.models);
+    let mut layer = usize::from(editor.terraform.layer);
+    let mut kind = usize::from(editor.terraform.scatter_kind);
+    let mut remove_layer = None;
+    let mut remove_kind = None;
+    let mut rename = editor.rename.take();
+    let mut renamed = None;
+    let mut start = None;
+
+    theme::section(ui, "Layers");
+    if def.layers.is_empty() {
+        ui.label(
+            egui::RichText::new("Layers are materials you paint onto the ground.")
+                .color(theme::TEXT_WEAK),
+        );
+    }
+    for index in 0..def.layers.len() {
+        ui.push_id(("layer", index), |ui| {
+            let here = |target: &RenameTarget| *target == RenameTarget::Layer(index);
+            if super::rename_field(ui, &mut rename, here, 0, &mut renamed) {
+                return;
+            }
+            let name = def.layers[index].name.clone();
+            let response = theme::list_row(ui, index == layer, 0, theme::icon::STACK, &name);
+            if response.clicked() {
+                layer = index;
+                editor.terraform.tool = Tool::Paint;
+            }
+            response.context_menu(|ui| {
+                if theme::menu_item(ui, theme::icon::TEXTBOX, "Rename") {
+                    start = Some(RenameTarget::Layer(index));
+                }
+                if theme::menu_item(ui, theme::icon::TRASH, "Remove Layer") {
+                    remove_layer = Some(index);
+                }
+            });
+        });
+    }
+    if let Some(selected) = def.layers.get_mut(layer) {
+        layer_ui(ui, selected, &catalog);
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add_enabled_ui(def.layers.len() < MAX_TERRAIN_LAYERS, |ui| {
+            if ui
+                .button(theme::with_icon(
+                    theme::icon::PLUS,
+                    "Add layer",
+                    theme::TEXT,
+                ))
+                .on_disabled_hover_text("A terrain has at most 8 layers")
+                .clicked()
+            {
+                def.layers.push(TerrainLayerDef {
+                    name: format!("layer {}", def.layers.len() + 1),
+                    ..Default::default()
+                });
+                layer = def.layers.len() - 1;
+            }
+        });
+        if layer < def.layers.len()
+            && theme::icon_button(ui, theme::icon::TRASH, "Remove the selected layer").clicked()
+        {
+            remove_layer = Some(layer);
+        }
+    });
+
+    theme::section(ui, "Objects");
+    if def.scatter.is_empty() {
+        ui.label(
+            egui::RichText::new("Prefabs or models the scatter tool places on the ground.")
+                .color(theme::TEXT_WEAK),
+        );
+    }
+    for index in 0..def.scatter.len() {
+        ui.push_id(("kind", index), |ui| {
+            let here = |target: &RenameTarget| *target == RenameTarget::Scatter(index);
+            if super::rename_field(ui, &mut rename, here, 0, &mut renamed) {
+                return;
+            }
+            let name = def.scatter[index].name.clone();
+            let response = theme::list_row(ui, index == kind, 0, theme::icon::PACKAGE, &name);
+            if response.clicked() {
+                kind = index;
+                editor.terraform.tool = Tool::Scatter;
+            }
+            response.context_menu(|ui| {
+                if theme::menu_item(ui, theme::icon::TEXTBOX, "Rename") {
+                    start = Some(RenameTarget::Scatter(index));
+                }
+                if theme::menu_item(ui, theme::icon::TRASH, "Remove Object") {
+                    remove_kind = Some(index);
+                }
+            });
+        });
+    }
+    if let Some(selected) = def.scatter.get_mut(kind) {
+        kind_ui(ui, selected, &sources);
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if ui
+            .button(theme::with_icon(
+                theme::icon::PLUS,
+                "Add object",
+                theme::TEXT,
+            ))
+            .clicked()
+        {
+            def.scatter.push(ScatterKindDef {
+                name: format!("object {}", def.scatter.len() + 1),
+                ..Default::default()
+            });
+            kind = def.scatter.len() - 1;
+        }
+        if kind < def.scatter.len()
+            && theme::icon_button(ui, theme::icon::TRASH, "Remove the selected object").clicked()
+        {
+            remove_kind = Some(kind);
+        }
+    });
+
+    editor.terraform.layer = layer as u8;
+    editor.terraform.scatter_kind = kind as u16;
+    editor.set_terrain(def, true);
+    editor.rename = rename;
+    if let Some(keep) = renamed {
+        editor.finish_rename(keep);
+    }
+    if let Some(target) = start {
+        editor.start_rename(target);
+    }
+    if let Some(index) = remove_layer {
+        editor.remove_terrain_layer(index);
+    }
+    if let Some(index) = remove_kind {
+        editor.remove_scatter_kind(index);
+    }
+}
+
+fn layer_ui(ui: &mut egui::Ui, layer: &mut TerrainLayerDef, catalog: &Catalog) {
+    grid(ui, "layer", |ui| {
+        row(ui, "name", |ui| {
+            ui.text_edit_singleline(&mut layer.name);
+        });
+        row(ui, "material", |ui| {
+            pick(
+                ui,
+                "layer material",
+                &mut layer.material,
+                &catalog.materials,
+            );
+        });
+        row(ui, "size", |ui| {
+            ui.add(
+                DragValue::new(&mut layer.size)
+                    .speed(0.05)
+                    .range(0.05..=1000.0),
+            )
+            .on_hover_text("World units one repeat of the textures covers");
+        });
+    });
+}
+
+fn kind_ui(ui: &mut egui::Ui, kind: &mut ScatterKindDef, sources: &[&str]) {
+    grid(ui, "kind", |ui| {
+        row(ui, "name", |ui| {
+            ui.text_edit_singleline(&mut kind.name);
+        });
+        row(ui, "source", |ui| {
+            pick(ui, "kind source", &mut kind.source, sources);
+        });
+        row(ui, "scale", |ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    DragValue::new(&mut kind.scale_min)
+                        .speed(0.01)
+                        .range(0.01..=100.0),
+                );
+                ui.label("to");
+                ui.add(
+                    DragValue::new(&mut kind.scale_max)
+                        .speed(0.01)
+                        .range(0.01..=100.0),
+                );
+            });
+        });
+        row(ui, "random turn", |ui| {
+            ui.checkbox(&mut kind.random_yaw, "");
+        });
+        row(ui, "follow slope", |ui| {
+            ui.add(Slider::new(&mut kind.align_to_normal, 0.0..=1.0))
+                .on_hover_text("0 stands upright, 1 leans with the ground");
+        });
+        row(ui, "visible up to", |ui| {
+            ui.add(
+                DragValue::new(&mut kind.cull_distance)
+                    .speed(1.0)
+                    .range(0.0..=100_000.0),
+            )
+            .on_hover_text("Distance in world units, 0 shows it at any distance");
+        });
+    });
+    kind.scale_max = kind.scale_max.max(kind.scale_min);
+}
+
+const LANDSCAPES: [(&str, Landscape); 4] = [
+    ("Hills", Landscape::Hills),
+    ("Mountains", Landscape::Mountains),
+    ("Island", Landscape::Island),
+    ("Flat", Landscape::Flat),
+];
+
+/// Settings for filling the whole terrain at once.
+pub fn generate_window(ctx: &egui::Context, editor: &mut Editor) {
+    if !editor.terraform.show_generate {
+        return;
+    }
+    if editor.terrain().is_none() {
+        editor.terraform.show_generate = false;
+        return;
+    }
+    let mut open = true;
+    let mut run = false;
+    egui::Window::new("Generate terrain")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            let settings = &mut editor.terraform.generate;
+            grid(ui, "generate", |ui| {
+                row(ui, "landscape", |ui| {
+                    let current = LANDSCAPES
+                        .iter()
+                        .find(|(_, landscape)| *landscape == settings.landscape)
+                        .map_or("Hills", |(label, _)| label);
+                    egui::ComboBox::from_id_salt("landscape")
+                        .selected_text(current)
+                        .show_ui(ui, |ui| {
+                            for (label, landscape) in LANDSCAPES {
+                                ui.selectable_value(&mut settings.landscape, landscape, label);
+                            }
+                        });
+                });
+                row(ui, "seed", |ui| {
+                    ui.add(DragValue::new(&mut settings.seed).speed(1.0));
+                });
+                row(ui, "height", |ui| {
+                    ui.add(
+                        DragValue::new(&mut settings.height)
+                            .speed(0.5)
+                            .range(0.0..=5000.0),
+                    )
+                    .on_hover_text("Height of the highest peaks");
+                });
+                row(ui, "feature size", |ui| {
+                    ui.add(
+                        DragValue::new(&mut settings.feature_size)
+                            .speed(1.0)
+                            .range(1.0..=10_000.0),
+                    )
+                    .on_hover_text("Size of the largest hills");
+                });
+                row(ui, "tiles", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(DragValue::new(&mut settings.tiles.x).range(1..=64));
+                        ui.label("×");
+                        ui.add(DragValue::new(&mut settings.tiles.y).range(1..=64));
+                    });
+                });
+                row(ui, "erosion", |ui| {
+                    ui.add(
+                        DragValue::new(&mut settings.erosion)
+                            .speed(50.0)
+                            .range(0..=20_000),
+                    )
+                    .on_hover_text("Water droplets per tile that carve valleys, 0 for none");
+                });
+            });
+            settings.tiles = settings.tiles.max(IVec2::ONE);
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new("Replaces all heights. Painted layers and objects stay.")
+                    .color(theme::TEXT_WEAK),
+            );
+            ui.add_space(6.0);
+            run = theme::primary_button(ui, theme::icon::PLUS, "Generate").clicked();
+        });
+    if run {
+        let settings = editor.terraform.generate;
+        editor.edit_terrain(|field| generate(field, &settings));
+        editor.status = "Generated the terrain".to_owned();
+        editor.terraform.cursor = None;
+        editor.focus_requested = true;
+    }
+    editor.terraform.show_generate = open;
+}

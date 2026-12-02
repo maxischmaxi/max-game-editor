@@ -1,0 +1,60 @@
+(
+    version: 2,
+    data: (
+        entities: [
+            (
+                id: 1,
+                name: "boulder",
+                parent: None,
+                transform: (
+                    translation: (0.0, 0.3, 0.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Mesh((
+                        shape: Sphere(
+                            radius: 0.7,
+                        ),
+                        material: Some("materials/rock.mat.ron"),
+                        cast_shadows: true,
+                    )),
+                    Collider((
+                        shape: Sphere(
+                            radius: 0.7,
+                        ),
+                        offset: (
+                            translation: (0.0, 0.0, 0.0),
+                            rotation: (0.0, 0.0, 0.0, 1.0),
+                            scale: (1.0, 1.0, 1.0),
+                        ),
+                        sensor: false,
+                        friction: 0.5,
+                        restitution: 0.0,
+                        density: 1.0,
+                        layers: (
+                            memberships: 1,
+                            filters: 4294967295,
+                        ),
+                    )),
+                    RigidBody((
+                        kind: Static,
+                        mass: Auto,
+                        linear_damping: 0.0,
+                        angular_damping: 0.0,
+                        gravity_scale: 1.0,
+                        locked_axes: (
+                            translation: (false, false, false),
+                            rotation: (false, false, false),
+                        ),
+                        ccd: false,
+                        initial_linear_velocity: (0.0, 0.0, 0.0),
+                        initial_angular_velocity: (0.0, 0.0, 0.0),
+                    )),
+                ],
+            ),
+        ],
+    ),
+)

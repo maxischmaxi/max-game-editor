@@ -1,4 +1,4 @@
-//! Viewport camera: orbit, pan and zoom around a focus point, flat for 2d maps.
+//! Viewport camera: flies freely through 3d maps, pans and zooms flat over 2d maps.
 
 use bevy::{
     camera::{CameraOutputMode, ScalingMode, Viewport, visibility::RenderLayers},
@@ -7,16 +7,19 @@ use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     prelude::*,
     render::render_resource::BlendState,
-    window::PrimaryWindow,
+    window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
 use bevy_egui::PrimaryEguiContext;
 use mge_format::MapKind;
 
 use crate::{preview::LiveIndex, state::Editor};
 
+/// Radians per pixel at a look sensitivity of one.
 const ORBIT_SPEED: f32 = 0.005;
 const ZOOM_SPEED: f32 = 0.12;
 const MIN_DISTANCE: f32 = 0.05;
+const MIN_FLY_SPEED: f32 = 0.5;
+const MAX_FLY_SPEED: f32 = 2000.0;
 
 /// The camera rendering the map into the viewport tab.
 #[derive(Component)]
@@ -30,6 +33,8 @@ pub struct OrbitCamera {
     /// Distance to the focus, in 2d also the visible height.
     pub distance: f32,
     pub flat: bool,
+    /// Flying speed in world units per second.
+    pub speed: f32,
 }
 
 impl OrbitCamera {
@@ -43,6 +48,31 @@ impl OrbitCamera {
     }
 }
 
+impl OrbitCamera {
+    fn rotation(&self) -> Quat {
+        Quat::from_euler(EulerRot::YXZ, self.yaw, self.pitch, 0.0)
+    }
+
+    /// Where the camera is.
+    fn eye(&self) -> Vec3 {
+        self.focus + self.rotation() * Vec3::Z * self.distance
+    }
+}
+
+/// Wheel movement in notches.
+pub fn wheel_steps(scroll: &AccumulatedMouseScroll) -> f32 {
+    // some compositors turn shift and the wheel into sideways scrolling
+    let delta = if scroll.delta.y != 0.0 {
+        scroll.delta.y
+    } else {
+        scroll.delta.x
+    };
+    match scroll.unit {
+        MouseScrollUnit::Line => delta,
+        MouseScrollUnit::Pixel => delta / 40.0,
+    }
+}
+
 impl Default for OrbitCamera {
     fn default() -> Self {
         Self {
@@ -51,13 +81,18 @@ impl Default for OrbitCamera {
             pitch: -0.5,
             distance: 14.0,
             flat: false,
+            speed: 20.0,
         }
     }
 }
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, setup)
-        .add_systems(Update, (match_map_kind, fit_viewport, orbit).chain())
+        .add_systems(
+            Update,
+            (match_map_kind, fit_viewport, orbit, hold_pointer).chain(),
+        )
+        .add_systems(Update, show_grid)
         .add_systems(Update, keep_map_under_gizmo);
 }
 
@@ -86,7 +121,6 @@ fn match_map_kind(
     mut commands: Commands,
     editor: Res<Editor>,
     cameras: Query<Entity, With<ViewportCamera>>,
-    mut grid: Single<&mut Visibility, With<InfiniteGrid>>,
     mut current: Local<Option<MapKind>>,
 ) {
     let kind = editor.view_kind();
@@ -103,9 +137,11 @@ fn match_map_kind(
                 Camera3d::default(),
                 ViewportCamera,
                 TransformGizmoCamera,
-                OrbitCamera::default(),
+                OrbitCamera {
+                    speed: editor.settings.fly_speed,
+                    ..default()
+                },
             ));
-            **grid = Visibility::Inherited;
         }
         MapKind::D2 => {
             commands.spawn((
@@ -115,9 +151,45 @@ fn match_map_kind(
                 TransformGizmoCamera,
                 OrbitCamera::flat(),
             ));
-            // the grid plane is seen edge on in 2d
-            **grid = Visibility::Hidden;
         }
+    }
+}
+
+/// Hides the pointer and keeps it where it is while the camera is turned.
+fn hold_pointer(
+    editor: Res<Editor>,
+    mut window: Single<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
+    mut held: Local<Option<Option<Vec2>>>,
+) {
+    let (window, options) = &mut *window;
+    match (editor.looking, *held) {
+        (true, None) => {
+            *held = Some(window.cursor_position());
+            options.visible = false;
+            options.grab_mode = CursorGrabMode::Locked;
+        }
+        (false, Some(start)) => {
+            *held = None;
+            options.visible = true;
+            options.grab_mode = CursorGrabMode::None;
+            // wayland puts a locked pointer back by itself and refuses to be told
+            if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+                window.set_cursor_position(start);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The grid plane is seen edge on in 2d, so it only shows in 3d.
+fn show_grid(editor: Res<Editor>, mut grid: Single<&mut Visibility, With<InfiniteGrid>>) {
+    let wanted = if editor.settings.show_grid && editor.view_kind() == MapKind::D3 {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    if **grid != wanted {
+        **grid = wanted;
     }
 }
 
@@ -156,6 +228,7 @@ fn orbit(
     mut editor: ResMut<Editor>,
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
+    time: Res<Time>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     index: Res<LiveIndex>,
@@ -165,6 +238,9 @@ fn orbit(
 ) {
     let (orbit, transform, projection) = &mut *camera;
     let buttons = [MouseButton::Right, MouseButton::Middle];
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
 
     // a drag that started in the viewport keeps going outside of it
     if mouse.any_just_pressed(buttons) {
@@ -173,50 +249,113 @@ fn orbit(
     if !mouse.any_pressed(buttons) {
         *dragging = false;
     }
+    let looking = *dragging && mouse.pressed(MouseButton::Right);
+    let turning = looking && !orbit.flat;
+    if editor.looking != turning {
+        editor.looking = turning;
+    }
+    let settings = editor.settings.clone();
 
     if *dragging && motion.delta != Vec2::ZERO {
-        let pan = mouse.pressed(MouseButton::Middle) || keys.pressed(KeyCode::ShiftLeft);
         if orbit.flat {
             // one pixel of mouse travel moves the map by one pixel
             let height = editor.viewport.map_or(1.0, |rect| rect.height().max(1.0));
             let speed = orbit.distance / height;
             orbit.focus += Vec3::new(-motion.delta.x, motion.delta.y, 0.0) * speed;
-        } else if pan {
-            let speed = orbit.distance * 0.0015;
+        } else if mouse.pressed(MouseButton::Middle) {
+            let speed = orbit.distance * 0.0015 * settings.pan_sensitivity;
             let offset = transform.right() * -motion.delta.x + transform.up() * motion.delta.y;
             orbit.focus += offset * speed;
         } else {
-            orbit.yaw -= motion.delta.x * ORBIT_SPEED;
-            orbit.pitch = (orbit.pitch - motion.delta.y * ORBIT_SPEED).clamp(-1.55, 1.55);
+            // alt turns around the focus, otherwise the camera turns on the spot
+            let eye = orbit.eye();
+            let speed = ORBIT_SPEED * settings.look_sensitivity;
+            let up = if settings.invert_y { -1.0 } else { 1.0 };
+            orbit.yaw -= motion.delta.x * speed;
+            orbit.pitch = (orbit.pitch - motion.delta.y * speed * up).clamp(-1.55, 1.55);
+            if !alt {
+                orbit.focus = eye - orbit.rotation() * Vec3::Z * orbit.distance;
+            }
         }
     }
 
-    if editor.viewport_hovered && scroll.delta.y != 0.0 {
-        let steps = match scroll.unit {
-            MouseScrollUnit::Line => scroll.delta.y,
-            MouseScrollUnit::Pixel => scroll.delta.y / 40.0,
+    // keys fly while the pointer is over the map, ctrl is left to shortcuts
+    if editor.keyboard_free && !ctrl && (editor.viewport_hovered || looking) {
+        let axis = |positive: KeyCode, negative: KeyCode| {
+            f32::from(keys.pressed(positive)) - f32::from(keys.pressed(negative))
         };
-        orbit.distance = (orbit.distance * (1.0 - steps * ZOOM_SPEED)).max(MIN_DISTANCE);
+        let side = axis(KeyCode::KeyD, KeyCode::KeyA);
+        let ahead = axis(KeyCode::KeyW, KeyCode::KeyS);
+        let up = axis(KeyCode::KeyE, KeyCode::KeyQ);
+        let direction = if orbit.flat {
+            Vec3::new(side, ahead + up, 0.0)
+        } else {
+            let rotation = orbit.rotation();
+            rotation * Vec3::new(side, 0.0, -ahead) + Vec3::Y * up
+        };
+        if direction != Vec3::ZERO {
+            let speed = if orbit.flat {
+                orbit.distance
+            } else {
+                orbit.speed
+            };
+            let fast = if shift { settings.fast_factor } else { 1.0 };
+            orbit.focus += direction.normalize() * speed * fast * time.delta_secs();
+        }
     }
 
-    if std::mem::take(&mut editor.focus_requested)
-        && let Some(target) = editor
+    // modifiers with the wheel belong to the brush
+    let brush_wheel = editor.terraforming() && !looking && (ctrl || shift || alt);
+    let steps = wheel_steps(&scroll) * settings.wheel_sensitivity;
+    if steps != 0.0 && looking && !orbit.flat {
+        orbit.speed = (orbit.speed * 1.2f32.powf(steps)).clamp(MIN_FLY_SPEED, MAX_FLY_SPEED);
+        let fraction = (orbit.speed / MIN_FLY_SPEED).ln() / (MAX_FLY_SPEED / MIN_FLY_SPEED).ln();
+        editor.show_hud("Fly speed", format!("{:.1}", orbit.speed), fraction);
+    } else if steps != 0.0 && editor.viewport_hovered && !brush_wheel {
+        if orbit.flat {
+            orbit.distance = (orbit.distance * (1.0 - steps * ZOOM_SPEED)).max(MIN_DISTANCE);
+        } else {
+            // moves along the view, faster with shift
+            let fast = if shift { settings.fast_factor } else { 1.0 };
+            let step = orbit.speed * 0.15 * fast * steps;
+            let forward = orbit.rotation() * Vec3::NEG_Z;
+            orbit.focus += forward * step;
+        }
+    }
+
+    if std::mem::take(&mut editor.focus_requested) {
+        if editor.terraforming() {
+            if let Some((focus, distance)) = terrain_view(&editor) {
+                orbit.focus = focus;
+                orbit.distance = distance;
+                orbit.pitch = orbit.pitch.min(-0.35);
+            }
+        } else if let Some(target) = editor
             .selection
             .and_then(|id| index.0.get(&id))
             .and_then(|entity| targets.get(*entity).ok())
-    {
-        orbit.focus = target.translation();
-        orbit.distance = orbit.distance.min(8.0);
+        {
+            orbit.focus = target.translation();
+            orbit.distance = orbit.distance.min(8.0);
+        }
     }
 
-    let rotation = Quat::from_euler(EulerRot::YXZ, orbit.yaw, orbit.pitch, 0.0);
     let target = Transform {
-        translation: orbit.focus + rotation * Vec3::Z * orbit.distance,
-        rotation,
+        translation: orbit.eye(),
+        rotation: orbit.rotation(),
         scale: Vec3::ONE,
     };
     if **transform != target {
         **transform = target;
+    }
+    if editor.camera_position != target.translation {
+        editor.camera_position = target.translation;
+    }
+    if let Projection::Perspective(perspective) = &mut **projection {
+        let fov = settings.field_of_view.to_radians();
+        if perspective.fov != fov {
+            perspective.fov = fov;
+        }
     }
     if orbit.flat
         && let Projection::Orthographic(orthographic) = &mut **projection
@@ -238,4 +377,19 @@ fn keep_map_under_gizmo(
     for mut camera in &mut overlays {
         camera.clear_color = ClearColorConfig::None;
     }
+}
+
+/// Point and distance that show the brush, or else the whole terrain.
+fn terrain_view(editor: &Editor) -> Option<(Vec3, f32)> {
+    let field = editor.field();
+    if let Some(cursor) = editor.terraform.cursor {
+        return Some((cursor, (editor.terraform.brush.radius * 5.0).max(12.0)));
+    }
+    let coords = field.coords();
+    let min = coords.iter().copied().reduce(IVec2::min)?;
+    let max = coords.iter().copied().reduce(IVec2::max)? + 1;
+    let center = (min + max).as_vec2() * 0.5 * field.tile_size;
+    let size = (max - min).max_element() as f32 * field.tile_size;
+    let height = field.height_at(center).unwrap_or(0.0);
+    Some((Vec3::new(center.x, height, center.y), size * 1.2))
 }

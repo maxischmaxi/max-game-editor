@@ -13,6 +13,7 @@ use mge_format::{
 
 use crate::assets::{Deps, MgeMap, MgeMaterial, MgePrefab, MgeWorld, color_of};
 use crate::components::*;
+use crate::terrain::{MgeTerrain, TerrainTileEntity};
 use crate::{ActiveWorld, MgeSettings};
 
 /// Prefabs nested deeper than this are treated as a cycle.
@@ -81,6 +82,8 @@ impl Spawner<'_, '_> {
     fn deps_ready(&self, deps: &Deps) -> bool {
         deps.ids().all(|id| {
             self.server.is_loaded_with_dependencies(id)
+                // added by hand, like the unsaved tiles of the editor
+                || self.server.get_load_state(id).is_none()
                 || matches!(self.server.get_load_state(id), Some(LoadState::Failed(_)))
                 || matches!(
                     self.server.recursive_dependency_load_state(id),
@@ -414,6 +417,7 @@ fn merge_deps(base: &Deps, extra: &Deps) -> Deps {
         meshes: merge(&base.meshes, &extra.meshes),
         materials: merge(&base.materials, &extra.materials),
         prefabs: merge(&base.prefabs, &extra.prefabs),
+        tiles: merge(&base.tiles, &extra.tiles),
         images: merge(&base.images, &extra.images),
     }
 }
@@ -440,6 +444,15 @@ pub(crate) fn spawn_maps(
             continue;
         }
         spawner.spawn_entities(entity, &map.def.entities, &map.deps, 0);
+        match &map.def.terrain {
+            Some(terrain) => {
+                let terrain = MgeTerrain::new(terrain, &map.deps);
+                spawner.commands.entity(entity).insert(terrain);
+            }
+            None => {
+                spawner.commands.entity(entity).remove::<MgeTerrain>();
+            }
+        }
         let map_settings = &map.def.settings;
         if settings.apply_map_settings {
             spawner
@@ -542,12 +555,17 @@ pub(crate) fn respawn_modified(
     mut prefab_events: MessageReader<AssetEvent<MgePrefab>>,
     maps: Query<(Entity, &MapRoot), With<MgeSpawned>>,
     prefabs: Query<(Entity, &PrefabRoot), With<MgeSpawned>>,
+    children: Query<&Children>,
+    terrain_tiles: Query<(), With<TerrainTileEntity>>,
 ) {
     let mut respawn = |entity: Entity| {
-        commands
-            .entity(entity)
-            .despawn_children()
-            .remove::<MgeSpawned>();
+        // terrain tiles are kept, they follow their own assets
+        for &child in children.get(entity).into_iter().flatten() {
+            if !terrain_tiles.contains(child) {
+                commands.entity(child).despawn();
+            }
+        }
+        commands.entity(entity).remove::<MgeSpawned>();
     };
     let prefab_changed = prefab_events
         .read()

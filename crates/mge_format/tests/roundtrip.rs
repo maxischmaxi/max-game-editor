@@ -103,6 +103,7 @@ fn sample_map() -> MapDef {
         kind: MapKind::D3,
         settings: MapSettings::default(),
         entities: vec![ground, crate_box, car, sun, tiles],
+        terrain: None,
     }
 }
 

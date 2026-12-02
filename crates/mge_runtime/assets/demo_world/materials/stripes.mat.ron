@@ -1,5 +1,5 @@
 (
-    version: 1,
+    version: 2,
     data: Custom((
         shader: "assets/shaders/stripes.wesl",
         base: (
@@ -15,6 +15,31 @@
             alpha_mode: Opaque,
             double_sided: false,
             unlit: false,
+            uv: (
+                tiling: (1.0, 1.0),
+                offset: (0.0, 0.0),
+                rotation: 0.0,
+            ),
+            variation: (
+                stochastic: false,
+                patch_size: 0.5,
+                blend_sharpness: 0.5,
+                macro_strength: 0.0,
+                macro_size: 8.0,
+            ),
+            triplanar: (
+                enabled: false,
+                sharpness: 0.5,
+            ),
+            detail: (
+                color_texture: None,
+                normal_texture: None,
+                tiling: (8.0, 8.0),
+                color_strength: 1.0,
+                normal_strength: 1.0,
+                fade_distance: 0.0,
+            ),
+            blend: Dithered,
         ),
         params: [
             (

@@ -1,16 +1,19 @@
 //! A world project on disk: the manifest plus its map documents.
 
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
     time::Instant,
 };
 
+use bevy::math::IVec2;
 use mge_format::{
     AssetRef, ComponentDef, CustomMaterialDef, Document, EntityDef, LightDef, LightKind, MapDef,
-    MapKind, MaterialDef, NamedRef, PrefabDef, Rgba, ShaderParam, TransformDef, WorldDef,
+    MapKind, MaterialDef, NamedRef, PrefabDef, References, Rgba, ShaderParam, TerrainDef,
+    TerrainTile, TerrainTileRef, TransformDef, WorldDef,
 };
-use mge_runtime::TEMPLATE_SHADER;
+use mge_runtime::{TEMPLATE_SHADER, terrain::TerrainField};
 
 use crate::history::History;
 
@@ -25,6 +28,43 @@ pub struct MapDoc {
     pub def: MapDef,
     pub history: History,
     pub dirty: bool,
+    /// Tiles of the terrain, `def.terrain` only lists them.
+    pub field: TerrainField,
+    /// Tiles whose file is out of date, removed ones included.
+    pub dirty_tiles: HashSet<IVec2>,
+}
+
+impl MapDoc {
+    fn new(name: String, path: AssetRef, def: MapDef, dirty: bool) -> Self {
+        Self {
+            name,
+            path,
+            def,
+            history: History::default(),
+            dirty,
+            field: TerrainField::default(),
+            dirty_tiles: HashSet::new(),
+        }
+    }
+
+    /// Lists the tiles of the field in the document after the terrain changed.
+    pub fn settle_terrain(&mut self, touched: &[IVec2]) {
+        self.dirty_tiles.extend(touched);
+        let Some(terrain) = &mut self.def.terrain else {
+            return;
+        };
+        self.field.tile_size = terrain.tile_size;
+        self.field.cells = terrain.cells;
+        terrain.tiles = self
+            .field
+            .coords()
+            .into_iter()
+            .map(|coord| TerrainTileRef {
+                coord,
+                path: TerrainDef::tile_path(&self.name, coord),
+            })
+            .collect();
+    }
 }
 
 pub struct MaterialDoc {
@@ -78,27 +118,32 @@ impl Project {
         let mut maps = Vec::new();
         for map in &world.maps {
             let def = MapDef::decode(&fs::read(root.join(map.path.as_str()))?)?;
-            maps.push(MapDoc {
-                name: map.name.clone(),
-                path: map.path.clone(),
-                def,
-                history: History::default(),
-                dirty: false,
-            });
+            let mut doc = MapDoc::new(map.name.clone(), map.path.clone(), def, false);
+            if let Some(terrain) = &doc.def.terrain {
+                doc.field = TerrainField::new(terrain);
+                for tile in &terrain.tiles {
+                    let data = TerrainTile::decode(&fs::read(root.join(tile.path.as_str()))?)?;
+                    if data.fits(terrain.cells) {
+                        doc.field.load(tile.coord, data);
+                    }
+                }
+                doc.settle_terrain(&[]);
+            }
+            maps.push(doc);
         }
         let mut prefabs = Vec::new();
         for prefab in &world.prefabs {
             let def = PrefabDef::decode(&fs::read(root.join(prefab.path.as_str()))?)?;
-            prefabs.push(MapDoc {
-                name: prefab.name.clone(),
-                path: prefab.path.clone(),
-                def: MapDef {
-                    entities: def.entities,
-                    ..Default::default()
-                },
-                history: History::default(),
-                dirty: false,
-            });
+            let def = MapDef {
+                entities: def.entities,
+                ..Default::default()
+            };
+            prefabs.push(MapDoc::new(
+                prefab.name.clone(),
+                prefab.path.clone(),
+                def,
+                false,
+            ));
         }
         let mut materials = Vec::new();
         for material in &world.materials {
@@ -176,25 +221,13 @@ impl Project {
             self.world.default_map = Some(name.clone());
         }
         self.world_dirty = true;
-        self.maps.push(MapDoc {
-            name,
-            path,
-            def,
-            history: History::default(),
-            dirty: true,
-        });
+        self.maps.push(MapDoc::new(name, path, def, true));
         self.maps.len() - 1
     }
 
     /// Renames a map together with its file.
     pub fn rename_map(&mut self, index: usize, name: &str) -> Result<()> {
-        let valid = !name.is_empty()
-            && name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-        if !valid {
-            return Err("map names may only contain letters, digits, _ and -".into());
-        }
+        check_name(name, "")?;
         if self.maps.iter().any(|map| map.name == name) {
             return Err(format!("a map named {name} already exists").into());
         }
@@ -210,6 +243,23 @@ impl Project {
         }
         let old_name = std::mem::replace(&mut map.name, name.to_owned());
         map.path = path.clone();
+        // tiles are named after their map
+        let tiles = map.field.coords();
+        for coord in &tiles {
+            let old_tile = self
+                .root
+                .join(TerrainDef::tile_path(&old_name, *coord).as_str());
+            if old_tile.exists() {
+                let new_tile = self.root.join(TerrainDef::tile_path(name, *coord).as_str());
+                fs::rename(old_tile, new_tile)?;
+            }
+        }
+        if !tiles.is_empty() {
+            // the document on disk still lists the old files
+            map.settle_terrain(&[]);
+            map.dirty = true;
+            self.save_map(index)?;
+        }
         self.world.maps[index] = NamedRef {
             name: name.to_owned(),
             path,
@@ -237,8 +287,43 @@ impl Project {
         if file.exists() {
             fs::remove_file(file)?;
         }
+        for coord in map.field.coords().into_iter().chain(map.dirty_tiles) {
+            let tile = self
+                .root
+                .join(TerrainDef::tile_path(&map.name, coord).as_str());
+            if tile.exists() {
+                fs::remove_file(tile)?;
+            }
+        }
         write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
         self.world_dirty = false;
+        Ok(())
+    }
+
+    /// Writes a map and the tiles of its terrain if they changed.
+    fn save_map(&mut self, index: usize) -> Result<()> {
+        let map = &mut self.maps[index];
+        let file = |coord: IVec2| {
+            self.root
+                .join(TerrainDef::tile_path(&map.name, coord).as_str())
+        };
+        // tiles first, the document must never list a file that is not there
+        for coord in &map.dirty_tiles {
+            if let Some(tile) = map.field.tile(*coord) {
+                write(&file(*coord), tile.to_bytes()?)?;
+            }
+        }
+        if map.dirty {
+            write(&self.root.join(map.path.as_str()), map.def.to_ron()?)?;
+            map.dirty = false;
+        }
+        for coord in &map.dirty_tiles {
+            let file = file(*coord);
+            if map.field.tile(*coord).is_none() && file.exists() {
+                fs::remove_file(file)?;
+            }
+        }
+        map.dirty_tiles.clear();
         Ok(())
     }
 
@@ -257,16 +342,11 @@ impl Project {
         });
         // the manifest has to know the file right away
         write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
-        self.prefabs.push(MapDoc {
-            name,
-            path,
-            def: MapDef {
-                entities: def.entities,
-                ..Default::default()
-            },
-            history: History::default(),
-            dirty: false,
-        });
+        let def = MapDef {
+            entities: def.entities,
+            ..Default::default()
+        };
+        self.prefabs.push(MapDoc::new(name, path, def, false));
         Ok(self.prefabs.len() - 1)
     }
 
@@ -333,7 +413,9 @@ impl Project {
     /// Deletes a material and clears every reference to it.
     pub fn remove_material(&mut self, index: usize) -> Result<()> {
         let material = self.materials.remove(index);
-        self.world.materials.retain(|entry| entry.path != material.path);
+        self.world
+            .materials
+            .retain(|entry| entry.path != material.path);
         for doc in self.maps.iter_mut().chain(&mut self.prefabs) {
             for entity in &mut doc.def.entities {
                 for component in &mut entity.components {
@@ -386,6 +468,127 @@ impl Project {
         Ok(())
     }
 
+    /// Renames a material and its file, everything using it follows.
+    pub fn rename_material(&mut self, index: usize, name: &str) -> Result<()> {
+        check_name(name, "")?;
+        if self.materials.iter().any(|material| material.name == name) {
+            return Err(format!("a material named {name} already exists").into());
+        }
+        let old = self.materials[index].path.clone();
+        let new = AssetRef::new(format!("materials/{name}.mat.ron"));
+        self.move_file(&old, &new)?;
+        let material = &mut self.materials[index];
+        material.name = name.to_owned();
+        material.path = new.clone();
+        if let Some(entry) = self.world.materials.iter_mut().find(|e| e.path == old) {
+            *entry = NamedRef {
+                name: name.to_owned(),
+                path: new.clone(),
+            };
+        }
+        self.write_material(index)?;
+        self.redirect(&old, &new)
+    }
+
+    /// Renames a prefab and its file, its instances follow.
+    pub fn rename_prefab(&mut self, index: usize, name: &str) -> Result<()> {
+        check_name(name, "")?;
+        if self.prefabs.iter().any(|prefab| prefab.name == name) {
+            return Err(format!("a prefab named {name} already exists").into());
+        }
+        let old = self.prefabs[index].path.clone();
+        let new = AssetRef::new(format!("prefabs/{name}.prefab.ron"));
+        self.move_file(&old, &new)?;
+        let prefab = &mut self.prefabs[index];
+        prefab.name = name.to_owned();
+        prefab.path = new.clone();
+        if let Some(entry) = self.world.prefabs.iter_mut().find(|e| e.path == old) {
+            *entry = NamedRef {
+                name: name.to_owned(),
+                path: new.clone(),
+            };
+        }
+        self.write_prefab(index)?;
+        self.redirect(&old, &new)
+    }
+
+    /// Renames an imported file, folder and extension stay. Returns the new path.
+    pub fn rename_asset(&mut self, file: &str, name: &str) -> Result<String> {
+        check_name(name, ". ")?;
+        let (folder, base) = file.rsplit_once('/').unwrap_or(("", file));
+        let extension = base.rsplit_once('.').map_or("", |(_, extension)| extension);
+        let mut target = format!("{folder}/{name}");
+        if !extension.is_empty() {
+            target = format!("{target}.{extension}");
+        }
+        // a text gltf names its buffers and pictures by file name
+        for gltf in self.assets.iter().filter(|other| other.ends_with(".gltf")) {
+            let Ok(text) = fs::read_to_string(self.root.join(gltf)) else {
+                continue;
+            };
+            let home = gltf.rsplit_once('/').map_or("", |(home, _)| home);
+            if gltf_uris(&text)
+                .iter()
+                .any(|uri| format!("{home}/{uri}") == file)
+            {
+                return Err(format!("{gltf} loads it by this name").into());
+            }
+        }
+        let old = AssetRef::new(file);
+        let new = AssetRef::new(target.clone());
+        self.move_file(&old, &new)?;
+        self.scan_assets();
+        self.redirect(&old, &new)?;
+        Ok(target)
+    }
+
+    /// Moves a file of the project, never over an existing one.
+    fn move_file(&self, old: &AssetRef, new: &AssetRef) -> Result<()> {
+        let target = self.root.join(new.as_str());
+        if target.exists() {
+            return Err(format!("{} already exists", new.as_str()).into());
+        }
+        let source = self.root.join(old.as_str());
+        if source.exists() {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::rename(source, target)?;
+        }
+        Ok(())
+    }
+
+    /// Points every reference to `old` at `new` and writes what changed,
+    /// the files on disk must not name a file that is gone.
+    fn redirect(&mut self, old: &AssetRef, new: &AssetRef) -> Result<()> {
+        for doc in self.maps.iter_mut().chain(&mut self.prefabs) {
+            let mut changed = false;
+            doc.def.visit_refs(&mut |reference| {
+                if reference == old {
+                    *reference = new.clone();
+                    changed = true;
+                }
+            });
+            doc.dirty |= changed;
+            doc.history.redirect(old, new);
+        }
+        for index in 0..self.materials.len() {
+            let mut changed = false;
+            self.materials[index].def.visit_refs(&mut |reference| {
+                if reference == old {
+                    *reference = new.clone();
+                    changed = true;
+                }
+            });
+            if changed {
+                self.write_material(index)?;
+            }
+        }
+        write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
+        self.world_dirty = false;
+        self.save()
+    }
+
     /// Deletes the file of a removed document and updates the manifest.
     fn remove_file(&mut self, path: &AssetRef) -> Result<()> {
         let file = self.root.join(path.as_str());
@@ -407,7 +610,10 @@ impl Project {
     pub fn write_material(&mut self, index: usize) -> Result<AssetRef> {
         let material = &mut self.materials[index];
         material.edited = None;
-        write(&self.root.join(material.path.as_str()), &material.def.to_ron()?)?;
+        write(
+            &self.root.join(material.path.as_str()),
+            &material.def.to_ron()?,
+        )?;
         Ok(material.path.clone())
     }
 
@@ -462,7 +668,8 @@ impl Project {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.world_dirty || self.maps.iter().chain(&self.prefabs).any(|doc| doc.dirty)
+        let unsaved = |doc: &MapDoc| doc.dirty || !doc.dirty_tiles.is_empty();
+        self.world_dirty || self.maps.iter().chain(&self.prefabs).any(unsaved)
     }
 
     /// Writes everything that changed.
@@ -471,17 +678,24 @@ impl Project {
             write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
             self.world_dirty = false;
         }
-        for map in &mut self.maps {
-            if map.dirty {
-                write(&self.root.join(map.path.as_str()), &map.def.to_ron()?)?;
-                map.dirty = false;
-            }
+        for index in 0..self.maps.len() {
+            self.save_map(index)?;
         }
         for index in 0..self.prefabs.len() {
             self.write_prefab(index)?;
         }
         Ok(())
     }
+}
+
+/// Names end up in file names, so they stay plain. `extra` lists more
+/// characters that are fine.
+fn check_name(name: &str, extra: &str) -> Result<()> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-' || extra.contains(c);
+    if name.is_empty() || name.starts_with(['.', ' ']) || !name.chars().all(plain) {
+        return Err("names may only contain letters, digits, _ and -".into());
+    }
+    Ok(())
 }
 
 pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
@@ -524,13 +738,13 @@ fn find_world_file(dir: &Path) -> Result<Option<String>> {
     Ok(found.into_iter().next())
 }
 
-fn write(path: &Path, text: &str) -> Result<()> {
+fn write(path: &Path, text: impl AsRef<[u8]>) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     // write to a sibling first so a crash never leaves a half written document
     let tmp = path.with_extension("tmp");
-    fs::write(&tmp, text)?;
+    fs::write(&tmp, text.as_ref())?;
     fs::rename(&tmp, path)?;
     Ok(())
 }
