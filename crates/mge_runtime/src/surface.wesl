@@ -17,6 +17,8 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
 };
+@if(VISIBILITY_RANGE_DITHER)
+import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
 struct Params {
     values: array<vec4<f32>, 16>,
@@ -248,6 +250,10 @@ fn projected_normal(n: vec3<f32>, t: vec3<f32>, axis: u32) -> vec3<f32> {
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    // fades the mesh in and out between detail levels
+@if(VISIBILITY_RANGE_DITHER) {
+    visibility_range_dither(in.position, in.visibility_range_dither);
+}
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 
     let matrix = mat2x2<f32>(params.values[1].xy, params.values[1].zw);

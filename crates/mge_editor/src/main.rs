@@ -8,6 +8,7 @@ mod history;
 mod import;
 mod import_plan;
 mod launcher;
+mod lod;
 mod preview;
 mod project;
 mod recent;
@@ -118,6 +119,7 @@ fn main() {
         import::plugin,
         terraform::plugin,
         collider::plugin,
+        lod::plugin,
         export::plugin,
         settings::plugin,
         ui::plugin,

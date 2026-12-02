@@ -1,13 +1,15 @@
 //! Walks the asset references of a document, used to collect or rewrite them.
 
 use crate::{
-    AssetRef, ColliderAssetDef, ColliderShape, ComponentDef, EntityDef, MapDef, MaterialDef,
-    MeshShape, OverridePatch, PrefabDef, PropertyValue, StandardMaterialDef, TerrainDef,
-    TerrainTile, WorldDef,
+    AssetRef, ColliderAssetDef, ColliderShape, ComponentDef, EntityDef, LodAssetDef, LodMeshesDef,
+    LodSource, MapDef, MaterialDef, MeshShape, OverridePatch, PrefabDef, PropertyValue,
+    StandardMaterialDef, TerrainDef, TerrainTile, WorldDef,
 };
 
 /// Suffixes of the document files, text and binary.
-pub const DOCUMENT_KINDS: [&str; 6] = ["world", "map", "prefab", "mat", "tile", "collider"];
+pub const DOCUMENT_KINDS: [&str; 8] = [
+    "world", "map", "prefab", "mat", "tile", "collider", "lod", "lodmesh",
+];
 
 pub trait References: Clone {
     /// Calls `visit` for every reference, in a stable order.
@@ -90,6 +92,7 @@ impl References for ComponentDef {
                     }
                 }
             }
+            ComponentDef::Lod(lod) => visit(&mut lod.asset),
             ComponentDef::Light(_) | ComponentDef::Camera(_) | ComponentDef::RigidBody(_) => {}
         }
     }
@@ -139,6 +142,21 @@ impl References for ColliderAssetDef {
     fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
         visit(&mut self.source);
     }
+}
+
+impl References for LodAssetDef {
+    fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
+        visit(&mut self.source);
+        for level in &mut self.levels {
+            if let LodSource::Model { source, .. } = &mut level.source {
+                visit(source);
+            }
+        }
+    }
+}
+
+impl References for LodMeshesDef {
+    fn visit_refs(&mut self, _visit: &mut dyn FnMut(&mut AssetRef)) {}
 }
 
 impl References for PrefabDef {

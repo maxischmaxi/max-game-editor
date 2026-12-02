@@ -7,9 +7,9 @@ use bevy::math::{EulerRot, Quat, UVec2, Vec2, Vec3};
 use bevy_egui::egui::{self, DragValue};
 use mge_format::{
     AssetRef, BodyKind, CameraDef, ColliderAssetDef, ColliderDef, ColliderShape, ComponentDef,
-    EMPTY_TILE, EntityDef, LightDef, LightKind, MassDef, MeshDef, MeshShape, ModelDef,
-    OverridePatch, PrefabInstanceDef, PrefabOverride, PropertyValue, Rgba, RigidBodyDef, SpriteDef,
-    TilemapLayerDef, TransformDef,
+    EMPTY_TILE, EntityDef, LightDef, LightKind, LodAssetDef, LodDef, MassDef, MeshDef, MeshShape,
+    ModelDef, OverridePatch, PrefabInstanceDef, PrefabOverride, PropertyValue, Rgba, RigidBodyDef,
+    SpriteDef, TilemapLayerDef, TransformDef,
 };
 
 use super::material;
@@ -47,6 +47,8 @@ pub(super) enum Wish {
     Grab(Option<usize>),
     /// Open this collider file in its workspace.
     Edit(AssetRef),
+    /// Open this detail level file in its workspace.
+    EditLod(AssetRef),
     /// Remove every tile of the layer.
     ClearTiles,
 }
@@ -131,6 +133,11 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         Some(Wish::Edit(path)) => {
             if let Some((model, scene)) = model {
                 editor.open_collider(&path, &model, scene);
+            }
+        }
+        Some(Wish::EditLod(path)) => {
+            if let Some((model, scene)) = model {
+                editor.open_lod(&path, &model, scene);
             }
         }
         Some(Wish::ClearTiles) | None => {}
@@ -384,7 +391,7 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
     ui.menu_button(
         theme::with_icon(theme::icon::PLUS, "Add Component", theme::TEXT),
         |ui| {
-            let options: [(&str, fn() -> ComponentDef); 6] = [
+            let options: [(&str, fn() -> ComponentDef); 7] = [
                 ("mesh", || {
                     ComponentDef::Mesh(MeshDef {
                         shape: MeshShape::Cuboid { size: Vec3::ONE },
@@ -418,6 +425,11 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                 }),
                 ("rigid body", || {
                     ComponentDef::RigidBody(RigidBodyDef::dynamic())
+                }),
+                ("level of detail", || {
+                    ComponentDef::Lod(LodDef {
+                        asset: AssetRef::new(""),
+                    })
                 }),
             ];
             let first_image = catalog.images.first().copied().unwrap_or_default();
@@ -478,6 +490,7 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
         }
         ComponentDef::Sprite(sprite) => sprite_ui(ui, sprite, catalog),
         ComponentDef::TilemapLayer(layer) => tilemap_ui(ui, layer, catalog),
+        ComponentDef::Lod(lod) => lod_ui(ui, lod, catalog),
     });
 }
 
@@ -773,6 +786,7 @@ fn component_name(component: &ComponentDef) -> &'static str {
         ComponentDef::Collider(_) => "collider",
         ComponentDef::RigidBody(_) => "rigid body",
         ComponentDef::PrefabInstance(_) => "prefab instance",
+        ComponentDef::Lod(_) => "level of detail",
     }
 }
 
@@ -859,6 +873,32 @@ fn model_ui(ui: &mut egui::Ui, model: &mut ModelDef, catalog: &Catalog) {
     });
     row(ui, "scene", |ui| {
         fill(ui, DragValue::new(&mut model.scene));
+    });
+}
+
+/// The detail levels belong to the model of the entity, the file is named after it.
+fn lod_ui(ui: &mut egui::Ui, lod: &mut LodDef, catalog: &Catalog) {
+    let Some((model, _)) = catalog
+        .model
+        .as_ref()
+        .filter(|(model, _)| !model.as_str().is_empty())
+    else {
+        row(ui, "file", |ui| {
+            ui.weak("needs a model on this node");
+        });
+        return;
+    };
+    if lod.asset.as_str().is_empty() {
+        lod.asset = LodAssetDef::path_for(model);
+    }
+    row(ui, "file", |ui| readout(ui, lod.asset.as_str()));
+    row(ui, "", |ui| {
+        let button = ui
+            .button("Edit in LOD tab")
+            .on_hover_text("Sets up the simpler versions the model is drawn with from afar.");
+        if button.clicked() {
+            catalog.wish.set(Some(Wish::EditLod(lod.asset.clone())));
+        }
     });
 }
 

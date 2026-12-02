@@ -14,16 +14,23 @@ pub enum Workspace {
     Scene,
     Terraform,
     Collider,
+    Lod,
 }
 
 impl Workspace {
-    pub const ALL: [Workspace; 3] = [Workspace::Scene, Workspace::Terraform, Workspace::Collider];
+    pub const ALL: [Workspace; 4] = [
+        Workspace::Scene,
+        Workspace::Terraform,
+        Workspace::Collider,
+        Workspace::Lod,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Workspace::Scene => "Scene",
             Workspace::Terraform => "Terraform",
             Workspace::Collider => "Collider",
+            Workspace::Lod => "LOD",
         }
     }
 
@@ -32,6 +39,7 @@ impl Workspace {
             Workspace::Scene => "scene",
             Workspace::Terraform => "terraform",
             Workspace::Collider => "collider",
+            Workspace::Lod => "lod",
         }
     }
 

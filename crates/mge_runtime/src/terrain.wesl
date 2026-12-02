@@ -11,6 +11,8 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
 };
+@if(VISIBILITY_RANGE_DITHER)
+import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
 const LAYERS: u32 = 8u;
 
@@ -31,6 +33,10 @@ struct Params {
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    // fades the mesh in and out between detail levels
+@if(VISIBILITY_RANGE_DITHER) {
+    visibility_range_dither(in.position, in.visibility_range_dither);
+}
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 
     var weights: array<f32, 8>;

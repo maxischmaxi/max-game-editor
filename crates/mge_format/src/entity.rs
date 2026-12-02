@@ -4,8 +4,8 @@ use bevy_math::{IVec2, UVec2, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AssetRef, ColliderDef, Document, DocumentKind, EntityId, PropertyValue, Rgba, RigidBodyDef,
-    TransformDef,
+    AssetRef, ColliderDef, Document, DocumentKind, EntityId, LodDef, PropertyValue, Rgba,
+    RigidBodyDef, TransformDef,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50,6 +50,8 @@ pub enum ComponentDef {
     Collider(ColliderDef),
     RigidBody(RigidBodyDef),
     PrefabInstance(PrefabInstanceDef),
+    /// Detail levels of the model on the same entity.
+    Lod(LodDef),
 }
 
 /// A scene of a gltf file.

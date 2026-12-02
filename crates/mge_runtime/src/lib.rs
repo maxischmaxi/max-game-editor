@@ -13,11 +13,35 @@
 //! Colliders and rigid bodies are spawned as the neutral [`MgeColliders`] and
 //! [`MgeRigidBody`]. With the `avian3d` feature they are also turned into avian
 //! components, add avian's `PhysicsPlugins` yourself.
+//!
+//! # Level of detail
+//!
+//! A model with detail levels made in the editor is drawn with fewer triangles
+//! the further the camera is away, with a dithered fade between two levels.
+//! Nothing has to be set up for that. [`LodSettings`] tunes it for the whole game,
+//! as the start value in [`MgePlugin::lod`] or as a resource while it runs:
+//!
+//! ```ignore
+//! fn low_quality(mut lod: ResMut<LodSettings>) {
+//!     lod.bias = 0.5; // switch to simpler levels at half the distance
+//!     lod.crossfade = LodCrossfade::Off; // or Width(0.2), or PerModel
+//!     lod.max_level = Some(1); // never go below the first level
+//!     lod.cull = false; // keep models that are far away
+//!     // lod.enabled = false draws every model in full detail
+//! }
+//! ```
+//!
+//! A single model follows its own rules with [`LodBias`] or [`LodOverride`] on
+//! the entity that carries [`ModelLod`]. The meshes of the levels carry
+//! [`LodLevel`] and [`LodOf`], generated ones also [`LodCopyOf`] and the name
+//! [`LOD_MESH_NAME`]. A fragment shader of your own has to call
+//! `visibility_range_dither` to take part in the fade, see [`TEMPLATE_SHADER`].
 
 pub use mge_format as format;
 
 pub mod assets;
 pub mod components;
+mod lod;
 pub mod mipmaps;
 pub mod paths;
 #[cfg(feature = "avian2d")]
@@ -36,12 +60,19 @@ pub use assets::{
     MgeCollider, MgeLoadError, MgeMap, MgeMaterial, MgePrefab, MgeTerrainTile, MgeWorld,
 };
 pub use components::*;
+pub use lod::{
+    LOD_MESH_NAME, LodBias, LodCopyOf, LodCrossfade, LodLevel, LodOf, LodOverride, LodSettings,
+    MgeLod, MgeLodMeshes, ModelLod,
+};
 pub use shader_material::{MgeShaderExt, MgeShaderMaterial, TEMPLATE_SHADER};
 pub use spawn::{MeshCache, patch_entity};
 
 pub mod prelude {
     pub use crate::assets::{MgeCollider, MgeMap, MgeMaterial, MgePrefab, MgeWorld};
     pub use crate::components::*;
+    pub use crate::lod::{
+        LodBias, LodCopyOf, LodCrossfade, LodLevel, LodOf, LodOverride, LodSettings, ModelLod,
+    };
     pub use crate::terrain::{
         MgeTerrain, MgeTerrainCollider, Terrain, TerrainTileEntity, TerrainTiles,
     };
@@ -73,6 +104,8 @@ pub struct MgePlugin {
     /// Trade blending quality for fewer texture reads: materials with variation or
     /// triplanar mapping dither instead of blending, terrain drops weak layers.
     pub fast_materials: bool,
+    /// Detail levels of models, later changed through the [`LodSettings`] resource.
+    pub lod: LodSettings,
 }
 
 static ANISOTROPY: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(16);
@@ -101,6 +134,7 @@ impl Default for MgePlugin {
             anisotropy: 16,
             terrain_texture_size: terrain::material::MAX_LAYER_TEXTURE_SIZE,
             fast_materials: false,
+            lod: LodSettings::default(),
         }
     }
 }
@@ -159,6 +193,7 @@ impl Plugin for MgePlugin {
                     .chain()
                     .in_set(MgeSystems::Spawn),
             );
+        lod::plugin(app, self.lod.clone());
         tilemap::plugin(app);
         terrain::sync::plugin(app);
         if rendered {

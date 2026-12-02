@@ -10,8 +10,9 @@ use std::{
 use bevy::math::{IVec2, Vec3};
 use mge_format::{
     AssetRef, ColliderAssetDef, ComponentDef, CustomMaterialDef, Document, EntityDef, LightDef,
-    LightKind, MapDef, MapKind, MaterialDef, NamedRef, PrefabDef, References, Rgba, ShaderParam,
-    TerrainDef, TerrainTile, TerrainTileRef, TransformDef, WorldDef,
+    LightKind, LodAssetDef, LodMeshesDef, LodPartMesh, LodSource, MapDef, MapKind, MaterialDef,
+    NamedRef, PrefabDef, References, Rgba, ShaderParam, TerrainDef, TerrainTile, TerrainTileRef,
+    TransformDef, WorldDef,
 };
 use mge_runtime::{TEMPLATE_SHADER, terrain::TerrainField};
 
@@ -196,6 +197,139 @@ impl ColliderDoc {
     }
 }
 
+const LOD_EXTENSION: &str = ".lod.ron";
+const LOD_MESH_EXTENSION: &str = ".lodmesh.bin";
+
+/// The detail levels of a model, a file next to it.
+pub struct LodDoc {
+    pub path: AssetRef,
+    pub def: LodAssetDef,
+    /// Generated geometry of the levels, kept in a file of its own.
+    pub meshes: LodMeshesDef,
+    pub dirty: bool,
+    /// Set when the levels changed and their geometry has to be generated again.
+    pub stale: Option<Instant>,
+    /// Counts up with every change, so the preview knows when to follow.
+    pub revision: u64,
+    /// A new file gets its first levels once the size of the model is known.
+    pub seed: bool,
+    undo: Vec<LodAssetDef>,
+    redo: Vec<LodAssetDef>,
+    edited: Option<Instant>,
+}
+
+impl LodDoc {
+    pub fn new(path: AssetRef, def: LodAssetDef, meshes: LodMeshesDef, dirty: bool) -> Self {
+        let mut doc = Self {
+            path,
+            def,
+            meshes,
+            dirty,
+            stale: None,
+            revision: 0,
+            seed: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            edited: None,
+        };
+        if !doc.fresh() {
+            doc.stale = Some(Instant::now());
+        }
+        doc
+    }
+
+    /// Whether the generated geometry belongs to the levels as they are.
+    pub fn fresh(&self) -> bool {
+        !self.def.has_generated()
+            || (self.meshes.levels.len() == self.def.levels.len()
+                && self.meshes.source_stamp == self.def.source_stamp)
+    }
+
+    /// Triangles of a generated level, counted from the first one after the original.
+    pub fn triangles(&self, level: usize) -> Option<usize> {
+        let parts = self.meshes.levels.get(level)?;
+        Some(parts.iter().map(LodPartMesh::triangles).sum())
+    }
+
+    /// Remembers the state before a change. Changes in quick succession
+    /// form one undo step when `coalesce` is set.
+    pub fn checkpoint(&mut self, coalesce: bool) {
+        let now = Instant::now();
+        let joins = coalesce
+            && self
+                .edited
+                .is_some_and(|edited| now.duration_since(edited) < crate::history::COALESCE_WINDOW);
+        self.edited = Some(now);
+        if joins && !self.undo.is_empty() {
+            return;
+        }
+        self.undo.push(self.def.clone());
+        if self.undo.len() > COLLIDER_UNDO {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    /// Drops the newest checkpoint when nothing changed after it.
+    pub fn settle(&mut self) -> bool {
+        let Some(before) = self.undo.last() else {
+            return false;
+        };
+        if *before == self.def {
+            self.undo.pop();
+            return false;
+        }
+        let before = before.clone();
+        self.changed_from(&before);
+        true
+    }
+
+    /// Geometry only has to be made again when what it is made from changed.
+    fn changed_from(&mut self, before: &LodAssetDef) {
+        let sources = |def: &LodAssetDef| -> Vec<LodSource> {
+            def.levels
+                .iter()
+                .map(|level| level.source.clone())
+                .collect()
+        };
+        if sources(before) != sources(&self.def) {
+            self.stale = Some(Instant::now());
+        }
+        self.dirty = true;
+        self.revision += 1;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(before) = self.undo.pop() {
+            self.redo.push(self.def.clone());
+            self.restore(before);
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(after) = self.redo.pop() {
+            self.undo.push(self.def.clone());
+            self.restore(after);
+        }
+    }
+
+    fn restore(&mut self, def: LodAssetDef) {
+        let before = std::mem::replace(&mut self.def, def);
+        // the stamp says what the geometry was made from, it is not part of a step
+        self.def.source_stamp = before.source_stamp;
+        self.edited = None;
+        self.changed_from(&before);
+    }
+}
+
 /// An open map. Prefabs use it too, with their entities in a map of their own.
 pub struct MapDoc {
     pub name: String,
@@ -261,6 +395,8 @@ pub struct Project {
     pub materials: Vec<MaterialDoc>,
     /// Collider files found below `assets`.
     pub colliders: Vec<ColliderDoc>,
+    /// Detail level files found below `assets`.
+    pub lods: Vec<LodDoc>,
     /// Files below `assets`, relative to `root`.
     pub assets: Vec<String>,
     /// The same files by kind, the pickers read them every frame.
@@ -342,6 +478,7 @@ impl Project {
             prefabs,
             materials,
             colliders: Vec::new(),
+            lods: Vec::new(),
             assets: Vec::new(),
             kinds: AssetKinds::default(),
             world_dirty: false,
@@ -373,6 +510,7 @@ impl Project {
             prefabs: Vec::new(),
             materials: Vec::new(),
             colliders: Vec::new(),
+            lods: Vec::new(),
             assets: Vec::new(),
             kinds: AssetKinds::default(),
             world_dirty: true,
@@ -764,6 +902,14 @@ impl Project {
                 }
             });
         }
+        for doc in &mut self.lods {
+            doc.def.visit_refs(&mut |reference| {
+                if reference == old {
+                    *reference = new.clone();
+                    doc.dirty = true;
+                }
+            });
+        }
         for index in 0..self.materials.len() {
             let mut changed = false;
             self.materials[index].def.visit_refs(&mut |reference| {
@@ -860,6 +1006,11 @@ impl Project {
         let (colliders, files): (Vec<String>, Vec<String>) = found
             .into_iter()
             .partition(|file| file.ends_with(COLLIDER_EXTENSION));
+        // so are the detail levels, their geometry is not an asset to pick at all
+        let (lods, files): (Vec<String>, Vec<String>) = files
+            .into_iter()
+            .filter(|file| !file.ends_with(LOD_MESH_EXTENSION))
+            .partition(|file| file.ends_with(LOD_EXTENSION));
         self.assets = files;
         self.kinds = AssetKinds::of(&self.assets);
         for file in colliders {
@@ -874,6 +1025,23 @@ impl Project {
                     .push(ColliderDoc::new(AssetRef::new(file), def, false));
             }
         }
+        for file in lods {
+            if self.lods.iter().any(|doc| doc.path.as_str() == file) {
+                continue;
+            }
+            let path = AssetRef::new(file);
+            let def = fs::read(self.root.join(path.as_str()))
+                .ok()
+                .and_then(|bytes| LodAssetDef::decode(&bytes).ok());
+            let Some(def) = def else {
+                continue;
+            };
+            let meshes = fs::read(self.root.join(LodAssetDef::meshes_path(&path).as_str()))
+                .ok()
+                .and_then(|bytes| LodMeshesDef::decode(&bytes).ok())
+                .unwrap_or_default();
+            self.lods.push(LodDoc::new(path, def, meshes, false));
+        }
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -881,6 +1049,7 @@ impl Project {
         self.world_dirty
             || self.maps.iter().chain(&self.prefabs).any(unsaved)
             || self.colliders.iter().any(|doc| doc.dirty)
+            || self.lods.iter().any(|doc| doc.dirty)
     }
 
     /// Writes everything that changed.
@@ -901,7 +1070,27 @@ impl Project {
                 doc.dirty = false;
             }
         }
+        for doc in &mut self.lods {
+            if doc.dirty {
+                let meshes = LodAssetDef::meshes_path(&doc.path);
+                write(&self.root.join(meshes.as_str()), doc.meshes.to_bytes()?)?;
+                write(&self.root.join(doc.path.as_str()), doc.def.to_ron()?)?;
+                doc.dirty = false;
+            }
+        }
         Ok(())
+    }
+
+    /// Index of the detail level file at `path`, a new one is made for `model`.
+    pub fn lod(&mut self, path: &AssetRef, model: &AssetRef, scene: u32) -> usize {
+        if let Some(index) = self.lods.iter().position(|doc| doc.path == *path) {
+            return index;
+        }
+        let def = LodAssetDef::new(model.clone(), scene);
+        let mut doc = LodDoc::new(path.clone(), def, LodMeshesDef::default(), true);
+        doc.seed = true;
+        self.lods.push(doc);
+        self.lods.len() - 1
     }
 
     /// Index of the collider file at `path`, a new one is made for `model`.

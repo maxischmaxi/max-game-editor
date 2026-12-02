@@ -329,7 +329,8 @@ fn stage(
     mut maps: Query<&mut Visibility, With<MapRoot>>,
 ) {
     let active = staged(&editor);
-    let map = if active {
+    // the other stage hides the map as well
+    let map = if editor.staging() {
         Visibility::Hidden
     } else {
         Visibility::Inherited
@@ -664,7 +665,7 @@ fn dress_camera(
     mut cameras: Query<(Entity, &mut Camera, Has<AmbientLight>), With<ViewportCamera>>,
     mut store: ResMut<GizmoConfigStore>,
 ) {
-    let active = staged(&editor);
+    let active = editor.staging();
     for (entity, mut camera, lit) in &mut cameras {
         let dressed = matches!(camera.clear_color, ClearColorConfig::Custom(_));
         if active && !dressed {

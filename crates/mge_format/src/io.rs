@@ -15,6 +15,8 @@ pub enum DocumentKind {
     Material = 4,
     TerrainTile = 5,
     Collider = 6,
+    Lod = 7,
+    LodMeshes = 8,
 }
 
 #[derive(Debug, thiserror::Error)]

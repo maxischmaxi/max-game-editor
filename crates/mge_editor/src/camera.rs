@@ -194,7 +194,7 @@ fn measure(time: Res<Time<Real>>, mut editor: ResMut<Editor>, mut seen: Local<(f
 
 /// The grid plane is seen edge on in 2d, so it only shows in 3d.
 fn show_grid(editor: Res<Editor>, mut grid: Single<&mut Visibility, With<InfiniteGrid>>) {
-    let staged = editor.workspace == Workspace::Collider;
+    let staged = editor.staging();
     let wanted = if editor.settings.show_grid && editor.view_kind() == MapKind::D3 && !staged {
         Visibility::Inherited
     } else {
@@ -250,8 +250,8 @@ fn orbit(
     mut parked: Local<Option<OrbitCamera>>,
 ) {
     let (orbit, transform, projection) = &mut *camera;
-    // the collider stage turns around its model, the view of the map waits
-    let staged = editor.workspace == Workspace::Collider;
+    // a stage turns around its model, the view of the map waits
+    let staged = editor.staging();
     if staged && parked.is_none() {
         *parked = Some(orbit.clone());
         editor.focus_requested = true;
@@ -350,7 +350,11 @@ fn orbit(
 
     if std::mem::take(&mut editor.focus_requested) {
         if staged {
-            if let Some((center, size)) = editor.collider.frame() {
+            let frame = match editor.workspace {
+                Workspace::Lod => editor.lod.frame(),
+                _ => editor.collider.frame(),
+            };
+            if let Some((center, size)) = frame {
                 orbit.focus = center;
                 orbit.distance = size * 1.3;
             }

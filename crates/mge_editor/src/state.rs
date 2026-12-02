@@ -14,6 +14,7 @@ use crate::{
     collider::ColliderState,
     history::{Edit, ProjectEdit, ProjectHistory},
     import_plan::Plan,
+    lod::LodState,
     project::{MapDoc, Project},
     settings::Settings,
     terraform::Terraform,
@@ -49,6 +50,8 @@ pub struct Editor {
     /// Prefab that is edited instead of the active map.
     pub active_prefab: Option<usize>,
     pub show_colliders: bool,
+    /// Tints every model in the viewport by the detail level it is drawn with.
+    pub show_lod: bool,
     /// Tile the brush places, `None` while tiles are not painted.
     pub tile_brush: Option<u16>,
     pub palette: Option<Palette>,
@@ -63,6 +66,7 @@ pub struct Editor {
     pub workspace: Workspace,
     pub terraform: Terraform,
     pub collider: ColliderState,
+    pub lod: LodState,
     /// Collider component of the selection that the gizmo moves instead of the entity.
     pub sub_selection: Option<usize>,
     /// Inbox of the message log, moved into `messages` every frame.
@@ -289,6 +293,7 @@ impl Editor {
             active_map: 0,
             active_prefab: None,
             show_colliders: true,
+            show_lod: false,
             tile_brush: None,
             palette: None,
             selection: None,
@@ -324,6 +329,7 @@ impl Editor {
             workspace: Workspace::default(),
             terraform: Terraform::default(),
             collider: ColliderState::default(),
+            lod: LodState::default(),
             sub_selection: None,
         }
     }
@@ -338,8 +344,8 @@ impl Editor {
 
     /// Whether the edited document is shown with the 2d or the 3d camera.
     pub fn view_kind(&self) -> MapKind {
-        // the collider stage always shows a model
-        if self.workspace == Workspace::Collider {
+        // a stage always shows a model
+        if self.staging() {
             return MapKind::D3;
         }
         if self.active_prefab.is_none() {
@@ -681,12 +687,18 @@ impl Editor {
         if self.workspace == Workspace::Collider {
             return self.collider_doc().is_some_and(|doc| doc.can_undo());
         }
+        if self.workspace == Workspace::Lod {
+            return self.lod_doc().is_some_and(|doc| doc.can_undo());
+        }
         self.map().history.can_undo() || self.project_history.undo_stamp().is_some()
     }
 
     pub fn can_redo(&self) -> bool {
         if self.workspace == Workspace::Collider {
             return self.collider_doc().is_some_and(|doc| doc.can_redo());
+        }
+        if self.workspace == Workspace::Lod {
+            return self.lod_doc().is_some_and(|doc| doc.can_redo());
         }
         self.map().history.can_redo() || self.project_history.redo_stamp().is_some()
     }
@@ -699,6 +711,12 @@ impl Editor {
                 doc.undo();
             }
             self.collider.vertex = None;
+            return;
+        }
+        if self.workspace == Workspace::Lod {
+            if let Some(doc) = self.lod_doc_mut() {
+                doc.undo();
+            }
             return;
         }
         // a stroke that is still drawn becomes a step first
@@ -722,6 +740,12 @@ impl Editor {
                 doc.redo();
             }
             self.collider.vertex = None;
+            return;
+        }
+        if self.workspace == Workspace::Lod {
+            if let Some(doc) = self.lod_doc_mut() {
+                doc.redo();
+            }
             return;
         }
         self.end_stroke();
@@ -933,9 +957,9 @@ impl Editor {
     }
 
     /// Whether the viewport belongs to the terrain brushes.
-    /// Whether the collider workspace owns the viewport.
+    /// Whether a workspace that shows a single model owns the viewport.
     pub fn staging(&self) -> bool {
-        self.workspace == Workspace::Collider
+        matches!(self.workspace, Workspace::Collider | Workspace::Lod)
     }
 
     pub fn terraforming(&self) -> bool {

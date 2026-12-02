@@ -13,6 +13,7 @@ use mge_format::{
 
 use crate::assets::{Deps, MgeMap, MgeMaterial, MgePrefab, MgeWorld, color_of};
 use crate::components::*;
+use crate::lod::ModelLod;
 use crate::terrain::{MgeTerrain, TerrainTileEntity};
 use crate::{ActiveWorld, MgeSettings};
 
@@ -241,6 +242,13 @@ impl Spawner<'_, '_> {
                     def: layer.clone(),
                     tileset: tileset.clone(),
                 });
+            }
+            ComponentDef::Lod(lod) => {
+                if let Some(handle) = deps.lods.get(&lod.asset) {
+                    self.commands
+                        .entity(entity)
+                        .insert(ModelLod(handle.clone()));
+                }
             }
         }
     }
@@ -472,6 +480,7 @@ fn merge_deps(base: &Deps, extra: &Deps) -> Deps {
         tiles: merge(&base.tiles, &extra.tiles),
         images: merge(&base.images, &extra.images),
         colliders: merge(&base.colliders, &extra.colliders),
+        lods: merge(&base.lods, &extra.lods),
     }
 }
 

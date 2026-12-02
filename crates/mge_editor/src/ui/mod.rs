@@ -5,6 +5,7 @@ mod collider;
 mod hierarchy;
 mod import;
 mod inspector;
+mod lod;
 mod material;
 mod settings;
 mod terraform;
@@ -41,6 +42,8 @@ pub enum Tab {
     TerrainLayers,
     ColliderParts,
     ColliderSettings,
+    LodLevels,
+    LodSettings,
 }
 
 /// One layout of panels for every workspace.
@@ -49,6 +52,7 @@ struct Dock {
     scene: DockState<Tab>,
     terraform: DockState<Tab>,
     collider: DockState<Tab>,
+    lod: DockState<Tab>,
 }
 
 impl Default for Dock {
@@ -68,10 +72,16 @@ impl Default for Dock {
         let surface = collider.main_surface_mut();
         let [center, _] = surface.split_right(NodeIndex::root(), 0.74, vec![Tab::ColliderSettings]);
         surface.split_left(center, 0.24, vec![Tab::ColliderParts]);
+
+        let mut lod = DockState::new(vec![Tab::Viewport]);
+        let surface = lod.main_surface_mut();
+        let [center, _] = surface.split_right(NodeIndex::root(), 0.74, vec![Tab::LodSettings]);
+        surface.split_left(center, 0.24, vec![Tab::LodLevels]);
         Self {
             scene: state,
             terraform,
             collider,
+            lod,
         }
     }
 }
@@ -133,6 +143,7 @@ fn ui(
         Workspace::Scene => &mut dock.scene,
         Workspace::Terraform => &mut dock.terraform,
         Workspace::Collider => &mut dock.collider,
+        Workspace::Lod => &mut dock.lod,
     };
     DockArea::new(state)
         .style(theme::dock_style(root.style()))
@@ -249,6 +260,8 @@ impl TabViewer for Tabs<'_> {
             Tab::TerrainLayers => "Layers",
             Tab::ColliderParts => "Parts",
             Tab::ColliderSettings => "Collider",
+            Tab::LodLevels => "Levels",
+            Tab::LodSettings => "Level of Detail",
         }
         .into()
     }
@@ -275,6 +288,8 @@ impl TabViewer for Tabs<'_> {
             Tab::TerrainLayers => terraform::layers(ui, self.editor),
             Tab::ColliderParts => collider::parts(ui, self.editor),
             Tab::ColliderSettings => collider::settings(ui, self.editor),
+            Tab::LodLevels => lod::levels(ui, self.editor),
+            Tab::LodSettings => lod::settings(ui, self.editor),
         }
     }
 
@@ -608,6 +623,7 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoS
         set_snap(gizmo, &editor.settings, snap);
     }
     ui.checkbox(&mut editor.show_colliders, "Show Colliders");
+    ui.checkbox(&mut editor.show_lod, "Show Detail Levels");
     ui.checkbox(&mut editor.show_messages, "Messages");
     ui.separator();
     if item(ui, editor.selection.is_some(), "Focus Selection", "F") {
@@ -941,6 +957,8 @@ fn toolbar(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoSet
         theme::divider(ui);
         if editor.terraforming() {
             terraform::toolbar(ui, editor);
+        } else if editor.workspace == Workspace::Lod {
+            lod::toolbar(ui, editor);
         } else {
             scene_tools(ui, editor, gizmo);
         }
@@ -995,6 +1013,7 @@ fn scene_tools(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizm
         icon::BOUNDING_BOX,
         "Show colliders",
     );
+    theme::icon_toggle(ui, &mut editor.show_lod, icon::STACK, "Show detail levels");
 }
 
 /// Menu entries creating a new entity below `parent`.

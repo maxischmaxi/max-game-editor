@@ -12,7 +12,9 @@ use std::{
 };
 
 use bevy::prelude::*;
-use mge_format::{AssetRef, Document, MaterialDef, PrefabDef, References, StandardMaterialDef};
+use mge_format::{
+    AssetRef, Document, LodAssetDef, MaterialDef, PrefabDef, References, StandardMaterialDef,
+};
 use mge_runtime::texture::{TEXTURE_EXTENSION, bake_texture};
 
 use crate::{
@@ -187,6 +189,18 @@ pub fn export(project: &Project, target: &Path) -> Result<ExportReport> {
             exporter.document(&collider.path, collider.def.clone())?;
         }
     }
+    for lod in &project.lods {
+        if !used.contains(&lod.path) {
+            continue;
+        }
+        exporter.document(&lod.path, lod.def.clone())?;
+        if lod.def.has_generated() {
+            let meshes = LodAssetDef::meshes_path(&lod.path);
+            let file = target.join(meshes.as_str());
+            fs::write(file, lod.meshes.to_bytes()?)?;
+            exporter.report.files += 1;
+        }
+    }
 
     // text gltf files bring their buffers and textures along
     let mut files = exporter.raw.clone();
@@ -302,6 +316,67 @@ mod tests {
         let map = MapDef::from_bytes(&fs::read(target.join(map.as_str())).unwrap()).unwrap();
         assert_eq!(map, editor.map().def);
         assert!(target.join(material.to_binary().as_str()).exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn detail_levels_are_exported_with_their_geometry() {
+        use mge_format::{LodDef, LodLevelDef, LodMeshesDef, LodSource, ModelDef};
+
+        let base = std::env::temp_dir().join(format!("mge_export_lod_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (root, target) = (base.join("project"), base.join("out"));
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        fs::create_dir_all(root.join("models")).unwrap();
+        fs::write(root.join("models/tree.glb"), b"tree").unwrap();
+        let model = AssetRef::new("models/tree.glb");
+        let path = LodAssetDef::path_for(&model);
+        let index = editor.project.lod(&path, &model, 0);
+        editor.project.lods[index].def.levels = vec![LodLevelDef {
+            distance: 10.0,
+            source: LodSource::Auto(Default::default()),
+        }];
+        editor.project.lods[index].meshes = LodMeshesDef {
+            levels: vec![Vec::new()],
+            ..Default::default()
+        };
+        // a second file nothing points at stays behind
+        let other = AssetRef::new("models/rock.glb");
+        editor
+            .project
+            .lod(&LodAssetDef::path_for(&other), &other, 0);
+        editor.add_entity(
+            "tree",
+            None,
+            vec![
+                ComponentDef::Model(ModelDef {
+                    source: model,
+                    scene: 0,
+                }),
+                ComponentDef::Lod(LodDef {
+                    asset: path.clone(),
+                }),
+            ],
+        );
+
+        export(&editor.project, &target).unwrap();
+        let lod = fs::read(target.join("models/tree.lod.bin")).unwrap();
+        assert_eq!(LodAssetDef::from_bytes(&lod).unwrap().levels.len(), 1);
+        let meshes = fs::read(target.join("models/tree.lodmesh.bin")).unwrap();
+        assert_eq!(LodMeshesDef::from_bytes(&meshes).unwrap().levels.len(), 1);
+        assert!(target.join("models/tree.glb").exists());
+        assert!(!target.join("models/rock.lod.bin").exists());
+        // the map points at the binary file
+        let map = editor.project.maps[0].path.to_binary();
+        let map = MapDef::from_bytes(&fs::read(target.join(map.as_str())).unwrap()).unwrap();
+        let tree = map.entities.iter().find(|entity| entity.name == "tree");
+        assert!(
+            tree.unwrap()
+                .components
+                .contains(&ComponentDef::Lod(LodDef {
+                    asset: path.to_binary(),
+                }))
+        );
         let _ = fs::remove_dir_all(&base);
     }
 

@@ -210,7 +210,9 @@ fn add_colliders(
             Built::Collider(collider) => entity.insert((collider, layers, density)),
             Built::FromMesh(constructor) => entity.insert((constructor, layers, density)),
             Built::FromScene(constructor) => {
-                let mut hierarchy = ColliderConstructorHierarchy::new(constructor);
+                // generated detail levels share the collider of the original
+                let mut hierarchy = ColliderConstructorHierarchy::new(constructor)
+                    .without_constructor_for_name(crate::lod::LOD_MESH_NAME);
                 hierarchy.default_layers = layers;
                 hierarchy.default_density = density;
                 entity.insert(hierarchy)

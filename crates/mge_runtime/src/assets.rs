@@ -13,6 +13,7 @@ use mge_format::{
 };
 use thiserror::Error;
 
+use crate::lod::MgeLod;
 use crate::paths::{resolve, world_root};
 use crate::shader_material::{MgeShaderExt, MgeShaderMaterial, TEXTURE_SLOTS};
 
@@ -83,6 +84,7 @@ pub struct Deps {
     pub prefabs: HashMap<AssetRef, Handle<MgePrefab>>,
     pub images: HashMap<AssetRef, Handle<Image>>,
     pub colliders: HashMap<AssetRef, Handle<MgeCollider>>,
+    pub lods: HashMap<AssetRef, Handle<MgeLod>>,
     /// Terrain tiles by their coordinate.
     pub tiles: HashMap<IVec2, Handle<MgeTerrainTile>>,
 }
@@ -114,6 +116,7 @@ impl Deps {
         let images = self.images.values().map(|handle| handle.id().untyped());
         let tiles = self.tiles.values().map(|handle| handle.id().untyped());
         let colliders = self.colliders.values().map(|handle| handle.id().untyped());
+        let lods = self.lods.values().map(|handle| handle.id().untyped());
         scenes
             .chain(meshes)
             .chain(materials)
@@ -121,6 +124,7 @@ impl Deps {
             .chain(images)
             .chain(tiles)
             .chain(colliders)
+            .chain(lods)
     }
 
     /// Loads the tiles of a terrain and everything its layers and scatter kinds use.
@@ -249,6 +253,12 @@ impl Deps {
                         });
                 }
             }
+            ComponentDef::Lod(lod) if lod.asset.as_str().is_empty() => {}
+            ComponentDef::Lod(lod) => {
+                self.lods
+                    .entry(lod.asset.clone())
+                    .or_insert_with(|| ctx.load_dep(resolve(root, &lod.asset)));
+            }
             ComponentDef::Light(_) | ComponentDef::Camera(_) | ComponentDef::RigidBody(_) => {}
         }
     }
@@ -283,7 +293,7 @@ pub enum MgeLoadError {
     Texture,
 }
 
-async fn read_document<D: Document>(reader: &mut dyn Reader) -> Result<D, MgeLoadError> {
+pub(crate) async fn read_document<D: Document>(reader: &mut dyn Reader) -> Result<D, MgeLoadError> {
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes).await?;
     Ok(D::decode(&bytes)?)
