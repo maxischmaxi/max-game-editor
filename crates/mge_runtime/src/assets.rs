@@ -279,6 +279,8 @@ pub enum MgeLoadError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Format(#[from] FormatError),
+    #[error("texture file is damaged")]
+    Texture,
 }
 
 async fn read_document<D: Document>(reader: &mut dyn Reader) -> Result<D, MgeLoadError> {
@@ -587,6 +589,13 @@ fn load_texture(
     root: &AssetPath<'static>,
     ctx: &mut LoadContext<'_>,
 ) -> Handle<Image> {
+    // baked textures carry color space, sampler and mip chain themselves
+    if texture
+        .as_str()
+        .ends_with(&format!(".{}", crate::texture::TEXTURE_EXTENSION))
+    {
+        return ctx.load(resolve(root, texture));
+    }
     ctx.load_builder()
         .with_settings(move |settings: &mut ImageLoaderSettings| {
             settings.is_srgb = is_srgb;

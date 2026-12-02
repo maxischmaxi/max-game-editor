@@ -56,6 +56,8 @@ pub struct Editor {
     pub sync: Sync,
     /// Entities the preview patches in place on `Sync::Entities`.
     pub patched: Vec<EntityId>,
+    /// Tile cells the preview has to take over from the document.
+    pub tile_cells: Vec<(EntityId, IVec2)>,
     /// The terrain of the preview has to be set up again, its tiles stay.
     pub terrain_changed: bool,
     pub workspace: Workspace,
@@ -292,6 +294,7 @@ impl Editor {
             selection: None,
             sync: Sync::Rebuild,
             patched: Vec::new(),
+            tile_cells: Vec::new(),
             terrain_changed: false,
             status: String::new(),
             messages: Vec::new(),
@@ -384,21 +387,19 @@ impl Editor {
 
     /// Places a tile on the selected layer.
     pub fn paint_tile(&mut self, cell: IVec2, tile: u16) {
-        let Some(mut entity) = self.selection.and_then(|id| self.entity(id)).cloned() else {
+        let Some(entity) = self.selection else {
             return;
         };
-        let changed = entity
-            .components
-            .iter_mut()
-            .any(|component| match component {
-                ComponentDef::TilemapLayer(layer) => layer.set_tile(cell, tile),
-                _ => false,
-            });
-        if changed {
-            // the spawned layer is patched, a stroke must not respawn the map
-            let pending = self.sync;
-            self.set_entity(entity, true);
-            self.sync = pending.max(Sync::Tiles);
+        let Some(before) = self
+            .selected_layer()
+            .filter(|layer| layer.chunk_size > 0)
+            .map(|layer| layer.tile(cell))
+        else {
+            return;
+        };
+        if before != tile {
+            let cells = vec![(cell, before, tile)];
+            self.apply(Edit::Tiles { entity, cells }, true);
         }
     }
 
@@ -638,6 +639,13 @@ impl Editor {
         if edit.terrain_only() {
             // the terrain is patched, the entities of the map stay
             self.terrain_changed = true;
+            return;
+        }
+        if let Edit::Tiles { entity, cells } = edit {
+            // the spawned layer gets the same cells, a stroke must not respawn the map
+            let cells = cells.iter().map(|(cell, ..)| (*entity, *cell));
+            self.tile_cells.extend(cells);
+            self.sync = self.sync.max(Sync::Tiles);
             return;
         }
         let sync = if edit.transform_only() {

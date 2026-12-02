@@ -17,6 +17,44 @@ use mge_runtime::{TEMPLATE_SHADER, terrain::TerrainField};
 
 use crate::history::History;
 
+const MODEL_EXTENSIONS: [&str; 2] = ["glb", "gltf"];
+const IMAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "webp", "ktx2", "hdr", "exr"];
+const SHADER_EXTENSIONS: [&str; 2] = ["wesl", "wgsl"];
+
+fn has_extension(file: &str, extensions: &[&str]) -> bool {
+    file.rsplit_once('.').is_some_and(|(_, extension)| {
+        extensions
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(extension))
+    })
+}
+
+pub fn is_model(file: &str) -> bool {
+    has_extension(file, &MODEL_EXTENSIONS)
+}
+
+/// Project files a picker offers, by kind.
+#[derive(Debug, Default)]
+pub struct AssetKinds {
+    pub models: Vec<String>,
+    pub images: Vec<String>,
+    pub shaders: Vec<String>,
+}
+
+impl AssetKinds {
+    fn of(files: &[String]) -> Self {
+        let pick = |extensions: &[&str]| {
+            let files = files.iter().filter(|file| has_extension(file, extensions));
+            files.cloned().collect()
+        };
+        Self {
+            models: pick(&MODEL_EXTENSIONS),
+            images: pick(&IMAGE_EXTENSIONS),
+            shaders: pick(&SHADER_EXTENSIONS),
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const WORLD_EXTENSION: &str = ".world.ron";
@@ -225,6 +263,8 @@ pub struct Project {
     pub colliders: Vec<ColliderDoc>,
     /// Files below `assets`, relative to `root`.
     pub assets: Vec<String>,
+    /// The same files by kind, the pickers read them every frame.
+    pub kinds: AssetKinds,
     pub world_dirty: bool,
 }
 
@@ -303,6 +343,7 @@ impl Project {
             materials,
             colliders: Vec::new(),
             assets: Vec::new(),
+            kinds: AssetKinds::default(),
             world_dirty: false,
         };
         if project.maps.is_empty() {
@@ -333,6 +374,7 @@ impl Project {
             materials: Vec::new(),
             colliders: Vec::new(),
             assets: Vec::new(),
+            kinds: AssetKinds::default(),
             world_dirty: true,
         };
         project.add_map(MapKind::D3);
@@ -606,6 +648,7 @@ impl Project {
         }
         fs::remove_file(self.root.join(file))?;
         self.assets.retain(|other| other != file);
+        self.kinds = AssetKinds::of(&self.assets);
         Ok(())
     }
 
@@ -818,6 +861,7 @@ impl Project {
             .into_iter()
             .partition(|file| file.ends_with(COLLIDER_EXTENSION));
         self.assets = files;
+        self.kinds = AssetKinds::of(&self.assets);
         for file in colliders {
             if self.colliders.iter().any(|doc| doc.path.as_str() == file) {
                 continue;

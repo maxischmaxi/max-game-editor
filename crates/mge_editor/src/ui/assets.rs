@@ -99,7 +99,8 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         ui.columns(3, |columns| {
             let ui = &mut columns[0];
             theme::section(ui, "Materials");
-            for (index, material) in editor.project.materials.iter().enumerate() {
+            theme::rows(ui, editor.project.materials.len(), |ui, index| {
+                let material = &editor.project.materials[index];
                 let selected = editor.selected_material == Some(index);
                 let kind = match material.def {
                     MaterialDef::Custom(_) => icon::CODE,
@@ -107,7 +108,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                 };
                 let here = |target: &RenameTarget| *target == RenameTarget::Material(index);
                 if super::rename_field(ui, &mut rename, here, 0, &mut renamed) {
-                    continue;
+                    return;
                 }
                 let apply = has_mesh.then_some((icon::PAINT_BRUSH, "Apply to the selection"));
                 let (row, extra, delete) = entry(ui, selected, kind, &material.name, apply);
@@ -145,17 +146,18 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                         action = Some(Action::Delete(Doomed::Material(index)));
                     }
                 });
-            }
+            });
             if editor.project.materials.is_empty() {
                 ui.weak("No materials yet");
             }
 
             let ui = &mut columns[1];
             theme::section(ui, "Prefabs");
-            for (index, prefab) in editor.project.prefabs.iter().enumerate() {
+            theme::rows(ui, editor.project.prefabs.len(), |ui, index| {
+                let prefab = &editor.project.prefabs[index];
                 let here = |target: &RenameTarget| *target == RenameTarget::Prefab(index);
                 if super::rename_field(ui, &mut rename, here, 0, &mut renamed) {
-                    continue;
+                    return;
                 }
                 let edited = editor.active_prefab == Some(index);
                 let label = super::map_label(&prefab.name, prefab.dirty);
@@ -188,18 +190,19 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                         action = Some(Action::Delete(Doomed::Prefab(index)));
                     }
                 });
-            }
+            });
             if editor.project.prefabs.is_empty() {
                 ui.weak("No prefabs yet");
             }
 
             let ui = &mut columns[2];
             theme::section(ui, "Files");
-            for file in &editor.project.assets {
+            theme::rows(ui, editor.project.assets.len(), |ui, index| {
+                let file = &editor.project.assets[index];
                 let here =
                     |target: &RenameTarget| matches!(target, RenameTarget::File(f) if f == file);
                 if super::rename_field(ui, &mut rename, here, 0, &mut renamed) {
-                    continue;
+                    return;
                 }
                 let name = file.strip_prefix("assets/").unwrap_or(file);
                 let place = is_model(file).then_some((icon::PLUS, "Place in the map"));
@@ -225,7 +228,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                         action = Some(Action::Delete(Doomed::File(file.clone())));
                     }
                 });
-            }
+            });
             if editor.project.assets.is_empty() {
                 ui.weak("No files yet");
             }
@@ -334,11 +337,6 @@ fn entry(
     extra: Option<(&str, &str)>,
 ) -> (egui::Response, bool, bool) {
     let size = egui::vec2(ui.available_width(), theme::CONTROL);
-    // rows scrolled out of view only take their space
-    if !ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, size)) {
-        let (_, row) = ui.allocate_exact_size(size, egui::Sense::hover());
-        return (row, false, false);
-    }
     let layout = egui::Layout::right_to_left(egui::Align::Center);
     ui.allocate_ui_with_layout(size, layout, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;

@@ -547,6 +547,30 @@ pub fn list_row(ui: &mut Ui, selected: bool, depth: usize, icon: &str, text: &st
     list_row_detail(ui, selected, depth, icon, text, "", false)
 }
 
+/// Draws the rows of a long list that are in view, each [`CONTROL`] high.
+/// The others only take their space, in one block above and one below.
+pub fn rows(ui: &mut Ui, count: usize, mut row: impl FnMut(&mut Ui, usize)) {
+    let gap = ui.spacing().item_spacing.y;
+    let step = CONTROL + gap;
+    let (top, width) = (ui.cursor().top(), ui.available_width());
+    let clip = ui.clip_rect();
+    let index = |y: f32| ((y - top) / step).max(0.0);
+    let first = (index(clip.top()).floor() as usize).min(count);
+    let last = (index(clip.bottom()).ceil() as usize).clamp(first, count);
+    let skip = |ui: &mut Ui, rows: usize| {
+        if rows > 0 {
+            ui.allocate_space(Vec2::new(width, rows as f32 * step - gap));
+        }
+    };
+    skip(ui, first);
+    for index in first..last {
+        let (_, rect) = ui.allocate_space(Vec2::new(width, CONTROL));
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(index));
+        row(&mut ui, index);
+    }
+    skip(ui, count - last);
+}
+
 /// A [`list_row`] with a quiet note at its right end. `dim` greys the row out.
 pub fn list_row_detail(
     ui: &mut Ui,

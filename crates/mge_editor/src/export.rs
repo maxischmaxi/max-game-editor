@@ -12,7 +12,8 @@ use std::{
 };
 
 use bevy::prelude::*;
-use mge_format::{AssetRef, Document, PrefabDef, References};
+use mge_format::{AssetRef, Document, MaterialDef, PrefabDef, References, StandardMaterialDef};
+use mge_runtime::texture::{TEXTURE_EXTENSION, bake_texture};
 
 use crate::{
     project::{Project, Result, gltf_uris, same_file},
@@ -44,6 +45,8 @@ struct Exporter<'a> {
     root: &'a Path,
     target: &'a Path,
     raw: BTreeSet<String>,
+    /// Textures written with their mip chain, they have no source to copy.
+    baked: BTreeSet<String>,
     report: ExportReport,
 }
 
@@ -53,7 +56,7 @@ impl Exporter<'_> {
         def.visit_refs(&mut |reference| {
             if reference.is_document() {
                 *reference = reference.to_binary();
-            } else {
+            } else if !self.baked.contains(&reference.0) {
                 self.raw.insert(reference.0.clone());
             }
         });
@@ -63,6 +66,60 @@ impl Exporter<'_> {
         }
         fs::write(file, def.to_bytes()?)?;
         self.report.documents += 1;
+        Ok(())
+    }
+
+    /// Points the textures of a material at files that hold their mip chain.
+    ///
+    /// Sources that are not plain 8 bit color images keep their reference.
+    fn bake_textures(&mut self, def: &mut StandardMaterialDef) -> Result<()> {
+        let slots = [
+            (&mut def.base_color_texture, true),
+            (&mut def.emissive_texture, true),
+            (&mut def.metallic_roughness_texture, false),
+            (&mut def.normal_map_texture, false),
+            (&mut def.occlusion_texture, false),
+            (&mut def.detail.color_texture, true),
+            (&mut def.detail.normal_texture, false),
+        ];
+        for (slot, srgb) in slots {
+            let Some(texture) = slot else {
+                continue;
+            };
+            // the same file can be color in one material and data in another
+            let space = if srgb { "srgb" } else { "linear" };
+            let baked = Path::new(texture.as_str())
+                .with_extension(format!("{space}.{TEXTURE_EXTENSION}"))
+                .to_string_lossy()
+                .replace('\\', "/");
+            if !self.baked.contains(&baked) {
+                let inside = Path::new(texture.as_str())
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(_)));
+                let Some(file) = inside
+                    .then(|| image::open(self.root.join(texture.as_str())).ok())
+                    .flatten()
+                    .and_then(|source| match source {
+                        image::DynamicImage::ImageRgb8(_) | image::DynamicImage::ImageRgba8(_) => {
+                            let pixels = source.into_rgba8();
+                            let (width, height) = pixels.dimensions();
+                            bake_texture(pixels.into_raw(), width, height, srgb)
+                        }
+                        _ => None,
+                    })
+                else {
+                    continue;
+                };
+                let target = self.target.join(&baked);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(target, file)?;
+                self.report.files += 1;
+                self.baked.insert(baked.clone());
+            }
+            *texture = AssetRef::new(&baked);
+        }
         Ok(())
     }
 
@@ -95,6 +152,7 @@ pub fn export(project: &Project, target: &Path) -> Result<ExportReport> {
         root: &project.root,
         target,
         raw: BTreeSet::new(),
+        baked: BTreeSet::new(),
         report: ExportReport::default(),
     };
     exporter.document(&AssetRef::new(&project.world_file), project.world.clone())?;
@@ -113,7 +171,12 @@ pub fn export(project: &Project, target: &Path) -> Result<ExportReport> {
         exporter.document(&prefab.path, def)?;
     }
     for material in &project.materials {
-        exporter.document(&material.path, material.def.clone())?;
+        let mut def = material.def.clone();
+        exporter.bake_textures(match &mut def {
+            MaterialDef::Standard(standard) => standard,
+            MaterialDef::Custom(custom) => &mut custom.base,
+        })?;
+        exporter.document(&material.path, def)?;
     }
     let mut used = BTreeSet::new();
     for doc in project.maps.iter().chain(&project.prefabs) {
@@ -239,6 +302,56 @@ mod tests {
         let map = MapDef::from_bytes(&fs::read(target.join(map.as_str())).unwrap()).unwrap();
         assert_eq!(map, editor.map().def);
         assert!(target.join(material.to_binary().as_str()).exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn material_textures_are_baked_with_their_mip_chain() {
+        let base = std::env::temp_dir().join(format!("mge_export_bake_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (root, target) = (base.join("project"), base.join("out"));
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        fs::create_dir_all(root.join("textures")).unwrap();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 100, 50, 255]))
+            .save(root.join("textures/rock.png"))
+            .unwrap();
+        fs::write(root.join("textures/broken.png"), b"broken").unwrap();
+        let texture = Some(AssetRef::new("textures/rock.png"));
+        let def = MaterialDef::Standard(StandardMaterialDef {
+            base_color_texture: texture.clone(),
+            normal_map_texture: texture,
+            occlusion_texture: Some(AssetRef::new("textures/broken.png")),
+            ..Default::default()
+        });
+        let material = editor.project.add_material(def).unwrap();
+        let material = editor.project.materials[material].path.clone();
+
+        let report = export(&editor.project, &target).unwrap();
+        // two bakes and the file that could not be read
+        assert_eq!(report.files, 3);
+        assert!(!target.join("textures/rock.png").exists());
+        assert!(target.join("textures/broken.png").exists());
+        let color = fs::read(target.join("textures/rock.srgb.mgetex")).unwrap();
+        let image = mge_runtime::texture::read_texture(&color).unwrap();
+        assert_eq!(image.texture_descriptor.mip_level_count, 3);
+        assert!(target.join("textures/rock.linear.mgetex").exists());
+
+        let bytes = fs::read(target.join(material.to_binary().as_str())).unwrap();
+        let MaterialDef::Standard(def) = MaterialDef::from_bytes(&bytes).unwrap() else {
+            panic!("not a standard material");
+        };
+        assert_eq!(
+            def.base_color_texture,
+            Some(AssetRef::new("textures/rock.srgb.mgetex"))
+        );
+        assert_eq!(
+            def.normal_map_texture,
+            Some(AssetRef::new("textures/rock.linear.mgetex"))
+        );
+        assert_eq!(
+            def.occlusion_texture,
+            Some(AssetRef::new("textures/broken.png"))
+        );
         let _ = fs::remove_dir_all(&base);
     }
 }

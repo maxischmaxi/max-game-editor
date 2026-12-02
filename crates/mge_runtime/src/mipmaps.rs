@@ -142,7 +142,7 @@ fn mip_source(image: &Image) -> Option<(Vec<u8>, u32, u32, bool)> {
         .then(|| (data.clone(), size.width, size.height, srgb))
 }
 
-fn mip_levels(width: u32, height: u32) -> u32 {
+pub(crate) fn mip_levels(width: u32, height: u32) -> u32 {
     32 - width.max(height).leading_zeros()
 }
 

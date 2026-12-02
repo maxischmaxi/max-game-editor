@@ -198,28 +198,29 @@ fn sync_preview(
             }
         }
     }
-    match sync {
-        Sync::None => {}
-        Sync::Tiles => {
-            for entity in &editor.map().def.entities {
-                let def = entity
+    let cells = std::mem::take(&mut editor.tile_cells);
+    if sync != Sync::Rebuild {
+        for (id, cell) in cells {
+            let tile = editor.entity(id).and_then(|entity| {
+                entity
                     .components
                     .iter()
                     .find_map(|component| match component {
-                        ComponentDef::TilemapLayer(layer) => Some(layer),
+                        ComponentDef::TilemapLayer(layer) => Some(layer.tile(cell)),
                         _ => None,
-                    });
-                if let Some(def) = def
-                    && let Some(mut layer) = index
-                        .0
-                        .get(&entity.id)
-                        .and_then(|live| layers.get_mut(*live).ok())
-                    && layer.def != *def
-                {
-                    layer.def = def.clone();
-                }
+                    })
+            });
+            if let Some(tile) = tile
+                && let Some(mut layer) =
+                    index.0.get(&id).and_then(|live| layers.get_mut(*live).ok())
+                && layer.bypass_change_detection().def.set_tile(cell, tile)
+            {
+                layer.set_changed();
             }
         }
+    }
+    match sync {
+        Sync::None | Sync::Tiles => {}
         Sync::Transforms | Sync::Entities => {
             let patched = std::mem::take(&mut editor.patched);
             for entity in &editor.map().def.entities {

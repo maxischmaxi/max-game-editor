@@ -1,18 +1,21 @@
 //! Keeps the tile entities of a spawned terrain in line with its tile assets.
 
-use bevy::asset::AssetId;
+use bevy::asset::{AssetId, LoadState, UntypedAssetId};
 use bevy::camera::visibility::VisibilityRange;
 use bevy::ecs::system::SystemParam;
+use bevy::mesh::morph::{MeshMorphWeights, MorphWeights};
+use bevy::mesh::skinning::SkinnedMesh;
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::world_serialization::{WorldAsset, WorldAssetRoot};
-use mge_format::{ScatterInstance, TerrainDef, TerrainTile};
+use mge_format::{ComponentDef, ScatterInstance, TerrainDef, TerrainTile};
 
 use super::field::march;
 use super::material::TerrainLook;
 use super::mesh::{TileLayout, build_tile_mesh};
 use crate::assets::{Deps, MgeMaterial, MgePrefab, MgeTerrainTile};
 use crate::components::PrefabRoot;
+use crate::spawn::transform_of;
 
 /// Detail levels of a tile, each one halves the resolution.
 pub const TERRAIN_LODS: usize = 3;
@@ -160,6 +163,8 @@ pub struct TerrainScatter {
     objects: Vec<Transform>,
     /// The spawned objects, in the order of `objects`.
     live: Vec<Entity>,
+    /// How an object is spawned, known once the source is loaded.
+    flat: Option<Flat>,
 }
 
 impl TerrainScatter {
@@ -204,7 +209,13 @@ fn stream_scatter(
     mut commands: Commands,
     cameras: Query<&GlobalTransform, With<Camera3d>>,
     mut holders: Query<(Entity, &mut TerrainScatter, Ref<GlobalTransform>)>,
+    sources: FlatSources,
+    mut known: Local<HashMap<UntypedAssetId, Flat>>,
 ) {
+    // a reloaded source may flatten differently
+    if sources.changed() {
+        known.clear();
+    }
     let mut budget = SCATTER_BUDGET;
     for (holder, mut scatter, transform) in &mut holders {
         let complete = scatter.live.len() == scatter.objects.len();
@@ -246,21 +257,214 @@ fn stream_scatter(
             source,
             objects,
             live,
+            flat,
             ..
         } = &mut *scatter;
+        if flat.is_none() {
+            *flat = sources.flatten(source, &mut known);
+        }
+        // the source is still loading
+        let Some(flat) = flat else {
+            continue;
+        };
         let from = live.len();
         let count = (objects.len() - from).min(budget);
         budget -= count;
         for transform in &objects[from..from + count] {
-            let mut object = commands.spawn((*transform, Visibility::default(), ChildOf(holder)));
-            match source {
-                ScatterSource::Prefab(prefab) => object.insert(PrefabRoot(prefab.clone())),
-                ScatterSource::Model(model) => object.insert(WorldAssetRoot(model.clone())),
-                ScatterSource::Missing => &mut object,
+            let mut object = commands.spawn((
+                flat.root(*transform),
+                Visibility::default(),
+                ChildOf(holder),
+            ));
+            match (&*flat, &*source) {
+                (Flat::Parts(parts), _) => match parts.as_slice() {
+                    [(mesh, material, _)] => {
+                        object.insert((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
+                    }
+                    parts => {
+                        object.with_children(|children| {
+                            for (mesh, material, local) in parts {
+                                children.spawn((
+                                    Mesh3d(mesh.clone()),
+                                    MeshMaterial3d(material.clone()),
+                                    *local,
+                                ));
+                            }
+                        });
+                    }
+                },
+                (Flat::Whole, ScatterSource::Prefab(prefab)) => {
+                    object.insert(PrefabRoot(prefab.clone()));
+                }
+                (Flat::Whole, ScatterSource::Model(model)) => {
+                    object.insert(WorldAssetRoot(model.clone()));
+                }
+                (Flat::Whole, ScatterSource::Missing) => {}
             };
             live.push(object.id());
         }
     }
+}
+
+/// A mesh of a scatter source with its place below the object.
+type FlatPart = (Handle<Mesh>, Handle<StandardMaterial>, Transform);
+
+/// How the objects of a scatter kind are spawned.
+#[derive(Debug, Clone)]
+enum Flat {
+    /// The source needs its scene or prefab, one instance per object.
+    Whole,
+    /// Only static meshes, spawned directly so equal ones are drawn in batches.
+    Parts(Vec<FlatPart>),
+}
+
+impl Flat {
+    /// Transform of the entity of an object, a single mesh sits on it directly.
+    fn root(&self, object: Transform) -> Transform {
+        match self {
+            Flat::Parts(parts) if parts.len() == 1 => object * parts[0].2,
+            _ => object,
+        }
+    }
+}
+
+#[derive(SystemParam)]
+struct FlatSources<'w> {
+    server: Res<'w, AssetServer>,
+    /// Missing in apps without scenes.
+    models: Option<Res<'w, Assets<WorldAsset>>>,
+    prefabs: Res<'w, Assets<MgePrefab>>,
+}
+
+impl FlatSources<'_> {
+    fn changed(&self) -> bool {
+        self.prefabs.is_changed()
+            || self
+                .models
+                .as_ref()
+                .is_some_and(|models| models.is_changed())
+    }
+
+    /// None while the source is still loading.
+    fn flatten(
+        &self,
+        source: &ScatterSource,
+        known: &mut HashMap<UntypedAssetId, Flat>,
+    ) -> Option<Flat> {
+        let id = match source {
+            ScatterSource::Missing => return Some(Flat::Whole),
+            ScatterSource::Prefab(prefab) => prefab.id().untyped(),
+            ScatterSource::Model(model) => model.id().untyped(),
+        };
+        if let Some(flat) = known.get(&id) {
+            return Some(flat.clone());
+        }
+        let parts = match source {
+            ScatterSource::Missing => None,
+            ScatterSource::Model(model) => self.model(model)?,
+            ScatterSource::Prefab(prefab) => self.prefab(prefab)?,
+        };
+        let flat = match parts {
+            Some(parts) => Flat::Parts(parts),
+            None => Flat::Whole,
+        };
+        known.insert(id, flat.clone());
+        Some(flat)
+    }
+
+    /// Outer none: not loaded yet. Inner none: cannot be flattened.
+    fn model(&self, model: &Handle<WorldAsset>) -> Option<Option<Vec<FlatPart>>> {
+        let Some(models) = &self.models else {
+            return Some(None);
+        };
+        match models.get(model) {
+            Some(scene) => Some(flat_scene(&scene.world)),
+            None => self.gone(model.id().untyped()),
+        }
+    }
+
+    fn prefab(&self, prefab: &Handle<MgePrefab>) -> Option<Option<Vec<FlatPart>>> {
+        let Some(prefab) = self.prefabs.get(prefab) else {
+            return self.gone(prefab.id().untyped());
+        };
+        let entities = &prefab.def.entities;
+        let mut parts = Vec::new();
+        for entity in entities {
+            if !entity.tags.is_empty() || !entity.properties.is_empty() {
+                return Some(None);
+            }
+            // place of the entity below the prefab root
+            let mut place = transform_of(&entity.transform);
+            let (mut parent, mut depth) = (entity.parent, 0);
+            while let Some(above) = parent
+                .and_then(|parent| entities.iter().find(|other| other.id == parent))
+                .filter(|_| depth < 64)
+            {
+                place = transform_of(&above.transform) * place;
+                parent = above.parent;
+                depth += 1;
+            }
+            for component in &entity.components {
+                let ComponentDef::Model(model) = component else {
+                    return Some(None);
+                };
+                let Some(scene) = prefab.deps.scenes.get(&(model.source.clone(), model.scene))
+                else {
+                    return Some(None);
+                };
+                let Some(scene) = self.model(scene)? else {
+                    return Some(None);
+                };
+                parts.extend(
+                    scene
+                        .into_iter()
+                        .map(|(mesh, material, local)| (mesh, material, place * local)),
+                );
+            }
+        }
+        Some((!parts.is_empty()).then_some(parts))
+    }
+
+    /// A source that failed to load is spawned as it is, others are waited for.
+    fn gone(&self, id: UntypedAssetId) -> Option<Option<Vec<FlatPart>>> {
+        let loading = matches!(self.server.get_load_state(id), Some(LoadState::Loading));
+        (!loading).then_some(None)
+    }
+}
+
+/// The meshes of a scene, if it holds nothing that needs the scene itself.
+fn flat_scene(world: &World) -> Option<Vec<FlatPart>> {
+    fn any<C: Component>(world: &World) -> bool {
+        world
+            .try_query::<&C>()
+            .is_some_and(|mut query| query.iter(world).next().is_some())
+    }
+    if any::<SkinnedMesh>(world)
+        || any::<MorphWeights>(world)
+        || any::<MeshMorphWeights>(world)
+        || any::<PointLight>(world)
+        || any::<SpotLight>(world)
+        || any::<DirectionalLight>(world)
+        || any::<Camera>(world)
+    {
+        return None;
+    }
+    let mut meshes =
+        world.try_query::<(Entity, &Mesh3d, Option<&MeshMaterial3d<StandardMaterial>>)>()?;
+    let mut places = world.try_query::<(&Transform, Option<&ChildOf>)>()?;
+    let mut parts = Vec::new();
+    for (entity, mesh, material) in meshes.iter(world) {
+        let material = material?;
+        let mut place = Transform::IDENTITY;
+        let (mut at, mut depth) = (Some(entity), 0);
+        while let Some((transform, parent)) = at.and_then(|at| places.get(world, at).ok()) {
+            place = *transform * place;
+            at = parent.map(ChildOf::parent).filter(|_| depth < 64);
+            depth += 1;
+        }
+        parts.push((mesh.0.clone(), material.0.clone(), place));
+    }
+    (!parts.is_empty()).then_some(parts)
 }
 
 /// Height and normal of a tile at a position measured from its corner, holes ignored.
@@ -347,7 +551,11 @@ fn place_scatter(
             }
             for (index, entity) in scatter.live.iter().enumerate() {
                 if scatter.objects[index] != objects[index] {
-                    commands.entity(*entity).insert(objects[index]);
+                    let transform = scatter
+                        .flat
+                        .as_ref()
+                        .map_or(objects[index], |flat| flat.root(objects[index]));
+                    commands.entity(*entity).insert(transform);
                 }
             }
             scatter.objects = objects;
@@ -366,6 +574,7 @@ fn place_scatter(
                     source: look.source.clone(),
                     objects,
                     live: Vec::new(),
+                    flat: None,
                 },
                 ChildOf(state.entity),
             ))
@@ -689,5 +898,33 @@ impl Terrain<'_, '_> {
             step,
             max_distance,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_static_scene_is_flattened_and_a_skinned_one_is_not() {
+        let mut world = World::new();
+        let root = world.spawn(Transform::from_xyz(1.0, 0.0, 0.0)).id();
+        world.spawn((
+            Mesh3d(Handle::default()),
+            MeshMaterial3d::<StandardMaterial>(Handle::default()),
+            Transform::from_xyz(0.0, 2.0, 0.0),
+            ChildOf(root),
+        ));
+        let parts = flat_scene(&world).unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].2.translation, Vec3::new(1.0, 2.0, 0.0));
+        let flat = Flat::Parts(parts);
+        assert_eq!(
+            flat.root(Transform::from_xyz(0.0, 0.0, 5.0)).translation,
+            Vec3::new(1.0, 2.0, 5.0)
+        );
+
+        world.spawn(PointLight::default());
+        assert!(flat_scene(&world).is_none());
     }
 }

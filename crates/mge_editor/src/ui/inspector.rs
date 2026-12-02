@@ -19,24 +19,11 @@ use crate::{
     theme,
 };
 
-const MODEL_EXTENSIONS: [&str; 2] = ["glb", "gltf"];
-const IMAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "webp", "ktx2", "hdr", "exr"];
-const SHADER_EXTENSIONS: [&str; 2] = ["wesl", "wgsl"];
 /// Edge length a tile is drawn with in the palette.
 const PALETTE_TILE: f32 = 32.0;
 const PROPERTY_TYPE_WIDTH: f32 = 60.0;
 
-fn has_extension(file: &str, extensions: &[&str]) -> bool {
-    file.rsplit_once('.').is_some_and(|(_, extension)| {
-        extensions
-            .iter()
-            .any(|known| known.eq_ignore_ascii_case(extension))
-    })
-}
-
-pub(super) fn is_model(file: &str) -> bool {
-    has_extension(file, &MODEL_EXTENSIONS)
-}
+pub(super) use crate::project::is_model;
 
 /// Project files the pickers offer, by kind.
 pub(super) struct Catalog<'a> {
@@ -50,6 +37,8 @@ pub(super) struct Catalog<'a> {
     pub model: Option<(AssetRef, u32)>,
     /// Component index of the collider the gizmo moves.
     pub grabbed: Option<usize>,
+    /// Tiles placed on the inspected layer, the widgets work on a copy without them.
+    pub tiles: usize,
     /// What a collider asked for, the caller has the editor to do it.
     pub wish: Cell<Option<Wish>>,
 }
@@ -58,27 +47,23 @@ pub(super) enum Wish {
     Grab(Option<usize>),
     /// Open this collider file in its workspace.
     Edit(AssetRef),
+    /// Remove every tile of the layer.
+    ClearTiles,
 }
 
 impl<'a> Catalog<'a> {
     pub fn new(project: &'a Project) -> Self {
-        let files = |extensions: &'static [&'static str]| {
-            project
-                .assets
-                .iter()
-                .map(String::as_str)
-                .filter(|file| has_extension(file, extensions))
-                .collect()
-        };
+        let files = |files: &'a [String]| files.iter().map(String::as_str).collect();
         Self {
             materials: project.materials.iter().map(|m| m.path.as_str()).collect(),
-            models: files(&MODEL_EXTENSIONS),
-            images: files(&IMAGE_EXTENSIONS),
-            shaders: files(&SHADER_EXTENSIONS),
+            models: files(&project.kinds.models),
+            images: files(&project.kinds.images),
+            shaders: files(&project.kinds.shaders),
             prefabs: &project.prefabs,
             colliders: project.colliders.iter().map(|c| c.path.as_str()).collect(),
             model: None,
             grabbed: None,
+            tiles: 0,
             wish: Cell::new(None),
         }
     }
@@ -89,7 +74,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         material::ui(ui, editor, index);
         return;
     }
-    let Some(before) = editor.selection.and_then(|id| editor.entity(id)).cloned() else {
+    let Some(before) = editor.selection.and_then(|id| editor.entity(id)).map(light) else {
         map_settings(ui, editor);
         return;
     };
@@ -104,6 +89,10 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     let mut catalog = Catalog::new(&editor.project);
     catalog.model = model.clone();
     catalog.grabbed = editor.sub_selection;
+    catalog.tiles = editor.selected_layer().map_or(0, |layer| {
+        let tiles = layer.chunks.iter().flat_map(|chunk| &chunk.tiles);
+        tiles.filter(|tile| **tile != EMPTY_TILE).count()
+    });
     entity(ui, &mut after, &catalog);
     let wish = catalog.wish.take();
     let kinds = |entity: &EntityDef| -> Vec<_> {
@@ -118,7 +107,24 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         editor.sub_selection = None;
     }
     if after != before {
+        // the tiles were left out of the copy, they come back from the document
+        let clear = matches!(wish, Some(Wish::ClearTiles));
+        let tiles = editor.selected_layer().filter(|_| !clear);
+        let tiles = tiles.map(|layer| layer.chunks.clone());
+        let layer = after
+            .components
+            .iter_mut()
+            .find_map(|component| match component {
+                ComponentDef::TilemapLayer(layer) => Some(layer),
+                _ => None,
+            });
+        if let (Some(layer), Some(tiles)) = (layer, tiles) {
+            layer.chunks = tiles;
+        }
         editor.set_entity(after, true);
+    } else if matches!(wish, Some(Wish::ClearTiles)) {
+        // `after` has no tiles and differs in nothing else
+        editor.set_entity(after, false);
     }
     match wish {
         Some(Wish::Grab(grabbed)) => editor.sub_selection = grabbed,
@@ -127,9 +133,33 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                 editor.open_collider(&path, &model, scene);
             }
         }
-        None => {}
+        Some(Wish::ClearTiles) | None => {}
     }
     tile_palette(ui, editor);
+}
+
+/// Copy of an entity without its tiles. No widget edits those and a painted
+/// layer is far too large to copy every frame.
+fn light(entity: &EntityDef) -> EntityDef {
+    let component = |component: &ComponentDef| match component {
+        ComponentDef::TilemapLayer(layer) => ComponentDef::TilemapLayer(TilemapLayerDef {
+            tileset: layer.tileset.clone(),
+            tile_size: layer.tile_size,
+            world_tile_size: layer.world_tile_size,
+            chunk_size: layer.chunk_size,
+            chunks: Vec::new(),
+        }),
+        other => other.clone(),
+    };
+    EntityDef {
+        id: entity.id,
+        name: entity.name.clone(),
+        parent: entity.parent,
+        transform: entity.transform,
+        tags: entity.tags.clone(),
+        properties: entity.properties.clone(),
+        components: entity.components.iter().map(component).collect(),
+    }
 }
 
 /// Brush and tile picker of the selected tile layer.
@@ -505,20 +535,14 @@ fn tilemap_ui(ui: &mut egui::Ui, layer: &mut TilemapLayerDef, catalog: &Catalog)
     });
     row(ui, "chunk size", |ui| {
         // the placed tiles are stored per chunk
-        ui.add_enabled_ui(layer.chunks.is_empty(), |ui| {
+        ui.add_enabled_ui(catalog.tiles == 0, |ui| {
             fill(ui, DragValue::new(&mut layer.chunk_size).range(1..=256));
         });
     });
     row(ui, "tiles", |ui| {
-        let placed = layer
-            .chunks
-            .iter()
-            .flat_map(|chunk| &chunk.tiles)
-            .filter(|tile| **tile != EMPTY_TILE)
-            .count();
-        ui.label(placed.to_string());
+        ui.label(catalog.tiles.to_string());
         if ui.small_button("Clear").clicked() {
-            layer.chunks.clear();
+            catalog.wish.set(Some(Wish::ClearTiles));
         }
     });
 }

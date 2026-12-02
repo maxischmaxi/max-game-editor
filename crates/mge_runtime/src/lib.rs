@@ -27,6 +27,7 @@ mod physics3d;
 pub mod shader_material;
 mod spawn;
 pub mod terrain;
+pub mod texture;
 mod tilemap;
 
 use bevy::prelude::*;
@@ -139,6 +140,7 @@ impl Plugin for MgePlugin {
             .init_asset_loader::<assets::MgeTerrainTileLoader>()
             .init_asset::<assets::MgeCollider>()
             .init_asset_loader::<assets::MgeColliderLoader>()
+            .init_asset_loader::<texture::MgeTextureLoader>()
             .init_resource::<MeshCache>()
             .insert_resource(MgeSettings {
                 apply_map_settings: self.apply_map_settings,

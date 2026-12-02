@@ -3,6 +3,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use bevy::math::IVec2;
 use mge_format::{
     AssetRef, ColliderShape, ComponentDef, EntityDef, EntityId, MapDef, MapSettings, MaterialDef,
     References, TerrainDef,
@@ -38,6 +39,12 @@ pub enum Edit {
     },
     /// Heights, weights, holes and objects of the touched tiles.
     Terrain(TerrainPatch),
+    /// Tiles of a layer as cell, tile before and tile after. A stroke stays this
+    /// small, the layer itself is never copied.
+    Tiles {
+        entity: EntityId,
+        cells: Vec<(IVec2, u16, u16)>,
+    },
     /// Several edits that form one undo step.
     Group(Vec<Edit>),
 }
@@ -55,6 +62,10 @@ impl Edit {
             Edit::Settings { after, .. } => map.settings = *after,
             Edit::TerrainDef { after, .. } => map.terrain = after.as_deref().cloned(),
             Edit::Terrain(patch) => field.apply(patch),
+            Edit::Tiles { entity, cells } => {
+                let cells = cells.iter().map(|(cell, _, after)| (*cell, *after));
+                set_tiles(map, *entity, cells);
+            }
             Edit::Group(edits) => edits.iter().for_each(|edit| edit.apply(map, field)),
         }
     }
@@ -74,6 +85,10 @@ impl Edit {
             Edit::Settings { before, .. } => map.settings = *before,
             Edit::TerrainDef { before, .. } => map.terrain = before.as_deref().cloned(),
             Edit::Terrain(patch) => field.revert(patch),
+            Edit::Tiles { entity, cells } => {
+                let cells = cells.iter().rev().map(|(cell, before, _)| (*cell, *before));
+                set_tiles(map, *entity, cells);
+            }
             Edit::Group(edits) => edits.iter().rev().for_each(|edit| edit.revert(map, field)),
         }
     }
@@ -133,7 +148,7 @@ impl Edit {
     }
 
     /// Tiles the edit touches.
-    pub fn tiles(&self, found: &mut Vec<bevy::math::IVec2>) {
+    pub fn tiles(&self, found: &mut Vec<IVec2>) {
         match self {
             Edit::Terrain(patch) => found.extend(patch.tiles.iter().map(|tile| tile.coord)),
             Edit::Group(edits) => edits.iter().for_each(|edit| edit.tiles(found)),
@@ -156,7 +171,7 @@ impl Edit {
                 }
             }
             Edit::Group(edits) => edits.iter_mut().for_each(|edit| edit.visit_refs(visit)),
-            Edit::Settings { .. } | Edit::Terrain(_) => {}
+            Edit::Settings { .. } | Edit::Terrain(_) | Edit::Tiles { .. } => {}
         }
     }
 
@@ -165,6 +180,27 @@ impl Edit {
             Edit::Terrain(patch) => patch.bytes(),
             Edit::Group(edits) => edits.iter().map(Edit::bytes).sum(),
             _ => 0,
+        }
+    }
+}
+
+fn set_tiles(map: &mut MapDef, entity: EntityId, cells: impl Iterator<Item = (IVec2, u16)>) {
+    let layer = map
+        .entities
+        .iter_mut()
+        .find(|other| other.id == entity)
+        .and_then(|entity| {
+            entity
+                .components
+                .iter_mut()
+                .find_map(|component| match component {
+                    ComponentDef::TilemapLayer(layer) => Some(layer),
+                    _ => None,
+                })
+        });
+    if let Some(layer) = layer {
+        for (cell, tile) in cells {
+            layer.set_tile(cell, tile);
         }
     }
 }
@@ -233,6 +269,21 @@ impl History {
             }
             _ => false,
         };
+        // a stroke grows cell by cell
+        let merged = merged
+            || match (&edit, self.undo.last_mut()) {
+                (
+                    Edit::Tiles { entity, cells },
+                    Some(Edit::Tiles {
+                        entity: last,
+                        cells: stroke,
+                    }),
+                ) if coalesce && recent && last == entity => {
+                    stroke.extend(cells);
+                    true
+                }
+                _ => false,
+            };
         if merged {
             *self.undo_stamps.last_mut().unwrap() = stamp();
             return;

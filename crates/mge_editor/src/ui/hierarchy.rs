@@ -49,18 +49,37 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
             selection: editor.selection,
             grabbed: editor.sub_selection,
         };
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
+        let mut lines = Vec::with_capacity(entities.len());
+        tree.lines(None, 0, &mut lines);
+        let renaming = rename.as_ref().and_then(|rename| {
+            lines.iter().position(|line| {
+                matches!(line, Line::Entity(entity, _)
+                    if rename.target == RenameTarget::Entity(entity.id))
+            })
+        });
+        if entities.is_empty() {
+            ui.add_space(8.0);
+            ui.weak("Nothing here yet. Use Add in the toolbar.");
+        }
+        ui.spacing_mut().item_spacing.y = ROW_GAP;
+        // only the rows in view are laid out
+        egui::ScrollArea::vertical().show_rows(ui, theme::CONTROL, lines.len(), |ui, range| {
             let mut out = Out {
                 action: &mut action,
                 rows: &mut rows,
                 rename: &mut rename,
                 renamed: &mut renamed,
             };
-            tree.show(ui, None, 0, &mut out);
-            if entities.is_empty() {
-                ui.add_space(8.0);
-                ui.weak("Nothing here yet. Use Add in the toolbar.");
+            // a row that is being renamed has to be in view to take the keyboard
+            if let Some(index) = renaming.filter(|index| !range.contains(index)) {
+                let step = theme::CONTROL + ROW_GAP;
+                let top = ui.cursor().top() + (index as f32 - range.start as f32) * step;
+                let size = egui::vec2(ui.available_width(), theme::CONTROL);
+                let row = egui::Rect::from_min_size(egui::pos2(ui.cursor().left(), top), size);
+                ui.scroll_to_rect(row, None);
+            }
+            for line in &lines[range] {
+                tree.row(ui, line, &mut out);
             }
         });
     }
@@ -170,6 +189,9 @@ fn row_menu(ui: &mut egui::Ui, editor: &mut Editor, id: EntityId, action: &mut O
     }
 }
 
+/// Space between two rows.
+const ROW_GAP: f32 = 1.0;
+
 /// What drawing the tree hands back.
 struct Out<'a> {
     action: &'a mut Option<Action>,
@@ -184,14 +206,52 @@ struct Tree<'a> {
     grabbed: Option<usize>,
 }
 
-impl Tree<'_> {
-    fn show(&self, ui: &mut egui::Ui, parent: Option<EntityId>, depth: usize, out: &mut Out) {
+/// A row of the tree.
+enum Line<'a> {
+    Entity(&'a EntityDef, usize),
+    /// Component index and number among the colliders of the selected entity.
+    Collider(&'a EntityDef, usize, usize, usize),
+}
+
+impl<'a> Tree<'a> {
+    /// The rows from top to bottom.
+    fn lines(&self, parent: Option<EntityId>, depth: usize, lines: &mut Vec<Line<'a>>) {
         let Some(entities) = self.children.get(&parent) else {
             return;
         };
         for entity in entities {
-            let here = |target: &RenameTarget| *target == RenameTarget::Entity(entity.id);
-            if !super::rename_field(ui, out.rename, here, depth, out.renamed) {
+            lines.push(Line::Entity(entity, depth));
+            if self.selection == Some(entity.id) {
+                // colliders of the selected entity, each can be moved on its own
+                let colliders = entity
+                    .components
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, component)| matches!(component, ComponentDef::Collider { .. }));
+                for (number, (index, _)) in colliders.enumerate() {
+                    lines.push(Line::Collider(entity, index, number, depth + 1));
+                }
+            }
+            self.lines(Some(entity.id), depth + 1, lines);
+        }
+    }
+
+    fn row(&self, ui: &mut egui::Ui, line: &Line, out: &mut Out) {
+        match *line {
+            Line::Entity(entity, depth) => {
+                let here = |target: &RenameTarget| *target == RenameTarget::Entity(entity.id);
+                if out
+                    .rename
+                    .as_ref()
+                    .is_some_and(|rename| here(&rename.target))
+                {
+                    // the text field must not change the height of its row
+                    let size = egui::vec2(ui.available_width(), theme::CONTROL);
+                    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    super::rename_field(&mut ui, out.rename, here, depth, out.renamed);
+                    return;
+                }
                 let selected = self.selection == Some(entity.id);
                 let response =
                     theme::list_row(ui, selected, depth, entity_icon(entity), &entity.name);
@@ -201,31 +261,16 @@ impl Tree<'_> {
                     *out.action = Some(Action::Select(entity.id));
                 }
                 out.rows.push((entity.id, response));
-                if selected {
-                    self.colliders(ui, entity, depth + 1, out);
-                }
             }
-            self.show(ui, Some(entity.id), depth + 1, out);
-        }
-    }
-}
-
-impl Tree<'_> {
-    /// Colliders of the selected entity, each can be moved on its own.
-    fn colliders(&self, ui: &mut egui::Ui, entity: &EntityDef, depth: usize, out: &mut Out) {
-        let colliders = entity
-            .components
-            .iter()
-            .enumerate()
-            .filter(|(_, component)| matches!(component, ComponentDef::Collider { .. }));
-        for (number, (index, _)) in colliders.enumerate() {
-            let name = format!("Collider {}", number + 1);
-            let grabbed = self.grabbed == Some(index);
-            ui.push_id(("collider", entity.id.0, index), |ui| {
-                if theme::list_row(ui, grabbed, depth, icon::BOUNDING_BOX, &name).clicked() {
-                    *out.action = Some(Action::Grab(index));
-                }
-            });
+            Line::Collider(entity, index, number, depth) => {
+                let name = format!("Collider {}", number + 1);
+                let grabbed = self.grabbed == Some(index);
+                ui.push_id(("collider", entity.id.0, index), |ui| {
+                    if theme::list_row(ui, grabbed, depth, icon::BOUNDING_BOX, &name).clicked() {
+                        *out.action = Some(Action::Grab(index));
+                    }
+                });
+            }
         }
     }
 }

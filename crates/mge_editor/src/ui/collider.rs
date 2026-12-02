@@ -146,7 +146,8 @@ pub fn parts(ui: &mut egui::Ui, editor: &mut Editor) {
         ui.weak("Select a node with a model in the scene and choose \"Edit in Collider tab\".");
         return;
     }
-    for (index, doc) in editor.project.colliders.iter().enumerate() {
+    theme::rows(ui, editor.project.colliders.len(), |ui, index| {
+        let doc = &editor.project.colliders[index];
         let selected = editor.collider.open == Some(index);
         let stats = doc.def.stats();
         let detail = if doc.dirty {
@@ -180,7 +181,7 @@ pub fn parts(ui: &mut egui::Ui, editor: &mut Editor) {
             theme::copy_item(ui, "Copy Path", doc.path.as_str());
             theme::copy_item(ui, "Copy Model Path", doc.def.source.as_str());
         });
-    }
+    });
 
     if let Some(doc) = editor.collider_doc() {
         let loaded = editor.collider.loaded();
@@ -220,7 +221,8 @@ pub fn parts(ui: &mut egui::Ui, editor: &mut Editor) {
         } else if !loaded {
             ui.weak("Loading the model…");
         }
-        for (index, rule) in doc.def.parts.iter().enumerate() {
+        theme::rows(ui, doc.def.parts.len(), |ui, index| {
+            let rule = &doc.def.parts[index];
             let triangles = live(rule);
             let missing = loaded && triangles.is_none();
             let label = mge_collider::part_label(&rule.part);
@@ -287,7 +289,7 @@ pub fn parts(ui: &mut egui::Ui, editor: &mut Editor) {
                     act = Some(Act::Forget(index));
                 }
             });
-        }
+        });
 
         let header = theme::section(ui, "Manual shapes");
         let any = !doc.def.manual.is_empty();
@@ -302,7 +304,8 @@ pub fn parts(ui: &mut egui::Ui, editor: &mut Editor) {
                 act = Some(Act::DeleteAll);
             }
         });
-        for (index, shape) in doc.def.manual.iter().enumerate() {
+        theme::rows(ui, doc.def.manual.len(), |ui, index| {
+            let shape = &doc.def.manual[index];
             let selected = editor.collider.picked == Picked::Manual(index);
             let detail = match &shape.geometry {
                 BakedGeometry::Hull { points, .. } => format!("{} points", points.len()),
@@ -342,7 +345,7 @@ pub fn parts(ui: &mut egui::Ui, editor: &mut Editor) {
                     act = Some(Act::Delete(index));
                 }
             });
-        }
+        });
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             for (kind, (icon, _, tip)) in SHAPES.iter().enumerate() {
