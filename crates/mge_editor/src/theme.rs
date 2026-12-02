@@ -23,7 +23,7 @@ pub const DANGER: Color32 = Color32::from_rgb(0xf0, 0x61, 0x6d);
 
 /// Height of buttons and rows.
 pub const CONTROL: f32 = 26.0;
-const RADIUS: u8 = 6;
+pub const RADIUS: u8 = 6;
 const FAST: f32 = 0.12;
 
 const SANS: &[u8] = include_bytes!("../assets/fonts/AdwaitaSans-Regular.ttf");
@@ -228,15 +228,98 @@ pub fn title(text: &str) -> String {
 }
 
 /// Small heading above a group of controls.
-pub fn section(ui: &mut Ui, text: &str) {
-    ui.add_space(6.0);
-    ui.label(
-        egui::RichText::new(text.to_uppercase())
-            .font(FontId::new(10.5, strong_family()))
-            .color(TEXT_WEAK)
-            .extra_letter_spacing(0.6),
+pub fn section(ui: &mut Ui, text: &str) -> Response {
+    ui.add_space(8.0);
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 16.0), Sense::click());
+    let label = ui.painter().text(
+        rect.left_center(),
+        egui::Align2::LEFT_CENTER,
+        text.to_uppercase(),
+        FontId::new(10.5, strong_family()),
+        TEXT_WEAK,
     );
-    ui.add_space(1.0);
+    // a hairline runs from the label to the edge of the panel
+    if label.right() + 8.0 < rect.right() {
+        ui.painter().hline(
+            label.right() + 8.0..=rect.right(),
+            rect.center().y,
+            egui::Stroke::new(1.0, BORDER),
+        );
+    }
+    ui.add_space(2.0);
+    response
+}
+
+/// Group that folds away under its header, remembered by `salt`.
+///
+/// `trailing` puts buttons at the right end of the header. Returns the header,
+/// for a context menu.
+pub fn fold(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    title: &str,
+    trailing: impl FnOnce(&mut Ui),
+    body: impl FnOnce(&mut Ui),
+) -> Response {
+    let id = ui.make_persistent_id(("fold", salt));
+    let mut open = ui.data_mut(|data| *data.get_persisted_mut_or(id, true));
+    ui.add_space(4.0);
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, CONTROL), Sense::click());
+    if response.clicked() {
+        open = !open;
+        ui.data_mut(|data| data.insert_persisted(id, open));
+    }
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(id.with("hover"), response.hovered(), FAST);
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(RADIUS),
+        SURFACE.lerp_to_gamma(SURFACE_HOVER, hover),
+    );
+    let caret = if open {
+        icon::CARET_DOWN
+    } else {
+        icon::CARET_RIGHT
+    };
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.text(
+        egui::pos2(rect.left() + 8.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        caret,
+        icon_font(12.0),
+        TEXT_WEAK,
+    );
+    painter.text(
+        egui::pos2(rect.left() + 26.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        title,
+        FontId::new(13.0, strong_family()),
+        TEXT_STRONG,
+    );
+    // added after the header, so the buttons win the click
+    let mut buttons = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(Vec2::new(2.0, 0.0)))
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    trailing(&mut buttons);
+    if open {
+        egui::Frame::NONE
+            .inner_margin(egui::Margin {
+                left: 6,
+                right: 2,
+                top: 4,
+                bottom: 4,
+            })
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                body(ui);
+            });
+    }
+    response
 }
 
 /// Text in the semibold cut.
@@ -461,8 +544,25 @@ pub fn tabs(ui: &mut Ui, salt: &str, current: usize, items: &[&str]) -> Option<u
 
 /// Full width entry of a list with an icon, indented by `depth`.
 pub fn list_row(ui: &mut Ui, selected: bool, depth: usize, icon: &str, text: &str) -> Response {
+    list_row_detail(ui, selected, depth, icon, text, "", false)
+}
+
+/// A [`list_row`] with a quiet note at its right end. `dim` greys the row out.
+pub fn list_row_detail(
+    ui: &mut Ui,
+    selected: bool,
+    depth: usize,
+    icon: &str,
+    text: &str,
+    detail: &str,
+    dim: bool,
+) -> Response {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, CONTROL), Sense::click());
+    // long lists only pay for the rows that are scrolled into view
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
     let ctx = ui.ctx();
     let hover = ctx.animate_bool_with_time(response.id.with("hover"), response.hovered(), FAST);
     let lit = ctx.animate_bool_with_time(response.id.with("on"), selected, FAST);
@@ -473,7 +573,24 @@ pub fn list_row(ui: &mut Ui, selected: bool, depth: usize, icon: &str, text: &st
         .rect_filled(rect, CornerRadius::same(RADIUS), fill);
 
     let left = rect.left() + 8.0 + depth as f32 * 14.0;
-    let painter = ui.painter().with_clip_rect(rect);
+    let mut text_rect = rect;
+    if !detail.is_empty() {
+        let note = ui.painter().with_clip_rect(rect).text(
+            egui::pos2(rect.right() - 8.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            detail,
+            FontId::proportional(11.5),
+            TEXT_WEAK,
+        );
+        // the name gives way to the note, down to a readable rest
+        text_rect.max.x = (note.left() - 8.0).max(left + 70.0).min(rect.right());
+    }
+    let painter = ui.painter().with_clip_rect(text_rect);
+    let text_color = if dim {
+        TEXT_WEAK
+    } else {
+        TEXT.lerp_to_gamma(TEXT_STRONG, lit.max(hover))
+    };
     painter.text(
         egui::pos2(left, rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -486,7 +603,7 @@ pub fn list_row(ui: &mut Ui, selected: bool, depth: usize, icon: &str, text: &st
         egui::Align2::LEFT_CENTER,
         text,
         FontId::proportional(13.0),
-        TEXT.lerp_to_gamma(TEXT_STRONG, lit.max(hover)),
+        text_color,
     );
     response
 }

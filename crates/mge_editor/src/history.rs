@@ -3,11 +3,14 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use mge_format::{AssetRef, EntityDef, MapDef, MapSettings, MaterialDef, References, TerrainDef};
+use mge_format::{
+    AssetRef, ColliderShape, ComponentDef, EntityDef, EntityId, MapDef, MapSettings, MaterialDef,
+    References, TerrainDef,
+};
 use mge_runtime::terrain::{TerrainField, TerrainPatch};
 
 /// Edits of the same entity within this window collapse into one undo step.
-const COALESCE_WINDOW: Duration = Duration::from_millis(600);
+pub const COALESCE_WINDOW: Duration = Duration::from_millis(600);
 
 /// Memory the terrain snapshots of the undo steps may take, older steps go first.
 const TERRAIN_BUDGET: usize = 256 << 20;
@@ -85,6 +88,39 @@ impl Edit {
             }
             _ => false,
         }
+    }
+
+    /// The entity whose spawned copy can be patched in place, if the edit allows that.
+    pub fn patchable(&self) -> Option<EntityId> {
+        let Edit::Entity { before, after } = self else {
+            return None;
+        };
+        if before.components.len() != after.components.len() {
+            return None;
+        }
+        let mut eased = (**before).clone();
+        eased.name = after.name.clone();
+        eased.transform = after.transform;
+        eased.tags = after.tags.clone();
+        eased.properties = after.properties.clone();
+        for (old, new) in eased.components.iter_mut().zip(&after.components) {
+            let follows = match (&*old, new) {
+                (ComponentDef::Light(a), ComponentDef::Light(b)) => {
+                    std::mem::discriminant(&a.kind) == std::mem::discriminant(&b.kind)
+                }
+                (ComponentDef::Camera(_), ComponentDef::Camera(_))
+                | (ComponentDef::RigidBody(_), ComponentDef::RigidBody(_)) => true,
+                // mesh and baked shapes load assets, those need a respawn
+                (ComponentDef::Collider(a), ComponentDef::Collider(b)) => {
+                    a.shape == b.shape || (plain(&a.shape) && plain(&b.shape))
+                }
+                _ => false,
+            };
+            if follows {
+                *old = new.clone();
+            }
+        }
+        (eased == **after).then_some(after.id)
     }
 
     /// True if nothing but the terrain changes, the spawned entities then stay.
@@ -363,6 +399,16 @@ impl ProjectHistory {
     pub fn redo_stamp(&self) -> Option<u64> {
         self.redo.last().map(|step| step.0)
     }
+}
+
+/// Shapes that are described by numbers alone.
+fn plain(shape: &ColliderShape) -> bool {
+    !matches!(
+        shape,
+        ColliderShape::ConvexHull { .. }
+            | ColliderShape::Trimesh { .. }
+            | ColliderShape::Baked { .. }
+    )
 }
 
 #[cfg(test)]

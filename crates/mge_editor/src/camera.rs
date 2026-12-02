@@ -12,7 +12,7 @@ use bevy::{
 use bevy_egui::PrimaryEguiContext;
 use mge_format::MapKind;
 
-use crate::{preview::LiveIndex, state::Editor};
+use crate::{preview::LiveIndex, state::Editor, workspace::Workspace};
 
 /// Radians per pixel at a look sensitivity of one.
 const ORBIT_SPEED: f32 = 0.005;
@@ -25,7 +25,7 @@ const MAX_FLY_SPEED: f32 = 2000.0;
 #[derive(Component)]
 pub struct ViewportCamera;
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub struct OrbitCamera {
     pub focus: Vec3,
     pub yaw: f32,
@@ -92,7 +92,7 @@ pub fn plugin(app: &mut App) {
             Update,
             (match_map_kind, fit_viewport, orbit, hold_pointer).chain(),
         )
-        .add_systems(Update, show_grid)
+        .add_systems(Update, (show_grid, measure))
         .add_systems(Update, keep_map_under_gizmo);
 }
 
@@ -181,9 +181,21 @@ fn hold_pointer(
     }
 }
 
+/// Averages the frame time over half a second for the viewport overlay.
+fn measure(time: Res<Time<Real>>, mut editor: ResMut<Editor>, mut seen: Local<(f32, u32)>) {
+    seen.0 += time.delta_secs();
+    seen.1 += 1;
+    if seen.0 >= 0.5 {
+        let frame = seen.0 / seen.1 as f32;
+        editor.frame_rate = (1.0 / frame, frame * 1000.0);
+        *seen = (0.0, 0);
+    }
+}
+
 /// The grid plane is seen edge on in 2d, so it only shows in 3d.
 fn show_grid(editor: Res<Editor>, mut grid: Single<&mut Visibility, With<InfiniteGrid>>) {
-    let wanted = if editor.settings.show_grid && editor.view_kind() == MapKind::D3 {
+    let staged = editor.workspace == Workspace::Collider;
+    let wanted = if editor.settings.show_grid && editor.view_kind() == MapKind::D3 && !staged {
         Visibility::Inherited
     } else {
         Visibility::Hidden
@@ -235,8 +247,21 @@ fn orbit(
     targets: Query<&GlobalTransform, Without<ViewportCamera>>,
     mut camera: Single<(&mut OrbitCamera, &mut Transform, &mut Projection), With<ViewportCamera>>,
     mut dragging: Local<bool>,
+    mut parked: Local<Option<OrbitCamera>>,
 ) {
     let (orbit, transform, projection) = &mut *camera;
+    // the collider stage turns around its model, the view of the map waits
+    let staged = editor.workspace == Workspace::Collider;
+    if staged && parked.is_none() {
+        *parked = Some(orbit.clone());
+        editor.focus_requested = true;
+    } else if !staged
+        && let Some(before) = parked.take()
+        && !orbit.flat
+        && !before.flat
+    {
+        **orbit = before;
+    }
     let buttons = [MouseButton::Right, MouseButton::Middle];
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
@@ -273,14 +298,14 @@ fn orbit(
             let up = if settings.invert_y { -1.0 } else { 1.0 };
             orbit.yaw -= motion.delta.x * speed;
             orbit.pitch = (orbit.pitch - motion.delta.y * speed * up).clamp(-1.55, 1.55);
-            if !alt {
+            if !alt && !staged {
                 orbit.focus = eye - orbit.rotation() * Vec3::Z * orbit.distance;
             }
         }
     }
 
     // keys fly while the pointer is over the map, ctrl is left to shortcuts
-    if editor.keyboard_free && !ctrl && (editor.viewport_hovered || looking) {
+    if editor.keyboard_free && !ctrl && !staged && (editor.viewport_hovered || looking) {
         let axis = |positive: KeyCode, negative: KeyCode| {
             f32::from(keys.pressed(positive)) - f32::from(keys.pressed(negative))
         };
@@ -307,12 +332,12 @@ fn orbit(
     // modifiers with the wheel belong to the brush
     let brush_wheel = editor.terraforming() && !looking && (ctrl || shift || alt);
     let steps = wheel_steps(&scroll) * settings.wheel_sensitivity;
-    if steps != 0.0 && looking && !orbit.flat {
+    if steps != 0.0 && looking && !orbit.flat && !staged {
         orbit.speed = (orbit.speed * 1.2f32.powf(steps)).clamp(MIN_FLY_SPEED, MAX_FLY_SPEED);
         let fraction = (orbit.speed / MIN_FLY_SPEED).ln() / (MAX_FLY_SPEED / MIN_FLY_SPEED).ln();
         editor.show_hud("Fly speed", format!("{:.1}", orbit.speed), fraction);
     } else if steps != 0.0 && editor.viewport_hovered && !brush_wheel {
-        if orbit.flat {
+        if orbit.flat || staged {
             orbit.distance = (orbit.distance * (1.0 - steps * ZOOM_SPEED)).max(MIN_DISTANCE);
         } else {
             // moves along the view, faster with shift
@@ -324,7 +349,12 @@ fn orbit(
     }
 
     if std::mem::take(&mut editor.focus_requested) {
-        if editor.terraforming() {
+        if staged {
+            if let Some((center, size)) = editor.collider.frame() {
+                orbit.focus = center;
+                orbit.distance = size * 1.3;
+            }
+        } else if editor.terraforming() {
             if let Some((focus, distance)) = terrain_view(&editor) {
                 orbit.focus = focus;
                 orbit.distance = distance;

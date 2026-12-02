@@ -154,6 +154,7 @@ pub fn build_tile_mesh<'a>(
         }
     }
 
+    let positions_len = positions.len();
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
@@ -163,7 +164,12 @@ pub fn build_tile_mesh<'a>(
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv_a);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uv_b);
-    mesh.insert_indices(Indices::U32(indices));
+    // a tile rarely has more vertices than 16 bits can address
+    mesh.insert_indices(if positions_len <= usize::from(u16::MAX) + 1 {
+        Indices::U16(indices.into_iter().map(|index| index as u16).collect())
+    } else {
+        Indices::U32(indices)
+    });
     mesh
 }
 
@@ -231,10 +237,8 @@ mod tests {
         let positions = floats3(&mesh, Mesh::ATTRIBUTE_POSITION);
         assert_eq!(positions[0], [-8.0, 3.0, -8.0]);
         assert_eq!(*positions.last().unwrap(), [8.0, 3.0, 8.0]);
-        let Some(Indices::U32(indices)) = mesh.indices() else {
-            panic!("missing indices");
-        };
-        let corner = |index: u32| Vec3::from(positions[index as usize]);
+        let indices: Vec<usize> = mesh.indices().expect("missing indices").iter().collect();
+        let corner = |index: usize| Vec3::from(positions[index]);
         let (a, b, c) = (corner(indices[0]), corner(indices[1]), corner(indices[2]));
         assert!((b - a).cross(c - a).y > 0.0);
     }

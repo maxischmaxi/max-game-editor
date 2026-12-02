@@ -17,6 +17,8 @@ const LAYERS: u32 = 8u;
 struct Params {
     color: array<vec4<f32>, 8>,
     surface: array<vec4<f32>, 8>,
+    // x: a layer has a normal map, y: a layer has a surface map, z: weight weak layers lose
+    flags: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> params: Params;
@@ -59,18 +61,26 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var roughness = 0.0;
     var metallic = 0.0;
     for (var layer = 0u; layer < LAYERS; layer++) {
-        let weight = weights[layer];
-        // layers that do not show are not read at all
+        // flags.z trims weak layers, the rest takes over smoothly
+        let weight = weights[layer] - params.flags.z;
         if weight < 0.004 {
             continue;
         }
         let scale = params.color[layer].a;
         let uv = position * scale;
         let albedo = textureSampleGrad(color_texture, color_sampler, uv, layer, ddx * scale, ddy * scale);
-        let bump = textureSampleGrad(normal_texture, normal_sampler, uv, layer, ddx * scale, ddy * scale);
-        let packed = textureSampleGrad(surface_texture, surface_sampler, uv, layer, ddx * scale, ddy * scale);
         color += albedo.rgb * params.color[layer].rgb * weight;
-        tangent_normal += (bump.rgb * 2.0 - 1.0) * weight;
+        // arrays no layer fills are never read
+        if params.flags.x > 0.5 {
+            let bump = textureSampleGrad(normal_texture, normal_sampler, uv, layer, ddx * scale, ddy * scale);
+            tangent_normal += (bump.rgb * 2.0 - 1.0) * weight;
+        } else {
+            tangent_normal += vec3<f32>(0.0, 0.0, 1.0) * weight;
+        }
+        var packed = vec3<f32>(1.0);
+        if params.flags.y > 0.5 {
+            packed = textureSampleGrad(surface_texture, surface_sampler, uv, layer, ddx * scale, ddy * scale).rgb;
+        }
         occlusion += packed.r * weight;
         roughness += packed.g * params.surface[layer].x * weight;
         metallic += packed.b * params.surface[layer].y * weight;

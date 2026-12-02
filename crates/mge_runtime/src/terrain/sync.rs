@@ -84,9 +84,20 @@ impl MgeTerrain {
 pub struct TerrainTiles {
     layout: Option<TileLayout>,
     tiles: HashMap<IVec2, TileState>,
+    /// Loaded tiles that do not match the layout, they are not tried again until they change.
+    unfit: HashSet<IVec2>,
     /// What the scattered objects were built from.
     kinds: Vec<ScatterLook>,
+    /// Tiles changed during a draft, their collider, neighbours and scatter follow after it.
+    late: HashSet<IVec2>,
 }
+
+/// While set, changed terrain tiles only get new meshes.
+///
+/// Colliders, the normals of neighbours and scattered objects follow once it is
+/// cleared. Meant for tools that change tiles many times a second.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct TerrainDraft(pub bool);
 
 /// The parts of a scatter kind its spawned objects depend on.
 #[derive(Debug, Clone, PartialEq)]
@@ -103,15 +114,8 @@ struct TileState {
     meshes: Vec<Handle<Mesh>>,
     /// Parent of the objects of every scatter kind, made on demand.
     holders: Vec<Option<Entity>>,
-    placed: Vec<Placed>,
-}
-
-/// A scattered object as it was spawned.
-#[derive(Debug)]
-struct Placed {
-    instance: ScatterInstance,
-    entity: Option<Entity>,
-    transform: Transform,
+    /// The instances the holders were filled from.
+    placed: Vec<ScatterInstance>,
 }
 
 impl TerrainTiles {
@@ -141,15 +145,32 @@ pub struct TerrainSurface {
 
 /// Parent of the scattered objects of one kind on one tile.
 ///
-/// Hidden while every 3d camera is further away than `cull_distance`.
-#[derive(Component, Debug, Clone, Copy)]
+/// Its objects are spawned while a 3d camera is within `cull_distance` and
+/// despawned again a bit beyond it.
+#[derive(Component, Debug, Clone)]
 #[require(Transform, Visibility)]
 pub struct TerrainScatter {
     pub kind: u16,
-    /// Zero keeps the objects visible at any distance.
+    /// Zero keeps the objects at any distance.
     pub cull_distance: f32,
     /// Furthest an object can be from the holder.
     reach: f32,
+    source: ScatterSource,
+    /// Where every object stands, local to the holder.
+    objects: Vec<Transform>,
+    /// The spawned objects, in the order of `objects`.
+    live: Vec<Entity>,
+}
+
+impl TerrainScatter {
+    /// Objects of the holder, spawned or not.
+    pub fn len(&self) -> usize {
+        self.objects.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.objects.is_empty()
+    }
 }
 
 /// Physics-engine independent collider of a tile: a heightfield centered on the entity.
@@ -162,37 +183,82 @@ pub struct MgeTerrainCollider {
 }
 
 pub(crate) fn plugin(app: &mut App) {
-    app.add_systems(
-        PostUpdate,
-        (
-            sync_terrain,
-            cull_scatter.run_if(any_with_component::<TerrainScatter>),
-        ),
-    )
-    .add_observer(despawn_tiles);
+    app.init_resource::<TerrainDraft>()
+        .add_systems(
+            PostUpdate,
+            (
+                sync_terrain,
+                stream_scatter
+                    .after(sync_terrain)
+                    .after(TransformSystems::Propagate)
+                    .run_if(any_with_component::<TerrainScatter>),
+            ),
+        )
+        .add_observer(despawn_tiles);
 }
 
-fn cull_scatter(
+/// Objects a frame may spawn, so walking into a dense area does not stall.
+const SCATTER_BUDGET: usize = 256;
+
+fn stream_scatter(
+    mut commands: Commands,
     cameras: Query<&GlobalTransform, With<Camera3d>>,
-    mut holders: Query<(&TerrainScatter, &GlobalTransform, &mut Visibility)>,
+    mut holders: Query<(Entity, &mut TerrainScatter, Ref<GlobalTransform>)>,
 ) {
-    for (scatter, transform, mut visibility) in &mut holders {
-        let limit = scatter.cull_distance + scatter.reach;
-        let near = scatter.cull_distance <= 0.0
-            || cameras.is_empty()
-            || cameras.iter().any(|camera| {
-                camera
-                    .translation()
-                    .distance_squared(transform.translation())
-                    <= limit * limit
-            });
-        let wanted = if near {
-            Visibility::Inherited
+    let mut budget = SCATTER_BUDGET;
+    for (holder, mut scatter, transform) in &mut holders {
+        let complete = scatter.live.len() == scatter.objects.len();
+        let culled = scatter.cull_distance > 0.0 && !cameras.is_empty();
+        if complete && !culled {
+            continue;
+        }
+        let (near, far) = if culled {
+            // a new holder has no place in the world yet
+            if transform.is_added() {
+                continue;
+            }
+            let limit = scatter.cull_distance + scatter.reach;
+            let release = limit * 1.1 + 4.0;
+            let nearest = cameras
+                .iter()
+                .map(|camera| {
+                    camera
+                        .translation()
+                        .distance_squared(transform.translation())
+                })
+                .fold(f32::MAX, f32::min);
+            (nearest <= limit * limit, nearest > release * release)
         } else {
-            Visibility::Hidden
+            (true, false)
         };
-        if *visibility != wanted {
-            *visibility = wanted;
+        if far {
+            if !scatter.live.is_empty() {
+                for entity in scatter.live.drain(..) {
+                    commands.entity(entity).try_despawn();
+                }
+            }
+            continue;
+        }
+        if !near || complete || budget == 0 {
+            continue;
+        }
+        let TerrainScatter {
+            source,
+            objects,
+            live,
+            ..
+        } = &mut *scatter;
+        let from = live.len();
+        let count = (objects.len() - from).min(budget);
+        budget -= count;
+        for transform in &objects[from..from + count] {
+            let mut object = commands.spawn((*transform, Visibility::default(), ChildOf(holder)));
+            match source {
+                ScatterSource::Prefab(prefab) => object.insert(PrefabRoot(prefab.clone())),
+                ScatterSource::Model(model) => object.insert(WorldAssetRoot(model.clone())),
+                ScatterSource::Missing => &mut object,
+            };
+            live.push(object.id());
         }
     }
 }
@@ -231,85 +297,80 @@ fn place_scatter(
     state: &mut TileState,
     kinds: &[ScatterLook],
     rebuild: bool,
+    holders: &mut Query<&mut TerrainScatter>,
 ) {
-    // sculpting and adding objects keep what is there, anything else starts over
-    let grown = !rebuild
-        && state.placed.len() <= tile.instances.len()
-        && state
-            .placed
-            .iter()
-            .zip(&tile.instances)
-            .all(|(placed, instance)| placed.instance == *instance);
     if rebuild {
         for holder in state.holders.drain(..).flatten() {
             commands.entity(holder).try_despawn();
         }
-        state.placed.clear();
-    } else if !grown {
-        for entity in state.placed.drain(..).filter_map(|placed| placed.entity) {
-            commands.entity(entity).try_despawn();
-        }
     }
     state.holders.resize(kinds.len(), None);
-    let kept = state.placed.len();
+    state.placed.clone_from(&tile.instances);
     let half = layout.tile_size * 0.5;
-    for (index, instance) in tile.instances.iter().enumerate() {
+    let mut wanted: Vec<Vec<Transform>> = vec![Vec::new(); kinds.len()];
+    for instance in &tile.instances {
         let kind = usize::from(instance.kind);
-        let look = kinds.get(kind);
+        let Some(look) = kinds
+            .get(kind)
+            .filter(|look| look.source != ScatterSource::Missing)
+        else {
+            continue;
+        };
         let (height, normal) = surface(layout, tile, Vec2::new(instance.x, instance.z));
         let lean = Quat::IDENTITY.slerp(
             Quat::from_rotation_arc(Vec3::Y, normal),
-            look.map_or(0.0, |look| look.align_to_normal),
+            look.align_to_normal,
         );
-        let transform = Transform {
+        wanted[kind].push(Transform {
             translation: Vec3::new(instance.x - half, height, instance.z - half),
             rotation: lean * Quat::from_rotation_y(instance.yaw),
             scale: Vec3::splat(instance.scale),
-        };
-        if index < kept {
-            let placed = &mut state.placed[index];
-            if placed.transform != transform {
-                placed.transform = transform;
-                if let Some(entity) = placed.entity {
-                    commands.entity(entity).insert(transform);
-                }
+        });
+    }
+    for (kind, objects) in wanted.into_iter().enumerate() {
+        if objects.is_empty() {
+            if let Some(holder) = state.holders[kind].take() {
+                commands.entity(holder).try_despawn();
             }
             continue;
         }
-        let entity = look
-            .filter(|look| look.source != ScatterSource::Missing)
-            .map(|look| {
-                let holder = match state.holders[kind] {
-                    Some(holder) => holder,
-                    None => {
-                        let holder = commands
-                            .spawn((
-                                TerrainScatter {
-                                    kind: instance.kind,
-                                    cull_distance: look.cull_distance,
-                                    reach: layout.tile_size * std::f32::consts::FRAC_1_SQRT_2,
-                                },
-                                ChildOf(state.entity),
-                            ))
-                            .id();
-                        state.holders[kind] = Some(holder);
-                        holder
-                    }
-                };
-                let mut object =
-                    commands.spawn((transform, Visibility::default(), ChildOf(holder)));
-                match &look.source {
-                    ScatterSource::Prefab(prefab) => object.insert(PrefabRoot(prefab.clone())),
-                    ScatterSource::Model(model) => object.insert(WorldAssetRoot(model.clone())),
-                    ScatterSource::Missing => &mut object,
-                };
-                object.id()
-            });
-        state.placed.push(Placed {
-            instance: *instance,
-            entity,
-            transform,
-        });
+        let known = state.holders[kind].and_then(|holder| holders.get_mut(holder).ok());
+        if let Some(mut scatter) = known {
+            if scatter.objects == objects {
+                continue;
+            }
+            // objects of a kind are all alike, so the spawned ones only move
+            let scatter = &mut *scatter;
+            let kept = scatter.live.len().min(objects.len());
+            for entity in scatter.live.drain(kept..) {
+                commands.entity(entity).try_despawn();
+            }
+            for (index, entity) in scatter.live.iter().enumerate() {
+                if scatter.objects[index] != objects[index] {
+                    commands.entity(*entity).insert(objects[index]);
+                }
+            }
+            scatter.objects = objects;
+            continue;
+        }
+        if let Some(stale) = state.holders[kind].take() {
+            commands.entity(stale).try_despawn();
+        }
+        let look = &kinds[kind];
+        let holder = commands
+            .spawn((
+                TerrainScatter {
+                    kind: kind as u16,
+                    cull_distance: look.cull_distance,
+                    reach: layout.tile_size * std::f32::consts::FRAC_1_SQRT_2,
+                    source: look.source.clone(),
+                    objects,
+                    live: Vec::new(),
+                },
+                ChildOf(state.entity),
+            ))
+            .id();
+        state.holders[kind] = Some(holder);
     }
 }
 
@@ -353,7 +414,10 @@ pub(crate) fn sync_terrain(
     assets: Res<Assets<MgeTerrainTile>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut terrains: Query<(Entity, Ref<MgeTerrain>, &mut TerrainTiles)>,
+    draft: Res<TerrainDraft>,
+    mut holders: Query<&mut TerrainScatter>,
 ) {
+    let draft = draft.0;
     let changed: HashSet<AssetId<MgeTerrainTile>> = events
         .read()
         .filter_map(|event| match event {
@@ -364,8 +428,15 @@ pub(crate) fn sync_terrain(
         })
         .collect();
     for (root, terrain, mut state) in &mut terrains {
-        let waiting = terrain.tiles.len() != state.tiles.len();
-        if !terrain.is_changed() && !waiting && changed.is_empty() {
+        // tiles that failed to load or do not fit must not keep this running every frame
+        let waiting = terrain.tiles.len() != state.tiles.len()
+            && terrain.tiles.iter().any(|(coord, handle)| {
+                !state.tiles.contains_key(coord)
+                    && !state.unfit.contains(coord)
+                    && assets.contains(handle)
+            });
+        let settle = !draft && !state.late.is_empty();
+        if !terrain.is_changed() && !waiting && !settle && changed.is_empty() {
             continue;
         }
         let layout = terrain.layout();
@@ -374,6 +445,11 @@ pub(crate) fn sync_terrain(
                 commands.entity(tile.entity).try_despawn();
             }
             state.layout = Some(layout);
+            state.unfit.clear();
+            state.late.clear();
+        }
+        if terrain.is_changed() {
+            state.unfit.clear();
         }
         let lods: Vec<u32> = (0..TERRAIN_LODS as u32)
             .map(|lod| layout.stride(lod))
@@ -384,6 +460,8 @@ pub(crate) fn sync_terrain(
 
         // tiles whose own data changed, their neighbours only need new normals
         let mut own: HashSet<IVec2> = HashSet::default();
+        // tiles a draft changed, only their own meshes follow for now
+        let mut quick: HashSet<IVec2> = HashSet::default();
         let gone: Vec<IVec2> = state
             .tiles
             .iter()
@@ -406,10 +484,15 @@ pub(crate) fn sync_terrain(
                 if !state.tiles.contains_key(coord) && changed.contains(&handle.id()) {
                     warn!("terrain tile {coord} does not match the terrain's resolution");
                 }
+                state.unfit.insert(*coord);
                 continue;
             }
+            state.unfit.remove(coord);
             if let Some(tile) = state.tiles.get(coord) {
-                if changed.contains(&handle.id()) {
+                let touched = changed.contains(&handle.id());
+                if touched && draft {
+                    quick.insert(*coord);
+                } else if touched || (settle && state.late.contains(coord)) {
                     own.insert(*coord);
                     commands.entity(tile.entity).insert(MgeTerrainCollider {
                         tile: handle.clone(),
@@ -468,12 +551,16 @@ pub(crate) fn sync_terrain(
             own.insert(*coord);
         }
 
+        if !draft {
+            state.late.clear();
+        }
         let mut dirty = own.clone();
+        dirty.extend(quick.iter().copied());
+        state.late.extend(quick.iter().copied());
+        // normals only read the samples next to an edge, corners never matter
         for coord in &own {
-            for z in -1..=1 {
-                for x in -1..=1 {
-                    dirty.insert(*coord + IVec2::new(x, z));
-                }
+            for offset in [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y] {
+                dirty.insert(*coord + offset);
             }
         }
         let tile_at = |coord: IVec2| -> Option<&TerrainTile> {
@@ -502,6 +589,13 @@ pub(crate) fn sync_terrain(
             })
             .collect();
         let rebuild = state.kinds != kinds;
+        // a draft leaves the objects alone unless the tool placed or removed some
+        own.extend(quick.into_iter().filter(|coord| {
+            match (state.tiles.get(coord), tile_at(*coord)) {
+                (Some(tile_state), Some(tile)) => tile_state.placed != tile.instances,
+                _ => false,
+            }
+        }));
         if !rebuild && own.is_empty() {
             continue;
         }
@@ -521,6 +615,7 @@ pub(crate) fn sync_terrain(
                     tile_state,
                     &state.kinds,
                     rebuild,
+                    &mut holders,
                 );
             }
         }

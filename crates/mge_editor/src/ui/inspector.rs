@@ -1,13 +1,15 @@
 //! Properties of the selected entity, or of the map when nothing is selected.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use bevy::math::{EulerRot, Quat, UVec2, Vec2, Vec3};
 use bevy_egui::egui::{self, DragValue};
 use mge_format::{
-    AssetRef, BodyKind, CameraDef, ColliderDef, ColliderShape, ComponentDef, EMPTY_TILE, EntityDef,
-    LightDef, LightKind, MassDef, MeshDef, MeshShape, ModelDef, OverridePatch, PrefabInstanceDef,
-    PrefabOverride, PropertyValue, Rgba, RigidBodyDef, SpriteDef, TilemapLayerDef, TransformDef,
+    AssetRef, BodyKind, CameraDef, ColliderAssetDef, ColliderDef, ColliderShape, ComponentDef,
+    EMPTY_TILE, EntityDef, LightDef, LightKind, MassDef, MeshDef, MeshShape, ModelDef,
+    OverridePatch, PrefabInstanceDef, PrefabOverride, PropertyValue, Rgba, RigidBodyDef, SpriteDef,
+    TilemapLayerDef, TransformDef,
 };
 
 use super::material;
@@ -22,12 +24,14 @@ const IMAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "webp", "ktx2", "hdr"
 const SHADER_EXTENSIONS: [&str; 2] = ["wesl", "wgsl"];
 /// Edge length a tile is drawn with in the palette.
 const PALETTE_TILE: f32 = 32.0;
-const NEW_PROPERTY_WIDTH: f32 = 120.0;
 const PROPERTY_TYPE_WIDTH: f32 = 60.0;
 
 fn has_extension(file: &str, extensions: &[&str]) -> bool {
-    file.rsplit_once('.')
-        .is_some_and(|(_, extension)| extensions.contains(&extension.to_lowercase().as_str()))
+    file.rsplit_once('.').is_some_and(|(_, extension)| {
+        extensions
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(extension))
+    })
 }
 
 pub(super) fn is_model(file: &str) -> bool {
@@ -41,6 +45,19 @@ pub(super) struct Catalog<'a> {
     pub images: Vec<&'a str>,
     pub shaders: Vec<&'a str>,
     pub prefabs: &'a [MapDoc],
+    pub colliders: Vec<&'a str>,
+    /// Model of the inspected entity.
+    pub model: Option<(AssetRef, u32)>,
+    /// Component index of the collider the gizmo moves.
+    pub grabbed: Option<usize>,
+    /// What a collider asked for, the caller has the editor to do it.
+    pub wish: Cell<Option<Wish>>,
+}
+
+pub(super) enum Wish {
+    Grab(Option<usize>),
+    /// Open this collider file in its workspace.
+    Edit(AssetRef),
 }
 
 impl<'a> Catalog<'a> {
@@ -59,6 +76,10 @@ impl<'a> Catalog<'a> {
             images: files(&IMAGE_EXTENSIONS),
             shaders: files(&SHADER_EXTENSIONS),
             prefabs: &project.prefabs,
+            colliders: project.colliders.iter().map(|c| c.path.as_str()).collect(),
+            model: None,
+            grabbed: None,
+            wish: Cell::new(None),
         }
     }
 }
@@ -73,9 +94,40 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         return;
     };
     let mut after = before.clone();
-    entity(ui, &mut after, &Catalog::new(&editor.project));
+    let model = before
+        .components
+        .iter()
+        .find_map(|component| match component {
+            ComponentDef::Model(model) => Some((model.source.clone(), model.scene)),
+            _ => None,
+        });
+    let mut catalog = Catalog::new(&editor.project);
+    catalog.model = model.clone();
+    catalog.grabbed = editor.sub_selection;
+    entity(ui, &mut after, &catalog);
+    let wish = catalog.wish.take();
+    let kinds = |entity: &EntityDef| -> Vec<_> {
+        entity
+            .components
+            .iter()
+            .map(std::mem::discriminant)
+            .collect()
+    };
+    // the grabbed collider is known by its place in the list
+    if kinds(&after) != kinds(&before) {
+        editor.sub_selection = None;
+    }
     if after != before {
         editor.set_entity(after, true);
+    }
+    match wish {
+        Some(Wish::Grab(grabbed)) => editor.sub_selection = grabbed,
+        Some(Wish::Edit(path)) => {
+            if let Some((model, scene)) = model {
+                editor.open_collider(&path, &model, scene);
+            }
+        }
+        None => {}
     }
     tile_palette(ui, editor);
 }
@@ -85,7 +137,6 @@ fn tile_palette(ui: &mut egui::Ui, editor: &mut Editor) {
     let Some(tile_size) = editor.selected_layer().map(|layer| layer.tile_size) else {
         return;
     };
-    ui.separator();
     theme::section(ui, "Tiles");
     ui.horizontal(|ui| {
         if ui
@@ -196,56 +247,87 @@ fn map_document(ui: &mut egui::Ui, editor: &mut Editor) {
 }
 
 fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
-    ui.horizontal(|ui| {
-        ui.label("Name");
-        ui.text_edit_singleline(&mut entity.name);
-    });
-    ui.weak(format!("Id {}", entity.id.0));
-
-    ui.separator();
-    transform_ui(ui, &mut entity.transform);
-
-    ui.separator();
-    theme::section(ui, "Tags");
-    let mut remove = None;
-    for (index, tag) in entity.tags.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
-            ui.text_edit_singleline(tag);
-            if theme::icon_button(ui, theme::icon::X, "Remove").clicked() {
-                remove = Some(index);
-            }
+    grid(ui, "entity", |ui| {
+        row(ui, "name", |ui| {
+            ui.text_edit_singleline(&mut entity.name);
         });
-    }
+        row(ui, "id", |ui| readout(ui, entity.id.0.to_string()));
+    });
+
+    theme::fold(
+        ui,
+        "transform",
+        "Transform",
+        |_| {},
+        |ui| transform_ui(ui, &mut entity.transform),
+    );
+
+    let tags = format!("Tags ({})", entity.tags.len());
+    let mut add = false;
+    let mut remove = None;
+    theme::fold(
+        ui,
+        "tags",
+        &tags,
+        |ui| add = theme::icon_button(ui, theme::icon::PLUS, "Add tag").clicked(),
+        |ui| {
+            for (index, tag) in entity.tags.iter_mut().enumerate() {
+                ui.push_id(index, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::icon_button(ui, theme::icon::X, "Remove").clicked() {
+                            remove = Some(index);
+                        }
+                        ui.add(egui::TextEdit::singleline(tag).desired_width(f32::INFINITY));
+                    });
+                });
+            }
+            if entity.tags.is_empty() {
+                ui.weak("No tags.");
+            }
+        },
+    );
     if let Some(index) = remove {
         entity.tags.remove(index);
     }
-    if ui.small_button("Add tag").clicked() {
+    if add {
         entity.tags.push(String::new());
     }
 
-    ui.separator();
-    theme::section(ui, "Properties");
-    properties_ui(ui, &mut entity.properties);
+    theme::fold(
+        ui,
+        "properties",
+        "Properties",
+        |_| {},
+        |ui| properties_ui(ui, &mut entity.properties),
+    );
 
-    ui.separator();
     let mut remove = None;
     // index and direction of a component to move
     let mut shift: Option<(usize, bool)> = None;
     let count = entity.components.len();
     for (index, component) in entity.components.iter_mut().enumerate() {
         ui.push_id(index, |ui| {
-            let header = ui
-                .horizontal(|ui| {
-                    ui.label(theme::strong(theme::title(component_name(component))));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::icon_button(ui, theme::icon::TRASH, "Remove component").clicked()
-                        {
-                            remove = Some(index);
-                        }
-                    });
-                })
-                .response;
-            header.interact(egui::Sense::click()).context_menu(|ui| {
+            let name = theme::title(component_name(component));
+            let mut trashed = false;
+            let header = theme::fold(
+                ui,
+                component_name(component),
+                &name,
+                |ui| {
+                    trashed =
+                        theme::icon_button(ui, theme::icon::TRASH, "Remove component").clicked();
+                },
+                |ui| {
+                    component_ui(ui, component, catalog);
+                    if let ComponentDef::Collider(collider) = component {
+                        collider_actions(ui, index, collider, catalog);
+                    }
+                },
+            );
+            if trashed {
+                remove = Some(index);
+            }
+            header.context_menu(|ui| {
                 use theme::icon;
                 if theme::menu_item_enabled(ui, index > 0, icon::ARROW_UP, "Move Up") {
                     shift = Some((index, true));
@@ -258,8 +340,6 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                     remove = Some(index);
                 }
             });
-            component_ui(ui, component, catalog);
-            ui.separator();
         });
     }
     if let Some((index, up)) = shift {
@@ -270,6 +350,7 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
         entity.components.remove(index);
     }
 
+    ui.add_space(8.0);
     ui.menu_button(
         theme::with_icon(theme::icon::PLUS, "Add Component", theme::TEXT),
         |ui| {
@@ -363,9 +444,7 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
         ComponentDef::Collider(collider) => collider_ui(ui, collider, catalog),
         ComponentDef::RigidBody(body) => body_ui(ui, body),
         ComponentDef::PrefabInstance(instance) => {
-            row(ui, "prefab", |ui| {
-                ui.label(instance.prefab.as_str());
-            });
+            row(ui, "prefab", |ui| readout(ui, instance.prefab.as_str()));
         }
         ComponentDef::Sprite(sprite) => sprite_ui(ui, sprite, catalog),
         ComponentDef::TilemapLayer(layer) => tilemap_ui(ui, layer, catalog),
@@ -426,10 +505,9 @@ fn tilemap_ui(ui: &mut egui::Ui, layer: &mut TilemapLayerDef, catalog: &Catalog)
     });
     row(ui, "chunk size", |ui| {
         // the placed tiles are stored per chunk
-        ui.add_enabled(
-            layer.chunks.is_empty(),
-            DragValue::new(&mut layer.chunk_size).range(1..=256),
-        );
+        ui.add_enabled_ui(layer.chunks.is_empty(), |ui| {
+            fill(ui, DragValue::new(&mut layer.chunk_size).range(1..=256));
+        });
     });
     row(ui, "tiles", |ui| {
         let placed = layer
@@ -451,7 +529,9 @@ fn same_kind(a: &ComponentDef, b: &ComponentDef) -> bool {
 
 /// Overrides an instance puts on the entities of its prefab.
 fn instance_ui(ui: &mut egui::Ui, instance: &mut PrefabInstanceDef, catalog: &Catalog) {
-    ui.label(instance.prefab.as_str());
+    grid(ui, "instance", |ui| {
+        row(ui, "prefab", |ui| readout(ui, instance.prefab.as_str()));
+    });
     let Some(prefab) = catalog
         .prefabs
         .iter()
@@ -589,7 +669,7 @@ fn properties_ui(ui: &mut egui::Ui, properties: &mut BTreeMap<String, PropertyVa
     let mut remove = None;
     for (index, (name, value)) in properties.iter_mut().enumerate() {
         ui.push_id(index, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(name);
                 property_value(ui, value);
                 if theme::icon_button(ui, theme::icon::X, "Remove").clicked() {
@@ -607,16 +687,18 @@ fn properties_ui(ui: &mut egui::Ui, properties: &mut BTreeMap<String, PropertyVa
     let mut name = ui
         .data_mut(|data| data.get_temp::<String>(id))
         .unwrap_or_default();
-    ui.horizontal(|ui| {
+    // the button keeps its place, the name takes what is left
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let key = name.trim().to_owned();
+        let free = !key.is_empty() && !properties.contains_key(&key);
+        let add = ui.add_enabled(free, egui::Button::new("Add")).clicked();
         ui.add(
             egui::TextEdit::singleline(&mut name)
-                .desired_width(NEW_PROPERTY_WIDTH)
+                .desired_width(f32::INFINITY)
                 .hint_text("property name"),
         );
-        let key = name.trim();
-        let free = !key.is_empty() && !properties.contains_key(key);
-        if ui.add_enabled(free, egui::Button::new("Add")).clicked() {
-            properties.insert(key.to_owned(), PropertyValue::Bool(false));
+        if add {
+            properties.insert(key, PropertyValue::Bool(false));
             name.clear();
         }
     });
@@ -732,10 +814,10 @@ fn mesh_ui(ui: &mut egui::Ui, mesh: &mut MeshDef, catalog: &Catalog) {
                 pick_required(ui, "file", source, &catalog.models)
             });
             row(ui, "mesh", |ui| {
-                ui.add(DragValue::new(mesh));
+                fill(ui, DragValue::new(mesh));
             });
             row(ui, "primitive", |ui| {
-                ui.add(DragValue::new(primitive));
+                fill(ui, DragValue::new(primitive));
             });
         }
     }
@@ -752,7 +834,7 @@ fn model_ui(ui: &mut egui::Ui, model: &mut ModelDef, catalog: &Catalog) {
         pick_required(ui, "file", &mut model.source, &catalog.models);
     });
     row(ui, "scene", |ui| {
-        ui.add(DragValue::new(&mut model.scene));
+        fill(ui, DragValue::new(&mut model.scene));
     });
 }
 
@@ -840,8 +922,49 @@ fn camera_ui(ui: &mut egui::Ui, camera: &mut CameraDef) {
     }
 }
 
+/// Buttons under a collider that reach beyond its own values.
+fn collider_actions(
+    ui: &mut egui::Ui,
+    index: usize,
+    collider: &mut ColliderDef,
+    catalog: &Catalog,
+) {
+    ui.add_space(2.0);
+    ui.horizontal_wrapped(|ui| {
+        let mut grabbed = catalog.grabbed == Some(index);
+        let toggle = ui
+            .toggle_value(&mut grabbed, "Move with gizmo")
+            .on_hover_text("The gizmo moves this collider instead of the node. Esc lets go.");
+        if toggle.changed() {
+            catalog.wish.set(Some(Wish::Grab(grabbed.then_some(index))));
+        }
+        let Some((model, _)) = &catalog.model else {
+            return;
+        };
+        let button = ui
+            .button("Edit in Collider tab")
+            .on_hover_text("Generates the shapes from the model, with all the details.");
+        if button.clicked() {
+            let asset = match &collider.shape {
+                ColliderShape::Baked { asset } if !asset.as_str().is_empty() => asset.clone(),
+                _ => ColliderAssetDef::path_for(model),
+            };
+            collider.shape = ColliderShape::Baked {
+                asset: asset.clone(),
+            };
+            catalog.wish.set(Some(Wish::Edit(asset)));
+        }
+    });
+}
+
 fn collider_ui(ui: &mut egui::Ui, collider: &mut ColliderDef, catalog: &Catalog) {
+    let baked = catalog
+        .model
+        .as_ref()
+        .map(|(model, _)| ColliderAssetDef::path_for(model))
+        .or_else(|| catalog.colliders.first().map(|file| AssetRef::new(*file)));
     let current = match collider.shape {
+        ColliderShape::Baked { .. } => "baked",
         ColliderShape::Box { .. } => "box",
         ColliderShape::Sphere { .. } => "sphere",
         ColliderShape::Capsule { .. } => "capsule",
@@ -855,48 +978,19 @@ fn collider_ui(ui: &mut egui::Ui, collider: &mut ColliderDef, catalog: &Catalog)
     };
     row(ui, "shape", |ui| {
         choice(ui, current, &mut collider.shape, || {
-            vec![
-                ("box", ColliderShape::Box { size: Vec3::ONE }),
-                ("sphere", ColliderShape::Sphere { radius: 0.5 }),
-                (
-                    "capsule",
-                    ColliderShape::Capsule {
-                        radius: 0.5,
-                        height: 2.0,
-                    },
-                ),
-                (
-                    "cylinder",
-                    ColliderShape::Cylinder {
-                        radius: 0.5,
-                        height: 1.0,
-                    },
-                ),
-                ("convex hull", ColliderShape::ConvexHull { mesh: None }),
-                ("trimesh", ColliderShape::Trimesh { mesh: None }),
-                ("rect (2d)", ColliderShape::Rect { size: Vec2::ONE }),
-                ("circle (2d)", ColliderShape::Circle { radius: 0.5 }),
-                (
-                    "capsule (2d)",
-                    ColliderShape::Capsule2d {
-                        radius: 0.5,
-                        height: 2.0,
-                    },
-                ),
-                (
-                    "polygon (2d)",
-                    ColliderShape::Polygon {
-                        points: vec![
-                            Vec2::new(-0.5, -0.5),
-                            Vec2::new(0.5, -0.5),
-                            Vec2::new(0.0, 0.5),
-                        ],
-                    },
-                ),
-            ]
+            let mut shapes = shapes_3d_and_2d();
+            if let Some(asset) = baked {
+                shapes.insert(6, ("baked", ColliderShape::Baked { asset }));
+            }
+            shapes
         });
     });
     match &mut collider.shape {
+        ColliderShape::Baked { asset } => {
+            row(ui, "file", |ui| {
+                pick_required(ui, "collider file", asset, &catalog.colliders);
+            });
+        }
         ColliderShape::Box { size } => row(ui, "size", |ui| vec3(ui, size, 0.05)),
         ColliderShape::Sphere { radius } | ColliderShape::Circle { radius } => {
             row(ui, "radius", |ui| drag(ui, radius, 0.02, 0.0));
@@ -975,6 +1069,48 @@ fn collider_ui(ui: &mut egui::Ui, collider: &mut ColliderDef, catalog: &Catalog)
     });
 }
 
+fn shapes_3d_and_2d() -> Vec<(&'static str, ColliderShape)> {
+    vec![
+        ("box", ColliderShape::Box { size: Vec3::ONE }),
+        ("sphere", ColliderShape::Sphere { radius: 0.5 }),
+        (
+            "capsule",
+            ColliderShape::Capsule {
+                radius: 0.5,
+                height: 2.0,
+            },
+        ),
+        (
+            "cylinder",
+            ColliderShape::Cylinder {
+                radius: 0.5,
+                height: 1.0,
+            },
+        ),
+        ("convex hull", ColliderShape::ConvexHull { mesh: None }),
+        ("trimesh", ColliderShape::Trimesh { mesh: None }),
+        ("rect (2d)", ColliderShape::Rect { size: Vec2::ONE }),
+        ("circle (2d)", ColliderShape::Circle { radius: 0.5 }),
+        (
+            "capsule (2d)",
+            ColliderShape::Capsule2d {
+                radius: 0.5,
+                height: 2.0,
+            },
+        ),
+        (
+            "polygon (2d)",
+            ColliderShape::Polygon {
+                points: vec![
+                    Vec2::new(-0.5, -0.5),
+                    Vec2::new(0.5, -0.5),
+                    Vec2::new(0.0, 0.5),
+                ],
+            },
+        ),
+    ]
+}
+
 fn body_ui(ui: &mut egui::Ui, body: &mut RigidBodyDef) {
     row(ui, "kind", |ui| {
         ui.horizontal(|ui| {
@@ -1012,7 +1148,7 @@ fn body_ui(ui: &mut egui::Ui, body: &mut RigidBodyDef) {
         drag(ui, &mut body.angular_damping, 0.01, 0.0)
     });
     row(ui, "gravity scale", |ui| {
-        ui.add(DragValue::new(&mut body.gravity_scale).speed(0.01));
+        fill(ui, DragValue::new(&mut body.gravity_scale).speed(0.01));
     });
     row(ui, "lock position", |ui| {
         axes(ui, &mut body.locked_axes.translation)
@@ -1031,79 +1167,172 @@ fn body_ui(ui: &mut egui::Ui, body: &mut RigidBodyDef) {
     });
 }
 
+/// Panels narrower than this put the label above its value.
+const STACK_BELOW: f32 = 190.0;
+const AXIS_COLORS: [egui::Color32; 3] = [
+    egui::Color32::from_rgb(0xe0, 0x5f, 0x5f),
+    egui::Color32::from_rgb(0x6c, 0xbf, 0x5c),
+    egui::Color32::from_rgb(0x4f, 0x8c, 0xff),
+];
+
+/// Rows of labelled values that share the width of the panel.
 pub(super) fn grid(ui: &mut egui::Ui, id: &str, content: impl FnOnce(&mut egui::Ui)) {
     // widgets inside derive their ids from the grid name
     ui.push_id(id, |ui| {
-        egui::Grid::new(id).num_columns(2).show(ui, content);
+        ui.spacing_mut().item_spacing.y = 3.0;
+        content(ui);
     });
 }
 
+/// One line of a [`grid`]: the label in a fixed column, the value fills the rest.
 pub(super) fn row(ui: &mut egui::Ui, label: &str, content: impl FnOnce(&mut egui::Ui)) {
-    ui.label(egui::RichText::new(theme::title(label)).color(theme::TEXT_WEAK));
-    // rows of one grid share a parent, the label keeps their widgets apart
-    ui.push_id(label, content);
-    ui.end_row();
+    let width = ui.available_width();
+    let height = ui.spacing().interact_size.y;
+    let gap = ui.spacing().item_spacing.x;
+    let text = egui::RichText::new(theme::title(label)).color(theme::TEXT_WEAK);
+    let value = |ui: &mut egui::Ui, width: f32| {
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(egui::vec2(width, height), layout, |ui| {
+            ui.set_min_width(width);
+            let spacing = ui.spacing_mut();
+            spacing.combo_width = width;
+            spacing.text_edit_width = width;
+            spacing.slider_width =
+                (width - spacing.interact_size.x - spacing.item_spacing.x).max(24.0);
+            // rows of one grid share a parent, the label keeps their widgets apart
+            ui.push_id(label, content);
+        });
+    };
+    if width < STACK_BELOW {
+        ui.add(egui::Label::new(text.small()).truncate());
+        value(ui, width);
+        ui.add_space(2.0);
+        return;
+    }
+    let label_width = (width * 0.36).clamp(64.0, 132.0);
+    ui.horizontal(|ui| {
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(egui::vec2(label_width, height), layout, |ui| {
+            ui.set_min_width(label_width);
+            ui.add(egui::Label::new(text).truncate());
+        });
+        value(ui, (width - label_width - gap).max(0.0));
+    });
+}
+
+/// A widget as wide as the space that is left in its row.
+pub(super) fn fill(ui: &mut egui::Ui, widget: impl egui::Widget) -> egui::Response {
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    ui.add_sized(size, widget)
+}
+
+/// Value that is shown but cannot be edited: sunken, without the look of a field.
+pub(super) fn readout(ui: &mut egui::Ui, text: impl Into<String>) {
+    let text = text.into();
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), theme::BG);
+    ui.painter()
+        .with_clip_rect(rect.shrink2(egui::vec2(6.0, 0.0)))
+        .text(
+            egui::pos2(rect.left() + 8.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            &text,
+            egui::FontId::monospace(12.0),
+            theme::TEXT_WEAK,
+        );
+    response.on_hover_text(text);
+}
+
+/// Fields next to each other that split the width evenly, each marked with
+/// the colour of its axis.
+fn fields<const N: usize>(
+    ui: &mut egui::Ui,
+    mut field: impl FnMut(&mut egui::Ui, usize, egui::Vec2) -> egui::Response,
+) {
+    const GAP: f32 = 4.0;
+    let width = ((ui.available_width() - GAP * (N as f32 - 1.0)) / N as f32).max(16.0);
+    let size = egui::vec2(width, ui.spacing().interact_size.y);
+    ui.spacing_mut().item_spacing.x = GAP;
+    for index in 0..N {
+        let rect = field(ui, index, size).rect;
+        let strip = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.top() + 4.0),
+            egui::pos2(rect.left() + 2.0, rect.bottom() - 4.0),
+        );
+        ui.painter().rect_filled(strip, 1.0, AXIS_COLORS[index % 3]);
+    }
+}
+
+/// Two fields that share the value column.
+pub(super) fn pair(
+    ui: &mut egui::Ui,
+    left: impl egui::Widget,
+    right: impl egui::Widget,
+) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let width = ((ui.available_width() - 4.0) / 2.0).max(16.0);
+        let size = egui::vec2(width, ui.spacing().interact_size.y);
+        ui.add_sized(size, left) | ui.add_sized(size, right)
+    })
+    .inner
 }
 
 pub(super) fn drag(ui: &mut egui::Ui, value: &mut f32, speed: f64, min: f32) {
-    ui.add(DragValue::new(value).speed(speed).range(min..=f32::MAX));
+    fill(ui, DragValue::new(value).speed(speed).range(min..=f32::MAX));
 }
 
 fn uvec2(ui: &mut egui::Ui, value: &mut UVec2) {
-    ui.horizontal(|ui| {
-        ui.add(DragValue::new(&mut value.x).range(1..=4096));
-        ui.add(DragValue::new(&mut value.y).range(1..=4096));
+    let mut parts = [&mut value.x, &mut value.y];
+    fields::<2>(ui, |ui, index, size| {
+        ui.add_sized(size, DragValue::new(&mut *parts[index]).range(1..=4096))
     });
 }
 
 fn vec2(ui: &mut egui::Ui, value: &mut Vec2, speed: f64) {
-    ui.horizontal(|ui| {
-        ui.add(DragValue::new(&mut value.x).speed(speed));
-        ui.add(DragValue::new(&mut value.y).speed(speed));
+    let mut parts = [&mut value.x, &mut value.y];
+    fields::<2>(ui, |ui, index, size| {
+        ui.add_sized(size, DragValue::new(&mut *parts[index]).speed(speed))
     });
 }
 
-fn vec3(ui: &mut egui::Ui, value: &mut Vec3, speed: f64) {
-    ui.horizontal(|ui| {
-        ui.add(DragValue::new(&mut value.x).speed(speed));
-        ui.add(DragValue::new(&mut value.y).speed(speed));
-        ui.add(DragValue::new(&mut value.z).speed(speed));
+pub(super) fn vec3(ui: &mut egui::Ui, value: &mut Vec3, speed: f64) {
+    let mut parts = [&mut value.x, &mut value.y, &mut value.z];
+    fields::<3>(ui, |ui, index, size| {
+        ui.add_sized(size, DragValue::new(&mut *parts[index]).speed(speed))
     });
 }
 
 fn degrees(ui: &mut egui::Ui, radians: &mut f32) {
     let mut value = radians.to_degrees();
-    if ui
-        .add(
-            DragValue::new(&mut value)
-                .speed(0.5)
-                .range(0.0..=179.0)
-                .suffix("°"),
-        )
-        .changed()
-    {
+    let field = DragValue::new(&mut value)
+        .speed(0.5)
+        .range(0.0..=179.0)
+        .suffix("°");
+    if fill(ui, field).changed() {
         *radians = value.to_radians();
     }
 }
 
 /// Edits a rotation as euler angles, only writing back on change to avoid drift.
-fn euler(ui: &mut egui::Ui, rotation: &mut Quat) {
+pub(super) fn euler(ui: &mut egui::Ui, rotation: &mut Quat) {
     let (y, x, z) = rotation.to_euler(EulerRot::YXZ);
-    let mut angles = Vec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees());
+    let mut angles = [x.to_degrees(), y.to_degrees(), z.to_degrees()];
     let mut changed = false;
-    ui.horizontal(|ui| {
-        for angle in [&mut angles.x, &mut angles.y, &mut angles.z] {
-            changed |= ui
-                .add(DragValue::new(angle).speed(0.5).suffix("°"))
-                .changed();
-        }
+    fields::<3>(ui, |ui, index, size| {
+        let field = DragValue::new(&mut angles[index]).speed(0.5).suffix("°");
+        let response = ui.add_sized(size, field);
+        changed |= response.changed();
+        response
     });
     if changed {
         *rotation = Quat::from_euler(
             EulerRot::YXZ,
-            angles.y.to_radians(),
-            angles.x.to_radians(),
-            angles.z.to_radians(),
+            angles[1].to_radians(),
+            angles[0].to_radians(),
+            angles[2].to_radians(),
         );
     }
 }
@@ -1121,7 +1350,7 @@ fn axes(ui: &mut egui::Ui, axes: &mut [bool; 3]) {
 }
 
 fn bits(ui: &mut egui::Ui, value: &mut u32) {
-    ui.add(DragValue::new(value).binary(8, false));
+    fill(ui, DragValue::new(value).binary(8, false));
 }
 
 /// Dropdown over project files, with an entry for no file.

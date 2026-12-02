@@ -31,6 +31,12 @@ pub struct Settings {
     pub show_coordinates: bool,
     pub show_grid: bool,
     pub vsync: bool,
+    /// Anisotropic filtering of tiled textures, 1 to 16. Read when the editor starts.
+    pub anisotropy: u16,
+    /// Largest edge of the terrain layer textures.
+    pub terrain_texture_size: u32,
+    /// Fewer texture reads for blended materials and terrain.
+    pub fast_materials: bool,
     pub snap_translate: f32,
     /// In degrees.
     pub snap_rotate: f32,
@@ -52,6 +58,9 @@ impl Default for Settings {
             show_coordinates: true,
             show_grid: true,
             vsync: true,
+            anisotropy: 16,
+            terrain_texture_size: 1024,
+            fast_materials: false,
             snap_translate: 0.5,
             snap_rotate: 15.0,
             snap_scale: 0.1,
@@ -98,6 +107,11 @@ impl Settings {
         self.fly_speed = self.fly_speed.clamp(0.5, 2000.0);
         self.fast_factor = self.fast_factor.clamp(1.0, 20.0);
         self.field_of_view = self.field_of_view.clamp(20.0, 120.0);
+        self.anisotropy = self.anisotropy.clamp(1, 16).next_power_of_two();
+        self.terrain_texture_size = self
+            .terrain_texture_size
+            .clamp(128, 1024)
+            .next_power_of_two();
         self.snap_translate = self.snap_translate.clamp(0.001, 100.0);
         self.snap_rotate = self.snap_rotate.clamp(0.1, 180.0);
         self.snap_scale = self.snap_scale.clamp(0.001, 10.0);

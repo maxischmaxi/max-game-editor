@@ -25,6 +25,9 @@ pub type MgeTerrainMaterial = ExtendedMaterial<StandardMaterial, TerrainExt>;
 /// Largest edge of the slices of the layer textures.
 pub const MAX_LAYER_TEXTURE_SIZE: u32 = 1024;
 
+/// Weight weak layers lose with fast materials, so fewer layers are read per pixel.
+const FAST_LAYER_CUT: f32 = 0.12;
+
 const SHADER: &str = "embedded://mge_runtime/terrain.wesl";
 
 #[derive(ShaderType, Clone, Debug, Default, PartialEq)]
@@ -33,6 +36,8 @@ pub struct TerrainParams {
     pub color: [Vec4; MAX_TERRAIN_LAYERS],
     /// Roughness and metallic of every layer.
     pub surface: [Vec4; MAX_TERRAIN_LAYERS],
+    /// x: a layer has a normal map, y: a layer has a surface map, z: weight weak layers lose.
+    pub flags: Vec4,
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
@@ -110,7 +115,8 @@ struct LayerSource {
 }
 
 struct Arrays {
-    size: u32,
+    /// Edge of the color, normal and surface slices.
+    sizes: [u32; 3],
     layers: u32,
     color: Vec<u8>,
     normal: Vec<u8>,
@@ -159,50 +165,61 @@ fn fit(pixels: Pixels, size: u32, srgb: bool) -> Vec<u8> {
 
 /// One slice with all its mip levels per layer, layer after layer.
 fn build_arrays(layers: Vec<LayerSource>) -> Arrays {
-    let size = layers
-        .iter()
-        .flat_map(|layer| {
-            [
-                &layer.color,
-                &layer.normal,
-                &layer.metallic_roughness,
-                &layer.occlusion,
-            ]
-        })
-        .flatten()
-        .map(|pixels| pixels.width.max(pixels.height))
-        .max()
-        .unwrap_or(1)
-        .next_power_of_two()
-        .min(MAX_LAYER_TEXTURE_SIZE);
-    let plain = |color: [u8; 4]| color.repeat((size * size) as usize);
+    // every array only gets as large as its own textures need
+    let limit = crate::terrain_texture_size();
+    let edge = |maps: &dyn Fn(&LayerSource) -> [Option<&Pixels>; 2]| {
+        layers
+            .iter()
+            .flat_map(maps)
+            .flatten()
+            .map(|pixels| pixels.width.max(pixels.height))
+            .max()
+            .unwrap_or(1)
+            .next_power_of_two()
+            .min(limit)
+    };
+    let sizes = [
+        edge(&|layer| [layer.color.as_ref(), None]),
+        edge(&|layer| [layer.normal.as_ref(), None]),
+        edge(&|layer| [layer.metallic_roughness.as_ref(), layer.occlusion.as_ref()]),
+    ];
+    let plain = |color: [u8; 4], size: u32| color.repeat((size * size) as usize);
     let mut arrays = Arrays {
-        size,
+        sizes,
         layers: layers.len() as u32,
         color: Vec::new(),
         normal: Vec::new(),
         surface: Vec::new(),
     };
+    let [color_size, normal_size, surface_size] = sizes;
     for layer in layers {
         let color = match layer.color {
-            Some(pixels) => fit(pixels, size, true),
-            None => plain([255; 4]),
+            Some(pixels) => fit(pixels, color_size, true),
+            None => plain([255; 4], color_size),
         };
         let normal = match layer.normal {
-            Some(pixels) => fit(pixels, size, false),
-            None => plain([128, 128, 255, 255]),
+            Some(pixels) => fit(pixels, normal_size, false),
+            None => plain([128, 128, 255, 255], normal_size),
         };
         let mut surface = match layer.metallic_roughness {
-            Some(pixels) => fit(pixels, size, false),
-            None => plain([255; 4]),
+            Some(pixels) => fit(pixels, surface_size, false),
+            None => plain([255; 4], surface_size),
         };
-        let occlusion = layer.occlusion.map(|pixels| fit(pixels, size, false));
+        let occlusion = layer
+            .occlusion
+            .map(|pixels| fit(pixels, surface_size, false));
         for (index, texel) in surface.chunks_exact_mut(4).enumerate() {
             texel[0] = occlusion.as_ref().map_or(255, |data| data[index * 4]);
         }
-        arrays.color.extend(mip_chain(color, size, size, true));
-        arrays.normal.extend(mip_chain(normal, size, size, false));
-        arrays.surface.extend(mip_chain(surface, size, size, false));
+        arrays
+            .color
+            .extend(mip_chain(color, color_size, color_size, true));
+        arrays
+            .normal
+            .extend(mip_chain(normal, normal_size, normal_size, false));
+        arrays
+            .surface
+            .extend(mip_chain(surface, surface_size, surface_size, false));
     }
     arrays
 }
@@ -229,7 +246,7 @@ fn array_image(data: Vec<u8>, size: u32, layers: u32, format: TextureFormat) -> 
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
         address_mode_v: ImageAddressMode::Repeat,
-        anisotropy_clamp: 16,
+        anisotropy_clamp: crate::anisotropy(),
         ..ImageSamplerDescriptor::linear()
     });
     image
@@ -290,7 +307,16 @@ fn describe(
         }
         params.color[index] = tint.extend(repeats);
         params.surface[index] = surface;
+        if textures[1].is_some() {
+            params.flags.x = 1.0;
+        }
+        if textures[2].is_some() || textures[3].is_some() {
+            params.flags.y = 1.0;
+        }
         images.push(textures);
+    }
+    if crate::fast_materials() {
+        params.flags.z = FAST_LAYER_CUT;
     }
     (params, images)
 }
@@ -407,7 +433,7 @@ fn sync_look(
             let (ids, _) = look.task.take().unwrap();
             look.sources = Some(ids);
             let Arrays {
-                size,
+                sizes,
                 layers,
                 color,
                 normal,
@@ -415,14 +441,19 @@ fn sync_look(
             } = arrays;
             let color = images.add(array_image(
                 color,
-                size,
+                sizes[0],
                 layers,
                 TextureFormat::Rgba8UnormSrgb,
             ));
-            let normal = images.add(array_image(normal, size, layers, TextureFormat::Rgba8Unorm));
+            let normal = images.add(array_image(
+                normal,
+                sizes[1],
+                layers,
+                TextureFormat::Rgba8Unorm,
+            ));
             let surface = images.add(array_image(
                 surface,
-                size,
+                sizes[2],
                 layers,
                 TextureFormat::Rgba8Unorm,
             ));
@@ -461,7 +492,7 @@ mod tests {
     }
 
     #[test]
-    fn layers_share_one_size_and_carry_their_mips() {
+    fn arrays_fit_their_own_textures_and_carry_their_mips() {
         let arrays = build_arrays(vec![
             LayerSource {
                 color: Some(solid([10, 20, 30, 255], 8)),
@@ -473,7 +504,7 @@ mod tests {
                 ..default()
             },
         ]);
-        assert_eq!((arrays.size, arrays.layers), (8, 2));
+        assert_eq!((arrays.sizes, arrays.layers), ([8, 1, 4], 2));
         // 8x8, 4x4, 2x2, 1x1
         let slice = (64 + 16 + 4 + 1) * 4;
         assert_eq!(arrays.color.len(), slice * 2);
@@ -482,6 +513,9 @@ mod tests {
         assert_eq!(arrays.color[slice * 2 - 4..], [200, 100, 50, 255]);
         // a layer without textures is flat and leaves the numbers alone
         assert_eq!(arrays.normal[..4], [128, 128, 255, 255]);
+        assert_eq!(arrays.normal.len(), 4 * 2);
+        // 4x4, 2x2, 1x1
+        let slice = (16 + 4 + 1) * 4;
         assert_eq!(arrays.surface[..4], [255, 255, 255, 255]);
         assert_eq!(arrays.surface[slice..slice + 4], [40, 255, 255, 255]);
     }
@@ -492,14 +526,14 @@ mod tests {
             color: Some(solid([9, 9, 9, 255], MAX_LAYER_TEXTURE_SIZE * 2)),
             ..default()
         }]);
-        assert_eq!(arrays.size, MAX_LAYER_TEXTURE_SIZE);
+        assert_eq!(arrays.sizes[0], MAX_LAYER_TEXTURE_SIZE);
         assert_eq!(arrays.color[..4], [9, 9, 9, 255]);
     }
 
     #[test]
     fn terrains_without_layers_get_one_plain_slice() {
         let arrays = build_arrays(vec![LayerSource::default()]);
-        assert_eq!((arrays.size, arrays.layers), (1, 1));
+        assert_eq!((arrays.sizes, arrays.layers), ([1; 3], 1));
         assert_eq!(arrays.color, [255; 4]);
     }
 }

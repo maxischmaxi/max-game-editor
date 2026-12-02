@@ -5,12 +5,13 @@ use std::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy_egui::egui;
 use mge_format::{
-    AssetRef, ComponentDef, EntityDef, EntityId, MapKind, MapSettings, MaterialDef,
+    AssetRef, ColliderDef, ComponentDef, EntityDef, EntityId, MapKind, MapSettings, MaterialDef,
     PrefabInstanceDef, TerrainDef, TilemapLayerDef, next_entity_id,
 };
 use mge_runtime::terrain::{TerrainField, brush};
 
 use crate::{
+    collider::ColliderState,
     history::{Edit, ProjectEdit, ProjectHistory},
     import_plan::Plan,
     project::{MapDoc, Project},
@@ -29,6 +30,8 @@ pub enum Sync {
     /// Only tiles changed, patch the spawned tile layers.
     Tiles,
     /// Respawn the map.
+    /// Single entities changed in ways that need no respawn.
+    Entities,
     Rebuild,
 }
 
@@ -51,10 +54,15 @@ pub struct Editor {
     pub palette: Option<Palette>,
     pub selection: Option<EntityId>,
     pub sync: Sync,
+    /// Entities the preview patches in place on `Sync::Entities`.
+    pub patched: Vec<EntityId>,
     /// The terrain of the preview has to be set up again, its tiles stay.
     pub terrain_changed: bool,
     pub workspace: Workspace,
     pub terraform: Terraform,
+    pub collider: ColliderState,
+    /// Collider component of the selection that the gizmo moves instead of the entity.
+    pub sub_selection: Option<usize>,
     /// Inbox of the message log, moved into `messages` every frame.
     pub status: String,
     pub messages: Vec<Message>,
@@ -77,6 +85,8 @@ pub struct Editor {
     pub keyboard_free: bool,
     /// Where the viewport camera is.
     pub camera_position: Vec3,
+    /// Frames per second and milliseconds per frame, averaged over half a second.
+    pub frame_rate: (f32, f32),
     /// Setting that was just changed with the mouse wheel.
     pub hud: Option<Hud>,
     /// Undo steps of edits outside the open map or prefab.
@@ -281,6 +291,7 @@ impl Editor {
             palette: None,
             selection: None,
             sync: Sync::Rebuild,
+            patched: Vec::new(),
             terrain_changed: false,
             status: String::new(),
             messages: Vec::new(),
@@ -296,6 +307,7 @@ impl Editor {
             focus_requested: false,
             keyboard_free: true,
             camera_position: Vec3::ZERO,
+            frame_rate: (0.0, 0.0),
             hud: None,
             project_history: ProjectHistory::default(),
             selected_material: None,
@@ -308,6 +320,8 @@ impl Editor {
             rebuild_after_reload: false,
             workspace: Workspace::default(),
             terraform: Terraform::default(),
+            collider: ColliderState::default(),
+            sub_selection: None,
         }
     }
 
@@ -321,6 +335,10 @@ impl Editor {
 
     /// Whether the edited document is shown with the 2d or the 3d camera.
     pub fn view_kind(&self) -> MapKind {
+        // the collider stage always shows a model
+        if self.workspace == Workspace::Collider {
+            return MapKind::D3;
+        }
         if self.active_prefab.is_none() {
             return self.map().def.kind;
         }
@@ -386,6 +404,9 @@ impl Editor {
 
     /// Selects an entity, which also takes the inspector back from a material.
     pub fn select(&mut self, id: Option<EntityId>) {
+        if self.selection != id {
+            self.sub_selection = None;
+        }
         self.selection = id;
         self.selected_material = None;
     }
@@ -621,6 +642,13 @@ impl Editor {
         }
         let sync = if edit.transform_only() {
             Sync::Transforms
+        } else if let Some(id) = edit.patchable()
+            && self.sync != Sync::Tiles
+        {
+            if !self.patched.contains(&id) {
+                self.patched.push(id);
+            }
+            Sync::Entities
         } else {
             Sync::Rebuild
         };
@@ -642,15 +670,29 @@ impl Editor {
     }
 
     pub fn can_undo(&self) -> bool {
+        if self.workspace == Workspace::Collider {
+            return self.collider_doc().is_some_and(|doc| doc.can_undo());
+        }
         self.map().history.can_undo() || self.project_history.undo_stamp().is_some()
     }
 
     pub fn can_redo(&self) -> bool {
+        if self.workspace == Workspace::Collider {
+            return self.collider_doc().is_some_and(|doc| doc.can_redo());
+        }
         self.map().history.can_redo() || self.project_history.redo_stamp().is_some()
     }
 
     /// Takes back the newest step, of the open document or of the project.
     pub fn undo(&mut self) {
+        // the collider workspace keeps its own steps per file
+        if self.workspace == Workspace::Collider {
+            if let Some(doc) = self.collider_doc_mut() {
+                doc.undo();
+            }
+            self.collider.vertex = None;
+            return;
+        }
         // a stroke that is still drawn becomes a step first
         self.end_stroke();
         if self.project_history.undo_stamp() > self.map().history.undo_stamp() {
@@ -667,6 +709,13 @@ impl Editor {
     }
 
     pub fn redo(&mut self) {
+        if self.workspace == Workspace::Collider {
+            if let Some(doc) = self.collider_doc_mut() {
+                doc.redo();
+            }
+            self.collider.vertex = None;
+            return;
+        }
         self.end_stroke();
         // the oldest step that was taken back comes back first
         let project = self.project_history.redo_stamp();
@@ -876,6 +925,11 @@ impl Editor {
     }
 
     /// Whether the viewport belongs to the terrain brushes.
+    /// Whether the collider workspace owns the viewport.
+    pub fn staging(&self) -> bool {
+        self.workspace == Workspace::Collider
+    }
+
     pub fn terraforming(&self) -> bool {
         self.workspace == Workspace::Terraform
     }
@@ -902,9 +956,34 @@ impl Editor {
         self.record(edit, false);
     }
 
+    /// The collider the gizmo moves, if one is picked inside the selection.
+    pub fn selected_collider(&self) -> Option<&ColliderDef> {
+        let entity = self.entity(self.selection?)?;
+        match entity.components.get(self.sub_selection?)? {
+            ComponentDef::Collider(collider) => Some(collider),
+            _ => None,
+        }
+    }
+
+    /// Position of the grabbed collider among the colliders of its entity.
+    pub fn selected_slot(&self) -> Option<usize> {
+        self.selected_collider()?;
+        let entity = self.entity(self.selection?)?;
+        let before = &entity.components[..self.sub_selection?];
+        Some(
+            before
+                .iter()
+                .filter(|component| matches!(component, ComponentDef::Collider(_)))
+                .count(),
+        )
+    }
+
     fn drop_stale_selection(&mut self) {
         if self.selection.is_some_and(|id| self.entity(id).is_none()) {
             self.selection = None;
+        }
+        if self.selected_collider().is_none() {
+            self.sub_selection = None;
         }
     }
 

@@ -2,6 +2,7 @@
 //! a project the start window with the recent projects opens.
 
 mod camera;
+mod collider;
 mod export;
 mod history;
 mod import;
@@ -20,9 +21,11 @@ mod workspace;
 use std::path::PathBuf;
 
 use bevy::{
-    asset::io::AssetSourceBuilder, dev_tools::infinite_grid::InfiniteGridPlugin,
-    gizmos::transform_gizmo::TransformGizmoPlugin, picking::mesh_picking::MeshPickingPlugin,
+    asset::io::AssetSourceBuilder,
+    dev_tools::infinite_grid::InfiniteGridPlugin,
+    gizmos::transform_gizmo::TransformGizmoPlugin,
     prelude::*,
+    winit::{UpdateMode, WinitSettings},
 };
 use bevy_egui::{EguiGlobalSettings, EguiPlugin};
 use mge_runtime::MgePlugin;
@@ -88,12 +91,21 @@ fn main() {
             close_when_requested: false,
             ..default()
         }),
-        MeshPickingPlugin,
         TransformGizmoPlugin,
         InfiniteGridPlugin,
         EguiPlugin::default(),
-        MgePlugin::default(),
+        MgePlugin {
+            anisotropy: editor.settings.anisotropy,
+            terrain_texture_size: editor.settings.terrain_texture_size,
+            fast_materials: editor.settings.fast_materials,
+            ..default()
+        },
     ))
+    // a window in the background only needs to keep its jobs going
+    .insert_resource(WinitSettings {
+        focused_mode: UpdateMode::Continuous,
+        unfocused_mode: UpdateMode::reactive_low_power(std::time::Duration::from_millis(100)),
+    })
     // the egui camera is spawned by the editor itself
     .insert_resource(EguiGlobalSettings {
         auto_create_primary_context: false,
@@ -105,9 +117,11 @@ fn main() {
         preview::plugin,
         import::plugin,
         terraform::plugin,
+        collider::plugin,
         export::plugin,
         settings::plugin,
         ui::plugin,
     ))
     .run();
+    recent::follow();
 }

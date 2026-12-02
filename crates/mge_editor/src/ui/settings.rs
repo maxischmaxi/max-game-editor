@@ -54,6 +54,35 @@ pub fn window(ctx: &egui::Context, editor: &mut Editor, gizmo: &mut TransformGiz
                 check(ui, "Show coordinates", &mut s.show_coordinates);
                 check(ui, "Show grid", &mut s.show_grid);
                 check(ui, "VSync", &mut s.vsync);
+                ui.label("Texture filtering")
+                    .on_hover_text("Lower is faster on weak graphics cards, used after a restart");
+                egui::ComboBox::from_id_salt("anisotropy")
+                    .selected_text(format!("{}x", s.anisotropy))
+                    .show_ui(ui, |ui| {
+                        for level in [1, 2, 4, 8, 16] {
+                            ui.selectable_value(&mut s.anisotropy, level, format!("{level}x"));
+                        }
+                    });
+                ui.end_row();
+                ui.label("Terrain textures")
+                    .on_hover_text("Smaller needs less graphics memory, used after a restart");
+                egui::ComboBox::from_id_salt("terrain textures")
+                    .selected_text(format!("{} px", s.terrain_texture_size))
+                    .show_ui(ui, |ui| {
+                        for size in [128, 256, 512, 1024] {
+                            ui.selectable_value(
+                                &mut s.terrain_texture_size,
+                                size,
+                                format!("{size} px"),
+                            );
+                        }
+                    });
+                ui.end_row();
+                ui.label("Fast materials").on_hover_text(
+                    "Blended materials dither and terrain drops weak layers, used after a restart",
+                );
+                ui.checkbox(&mut s.fast_materials, "");
+                ui.end_row();
             });
 
             theme::section(ui, "Snapping");

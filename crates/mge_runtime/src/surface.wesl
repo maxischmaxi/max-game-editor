@@ -144,6 +144,12 @@ fn scaled(texel: Texel, weight: f32) -> Texel {
     return out;
 }
 
+// Drops parts that barely show, so their textures need not be read.
+fn trimmed(weights: vec3<f32>) -> vec3<f32> {
+    let kept = max(weights - vec3<f32>(0.02), vec3<f32>(0.0));
+    return kept / (kept.x + kept.y + kept.z);
+}
+
 fn sum(a: Texel, b: Texel) -> Texel {
     var out: Texel;
     out.color = a.color + b.color;
@@ -182,9 +188,13 @@ fn surface(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>, fade: f32, random: f32
         if params.values[2].w > 0.5 {
             texel = read(uv + hash2(corners[pick(weights, random)]), ddx, ddy);
         } else {
-            texel = scaled(read(uv + hash2(corners[0]), ddx, ddy), weights.x);
-            texel = sum(texel, scaled(read(uv + hash2(corners[1]), ddx, ddy), weights.y));
-            texel = sum(texel, scaled(read(uv + hash2(corners[2]), ddx, ddy), weights.z));
+            weights = trimmed(weights);
+            for (var corner = 0u; corner < 3u; corner++) {
+                if weights[corner] > 0.0 {
+                    let part = read(uv + hash2(corners[corner]), ddx, ddy);
+                    texel = sum(texel, scaled(part, weights[corner]));
+                }
+            }
         }
     } else {
         texel = read(uv, ddx, ddy);
@@ -280,7 +290,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             bent = projected_normal(normal, texel.normal, axis);
         } else {
             bent = vec3<f32>(0.0);
+            weights = trimmed(weights);
             for (var axis = 0u; axis < 3u; axis++) {
+                if weights[axis] <= 0.0 {
+                    continue;
+                }
                 let side = surface(
                     matrix * projected(p, axis) + translation,
                     matrix * projected(dpdx, axis),
@@ -288,11 +302,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
                     fade,
                     random,
                 );
-                if axis == 0u {
-                    texel = scaled(side, weights[axis]);
-                } else {
-                    texel = sum(texel, scaled(side, weights[axis]));
-                }
+                texel = sum(texel, scaled(side, weights[axis]));
                 bent += projected_normal(normal, side.normal, axis) * weights[axis];
             }
         }

@@ -7,7 +7,7 @@ use mge_format::{
     MaterialDef, ShaderParam, ShaderTexture, StandardMaterialDef,
 };
 
-use super::inspector::{Catalog, choice, color, grid, pick, pick_required, row};
+use super::inspector::{Catalog, choice, color, fill, grid, pair, pick, pick_required, row};
 use crate::{
     state::{Doomed, Editor},
     theme,
@@ -157,7 +157,6 @@ fn standard_ui(
         });
     });
 
-    ui.separator();
     theme::section(ui, "Tiling");
     let triplanar = variation && material.triplanar.enabled;
     grid(ui, "tiling", |ui| {
@@ -168,17 +167,22 @@ fn standard_ui(
             } else {
                 "Repeats of the textures across the surface"
             };
-            ui.add(DragValue::new(&mut uv.tiling.x).speed(0.05).prefix("x "))
-                .on_hover_text(hint);
-            ui.add(DragValue::new(&mut uv.tiling.y).speed(0.05).prefix("y "))
-                .on_hover_text(hint);
+            pair(
+                ui,
+                DragValue::new(&mut uv.tiling.x).speed(0.05).prefix("x "),
+                DragValue::new(&mut uv.tiling.y).speed(0.05).prefix("y "),
+            )
+            .on_hover_text(hint);
         });
         row(ui, "offset", |ui| {
-            ui.add(DragValue::new(&mut uv.offset.x).speed(0.01).prefix("x "));
-            ui.add(DragValue::new(&mut uv.offset.y).speed(0.01).prefix("y "));
+            pair(
+                ui,
+                DragValue::new(&mut uv.offset.x).speed(0.01).prefix("x "),
+                DragValue::new(&mut uv.offset.y).speed(0.01).prefix("y "),
+            );
         });
         row(ui, "rotation", |ui| {
-            ui.add(DragValue::new(&mut uv.rotation).speed(1.0).suffix("°"));
+            fill(ui, DragValue::new(&mut uv.rotation).speed(1.0).suffix("°"));
         });
     });
     if !variation {
@@ -200,7 +204,6 @@ fn standard_ui(
         }
     });
 
-    ui.separator();
     theme::section(ui, "Detail");
     grid(ui, "detail", |ui| {
         let detail = &mut material.detail;
@@ -213,10 +216,12 @@ fn standard_ui(
         if detail.active() {
             row(ui, "detail tiling", |ui| {
                 let hint = "Repeats of the detail textures per tile";
-                ui.add(DragValue::new(&mut detail.tiling.x).speed(0.1).prefix("x "))
-                    .on_hover_text(hint);
-                ui.add(DragValue::new(&mut detail.tiling.y).speed(0.1).prefix("y "))
-                    .on_hover_text(hint);
+                pair(
+                    ui,
+                    DragValue::new(&mut detail.tiling.x).speed(0.1).prefix("x "),
+                    DragValue::new(&mut detail.tiling.y).speed(0.1).prefix("y "),
+                )
+                .on_hover_text(hint);
             });
             if detail.color_texture.is_some() {
                 row(ui, "color strength", |ui| {
@@ -229,7 +234,8 @@ fn standard_ui(
                 });
             }
             row(ui, "fade distance", |ui| {
-                ui.add(
+                fill(
+                    ui,
                     DragValue::new(&mut detail.fade_distance)
                         .speed(0.5)
                         .range(0.0..=10000.0),
@@ -239,7 +245,6 @@ fn standard_ui(
         }
     });
 
-    ui.separator();
     theme::section(ui, "Variation");
     grid(ui, "variation", |ui| {
         let variation = &mut material.variation;
@@ -293,7 +298,6 @@ fn custom_ui(ui: &mut egui::Ui, material: &mut CustomMaterialDef, catalog: &Cata
         });
     });
 
-    ui.separator();
     theme::section(ui, "Parameters");
     let mut remove = None;
     for (index, param) in material.params.iter_mut().enumerate() {
@@ -321,7 +325,6 @@ fn custom_ui(ui: &mut egui::Ui, material: &mut CustomMaterialDef, catalog: &Cata
     }
     ui.weak("The shader reads them as params.values[index]");
 
-    ui.separator();
     theme::section(ui, "Textures");
     let mut remove = None;
     for (index, texture) in material.textures.iter_mut().enumerate() {
@@ -353,7 +356,6 @@ fn custom_ui(ui: &mut egui::Ui, material: &mut CustomMaterialDef, catalog: &Cata
         ui.weak("Import an image to add textures");
     }
 
-    ui.separator();
     theme::section(ui, "Standard inputs");
     standard_ui(ui, &mut material.base, catalog, false);
 }

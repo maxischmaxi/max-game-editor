@@ -7,8 +7,8 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldAsset;
 use mge_format::{
-    AlphaModeDef, AssetRef, BlendDef, ColliderShape, ComponentDef, Document, EntityDef,
-    FormatError, MapDef, MaterialDef, MeshShape, OverridePatch, PrefabDef, Rgba,
+    AlphaModeDef, AssetRef, BlendDef, ColliderAssetDef, ColliderShape, ComponentDef, Document,
+    EntityDef, FormatError, MapDef, MaterialDef, MeshShape, OverridePatch, PrefabDef, Rgba,
     StandardMaterialDef, TerrainDef, TerrainTile, WorldDef,
 };
 use thiserror::Error;
@@ -28,10 +28,10 @@ pub struct MgeWorld {
     pub def: WorldDef,
     /// Folder all references of this world are relative to.
     pub root: AssetPath<'static>,
-    /// Maps are loaded on demand.
+    /// Maps, prefabs and materials are loaded on demand, a world only knows where they are.
     pub maps: HashMap<String, AssetPath<'static>>,
-    pub prefabs: HashMap<String, Handle<MgePrefab>>,
-    pub materials: HashMap<String, Handle<MgeMaterial>>,
+    pub prefabs: HashMap<String, AssetPath<'static>>,
+    pub materials: HashMap<String, AssetPath<'static>>,
 }
 
 /// A loaded map document.
@@ -68,6 +68,12 @@ pub struct MgeTerrainTile {
     pub tile: TerrainTile,
 }
 
+/// Baked collision shapes of a model.
+#[derive(Asset, TypePath, Debug, Clone)]
+pub struct MgeCollider {
+    pub def: ColliderAssetDef,
+}
+
 /// Handles of everything the entities of a document reference.
 #[derive(Debug, Default)]
 pub struct Deps {
@@ -76,6 +82,7 @@ pub struct Deps {
     pub materials: HashMap<AssetRef, Handle<MgeMaterial>>,
     pub prefabs: HashMap<AssetRef, Handle<MgePrefab>>,
     pub images: HashMap<AssetRef, Handle<Image>>,
+    pub colliders: HashMap<AssetRef, Handle<MgeCollider>>,
     /// Terrain tiles by their coordinate.
     pub tiles: HashMap<IVec2, Handle<MgeTerrainTile>>,
 }
@@ -106,12 +113,14 @@ impl Deps {
         let prefabs = self.prefabs.values().map(|handle| handle.id().untyped());
         let images = self.images.values().map(|handle| handle.id().untyped());
         let tiles = self.tiles.values().map(|handle| handle.id().untyped());
+        let colliders = self.colliders.values().map(|handle| handle.id().untyped());
         scenes
             .chain(meshes)
             .chain(materials)
             .chain(prefabs)
             .chain(images)
             .chain(tiles)
+            .chain(colliders)
     }
 
     /// Loads the tiles of a terrain and everything its layers and scatter kinds use.
@@ -174,6 +183,8 @@ impl Deps {
         ctx: &mut impl DepLoader,
     ) {
         match component {
+            // a model without a file yet has nothing to load
+            ComponentDef::Model(model) if model.source.as_str().is_empty() => {}
             ComponentDef::Model(model) => {
                 self.scenes
                     .entry((model.source.clone(), model.scene))
@@ -217,6 +228,13 @@ impl Deps {
                 }
             }
             ComponentDef::Collider(collider) => {
+                if let ColliderShape::Baked { asset } = &collider.shape
+                    && !asset.as_str().is_empty()
+                {
+                    self.colliders
+                        .entry(asset.clone())
+                        .or_insert_with(|| ctx.load_dep(resolve(root, asset)));
+                }
                 if let ColliderShape::ConvexHull { mesh: Some(source) }
                 | ColliderShape::Trimesh { mesh: Some(source) } = &collider.shape
                 {
@@ -293,17 +311,12 @@ impl AssetLoader for MgeWorldLoader {
         let prefabs = def
             .prefabs
             .iter()
-            .map(|prefab| (prefab.name.clone(), ctx.load(resolve(&root, &prefab.path))))
+            .map(|prefab| (prefab.name.clone(), resolve(&root, &prefab.path)))
             .collect();
         let materials = def
             .materials
             .iter()
-            .map(|material| {
-                (
-                    material.name.clone(),
-                    ctx.load(resolve(&root, &material.path)),
-                )
-            })
+            .map(|material| (material.name.clone(), resolve(&root, &material.path)))
             .collect();
         Ok(MgeWorld {
             def,
@@ -367,6 +380,29 @@ impl AssetLoader for MgeTerrainTileLoader {
 
     fn extensions(&self) -> &[&str] {
         &["tile.bin"]
+    }
+}
+
+#[derive(TypePath, Default)]
+pub struct MgeColliderLoader;
+
+impl AssetLoader for MgeColliderLoader {
+    type Asset = MgeCollider;
+    type Settings = ();
+    type Error = MgeLoadError;
+
+    async fn load(
+        &self,
+        reader: &mut dyn Reader,
+        _settings: &(),
+        _ctx: &mut LoadContext<'_>,
+    ) -> Result<MgeCollider, MgeLoadError> {
+        let def = read_document(reader).await?;
+        Ok(MgeCollider { def })
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["collider.ron", "collider.bin"]
     }
 }
 
@@ -504,7 +540,7 @@ fn surface_params(def: &StandardMaterialDef) -> [Vec4; 5] {
             uv.translation.x,
             uv.translation.y,
             1.0 + variation.blend_sharpness.clamp(0.0, 1.0) * 7.0,
-            flag(def.blend == BlendDef::Dithered),
+            flag(def.blend == BlendDef::Dithered || crate::fast_materials()),
         ),
         Vec4::new(
             flag(def.triplanar.enabled),
@@ -558,7 +594,7 @@ fn load_texture(
                 address_mode_u: ImageAddressMode::Repeat,
                 address_mode_v: ImageAddressMode::Repeat,
                 // keeps tiled ground sharp at flat angles
-                anisotropy_clamp: 16,
+                anisotropy_clamp: crate::anisotropy(),
                 ..ImageSamplerDescriptor::linear()
             });
         })

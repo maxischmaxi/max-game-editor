@@ -7,11 +7,11 @@ use std::{
     time::Instant,
 };
 
-use bevy::math::IVec2;
+use bevy::math::{IVec2, Vec3};
 use mge_format::{
-    AssetRef, ComponentDef, CustomMaterialDef, Document, EntityDef, LightDef, LightKind, MapDef,
-    MapKind, MaterialDef, NamedRef, PrefabDef, References, Rgba, ShaderParam, TerrainDef,
-    TerrainTile, TerrainTileRef, TransformDef, WorldDef,
+    AssetRef, ColliderAssetDef, ComponentDef, CustomMaterialDef, Document, EntityDef, LightDef,
+    LightKind, MapDef, MapKind, MaterialDef, NamedRef, PrefabDef, References, Rgba, ShaderParam,
+    TerrainDef, TerrainTile, TerrainTileRef, TransformDef, WorldDef,
 };
 use mge_runtime::{TEMPLATE_SHADER, terrain::TerrainField};
 
@@ -20,6 +20,143 @@ use crate::history::History;
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const WORLD_EXTENSION: &str = ".world.ron";
+const COLLIDER_EXTENSION: &str = ".collider.ron";
+/// Undo steps a collider file keeps.
+const COLLIDER_UNDO: usize = 64;
+
+/// The collision shapes of a model, a file next to it.
+pub struct ColliderDoc {
+    pub path: AssetRef,
+    pub def: ColliderAssetDef,
+    pub dirty: bool,
+    /// Outline of every baked shape, in the space of the model.
+    pub wires: Vec<Vec<[Vec3; 2]>>,
+    /// Set when the rules changed and the shapes have to be generated again.
+    pub stale: Option<Instant>,
+    /// Parts the last bake gave no shapes for.
+    pub warnings: Vec<String>,
+    undo: Vec<ColliderAssetDef>,
+    redo: Vec<ColliderAssetDef>,
+    edited: Option<Instant>,
+}
+
+impl ColliderDoc {
+    pub fn new(path: AssetRef, def: ColliderAssetDef, dirty: bool) -> Self {
+        let mut doc = Self {
+            path,
+            def,
+            dirty,
+            wires: Vec::new(),
+            stale: None,
+            warnings: Vec::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            edited: None,
+        };
+        doc.rewire();
+        doc
+    }
+
+    /// Draws the outlines again after the baked shapes changed.
+    pub fn rewire(&mut self) {
+        self.wires = self
+            .def
+            .baked
+            .iter()
+            .map(mge_collider::shape_edges)
+            .collect();
+    }
+
+    /// Brings the baked copies of the hand placed shapes up to date.
+    pub fn refresh_manual(&mut self) {
+        let manual = |shape: &mge_format::BakedShape| {
+            matches!(shape.origin, mge_format::ShapeOrigin::Manual(_))
+        };
+        self.def.baked.retain(|shape| !manual(shape));
+        self.wires.truncate(self.def.baked.len());
+        for (index, shape) in self.def.manual.iter().enumerate() {
+            let shape = mge_format::BakedShape {
+                origin: mge_format::ShapeOrigin::Manual(index as u32),
+                pose: TransformDef {
+                    scale: Vec3::ONE,
+                    ..shape.pose
+                },
+                geometry: shape.geometry.clone(),
+            };
+            self.wires.push(mge_collider::shape_edges(&shape));
+            self.def.baked.push(shape);
+        }
+    }
+
+    /// The rules without the shapes they give, those are generated again.
+    fn snapshot(&self) -> ColliderAssetDef {
+        ColliderAssetDef {
+            baked: Vec::new(),
+            ..self.def.clone()
+        }
+    }
+
+    /// Remembers the state before a change. Changes in quick succession
+    /// form one undo step when `coalesce` is set.
+    pub fn checkpoint(&mut self, coalesce: bool) {
+        let now = Instant::now();
+        let joins = coalesce
+            && self
+                .edited
+                .is_some_and(|edited| now.duration_since(edited) < crate::history::COALESCE_WINDOW);
+        self.edited = Some(now);
+        if joins && !self.undo.is_empty() {
+            return;
+        }
+        self.undo.push(self.snapshot());
+        if self.undo.len() > COLLIDER_UNDO {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    /// Drops the newest checkpoint when nothing changed after it.
+    pub fn settle(&mut self) -> bool {
+        let changed = self.undo.last().is_none_or(|last| *last != self.snapshot());
+        if changed {
+            self.dirty = true;
+        } else {
+            self.undo.pop();
+        }
+        changed
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(before) = self.undo.pop() {
+            self.redo.push(self.snapshot());
+            self.restore(before);
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(after) = self.redo.pop() {
+            self.undo.push(self.snapshot());
+            self.restore(after);
+        }
+    }
+
+    fn restore(&mut self, rules: ColliderAssetDef) {
+        let baked = std::mem::take(&mut self.def.baked);
+        self.def = ColliderAssetDef { baked, ..rules };
+        self.refresh_manual();
+        self.edited = None;
+        self.dirty = true;
+        self.stale = Some(Instant::now());
+    }
+}
 
 /// An open map. Prefabs use it too, with their entities in a map of their own.
 pub struct MapDoc {
@@ -84,6 +221,8 @@ pub struct Project {
     pub maps: Vec<MapDoc>,
     pub prefabs: Vec<MapDoc>,
     pub materials: Vec<MaterialDoc>,
+    /// Collider files found below `assets`.
+    pub colliders: Vec<ColliderDoc>,
     /// Files below `assets`, relative to `root`.
     pub assets: Vec<String>,
     pub world_dirty: bool,
@@ -162,6 +301,7 @@ impl Project {
             maps,
             prefabs,
             materials,
+            colliders: Vec::new(),
             assets: Vec::new(),
             world_dirty: false,
         };
@@ -191,6 +331,7 @@ impl Project {
             maps: Vec::new(),
             prefabs: Vec::new(),
             materials: Vec::new(),
+            colliders: Vec::new(),
             assets: Vec::new(),
             world_dirty: true,
         };
@@ -572,6 +713,14 @@ impl Project {
             doc.dirty |= changed;
             doc.history.redirect(old, new);
         }
+        for doc in &mut self.colliders {
+            doc.def.visit_refs(&mut |reference| {
+                if reference == old {
+                    *reference = new.clone();
+                    doc.dirty = true;
+                }
+            });
+        }
         for index in 0..self.materials.len() {
             let mut changed = false;
             self.materials[index].def.visit_refs(&mut |reference| {
@@ -664,12 +813,30 @@ impl Project {
             }
         }
         found.sort();
-        self.assets = found;
+        // collider files are documents, they open in their own workspace
+        let (colliders, files): (Vec<String>, Vec<String>) = found
+            .into_iter()
+            .partition(|file| file.ends_with(COLLIDER_EXTENSION));
+        self.assets = files;
+        for file in colliders {
+            if self.colliders.iter().any(|doc| doc.path.as_str() == file) {
+                continue;
+            }
+            let def = fs::read(self.root.join(&file))
+                .ok()
+                .and_then(|bytes| ColliderAssetDef::decode(&bytes).ok());
+            if let Some(def) = def {
+                self.colliders
+                    .push(ColliderDoc::new(AssetRef::new(file), def, false));
+            }
+        }
     }
 
     pub fn is_dirty(&self) -> bool {
         let unsaved = |doc: &MapDoc| doc.dirty || !doc.dirty_tiles.is_empty();
-        self.world_dirty || self.maps.iter().chain(&self.prefabs).any(unsaved)
+        self.world_dirty
+            || self.maps.iter().chain(&self.prefabs).any(unsaved)
+            || self.colliders.iter().any(|doc| doc.dirty)
     }
 
     /// Writes everything that changed.
@@ -684,7 +851,24 @@ impl Project {
         for index in 0..self.prefabs.len() {
             self.write_prefab(index)?;
         }
+        for doc in &mut self.colliders {
+            if doc.dirty {
+                write(&self.root.join(doc.path.as_str()), doc.def.to_ron()?)?;
+                doc.dirty = false;
+            }
+        }
         Ok(())
+    }
+
+    /// Index of the collider file at `path`, a new one is made for `model`.
+    pub fn collider(&mut self, path: &AssetRef, model: &AssetRef, scene: u32) -> usize {
+        if let Some(index) = self.colliders.iter().position(|doc| doc.path == *path) {
+            return index;
+        }
+        let def = ColliderAssetDef::new(model.clone(), scene);
+        self.colliders
+            .push(ColliderDoc::new(path.clone(), def, true));
+        self.colliders.len() - 1
     }
 }
 

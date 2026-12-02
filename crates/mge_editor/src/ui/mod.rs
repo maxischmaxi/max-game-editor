@@ -1,6 +1,7 @@
 //! Editor interface: toolbar, docked tabs and shortcuts.
 
 mod assets;
+mod collider;
 mod hierarchy;
 mod import;
 mod inspector;
@@ -21,6 +22,7 @@ use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
 use mge_format::{CameraDef, ComponentDef, LightDef, LightKind, MapKind, MeshDef, MeshShape, Rgba};
 
 use crate::{
+    collider::Picked,
     recent::{Pick, ProjectDialog, Recent, display_name, relaunch},
     settings::Settings,
     state::{Doomed, Editor, ImportPick, Leave, Rename, RenameTarget},
@@ -37,6 +39,8 @@ pub enum Tab {
     Assets,
     TerrainTools,
     TerrainLayers,
+    ColliderParts,
+    ColliderSettings,
 }
 
 /// One layout of panels for every workspace.
@@ -44,6 +48,7 @@ pub enum Tab {
 struct Dock {
     scene: DockState<Tab>,
     terraform: DockState<Tab>,
+    collider: DockState<Tab>,
 }
 
 impl Default for Dock {
@@ -58,9 +63,15 @@ impl Default for Dock {
         let surface = terraform.main_surface_mut();
         let [_, tools] = surface.split_right(NodeIndex::root(), 0.76, vec![Tab::TerrainTools]);
         surface.split_below(tools, 0.55, vec![Tab::TerrainLayers]);
+
+        let mut collider = DockState::new(vec![Tab::Viewport]);
+        let surface = collider.main_surface_mut();
+        let [center, _] = surface.split_right(NodeIndex::root(), 0.74, vec![Tab::ColliderSettings]);
+        surface.split_left(center, 0.24, vec![Tab::ColliderParts]);
         Self {
             scene: state,
             terraform,
+            collider,
         }
     }
 }
@@ -121,6 +132,7 @@ fn ui(
     let state = match editor.workspace {
         Workspace::Scene => &mut dock.scene,
         Workspace::Terraform => &mut dock.terraform,
+        Workspace::Collider => &mut dock.collider,
     };
     DockArea::new(state)
         .style(theme::dock_style(root.style()))
@@ -235,6 +247,8 @@ impl TabViewer for Tabs<'_> {
             Tab::Assets => "Assets",
             Tab::TerrainTools => "Terrain",
             Tab::TerrainLayers => "Layers",
+            Tab::ColliderParts => "Parts",
+            Tab::ColliderSettings => "Collider",
         }
         .into()
     }
@@ -259,6 +273,8 @@ impl TabViewer for Tabs<'_> {
             Tab::Assets => assets::ui(ui, self.editor),
             Tab::TerrainTools => terraform::tools(ui, self.editor),
             Tab::TerrainLayers => terraform::layers(ui, self.editor),
+            Tab::ColliderParts => collider::parts(ui, self.editor),
+            Tab::ColliderSettings => collider::settings(ui, self.editor),
         }
     }
 
@@ -342,6 +358,7 @@ fn shortcuts(
             (Some('z'), _) => editor.undo(),
             (Some('y'), _) => editor.redo(),
             (Some('s'), _) => editor.save(),
+            _ if editor.staging() => {}
             (Some('v'), _) => editor.paste(),
             (Some('d'), Some(id)) => editor.duplicate(id),
             (Some('c'), Some(id)) => editor.copy(id),
@@ -362,10 +379,30 @@ fn shortcuts(
         }
         return;
     }
-    if keys.just_pressed(KeyCode::Delete)
-        && let Some(id) = editor.selection
-    {
-        editor.delete(id);
+    if editor.staging() {
+        if keys.just_pressed(KeyCode::Delete)
+            && let Picked::Manual(shape) = editor.collider.picked
+        {
+            match editor.collider.vertex {
+                Some(point) => editor.remove_hull_point(shape, point),
+                None => editor.remove_manual_shape(shape),
+            }
+        }
+        if keys.just_pressed(KeyCode::Escape) {
+            // first the point, then the shape
+            if editor.collider.vertex.take().is_none() {
+                editor.collider.picked = Picked::None;
+            }
+        }
+    } else {
+        if keys.just_pressed(KeyCode::Delete)
+            && let Some(id) = editor.selection
+        {
+            editor.delete(id);
+        }
+        if keys.just_pressed(KeyCode::Escape) {
+            editor.sub_selection = None;
+        }
     }
     // the letters fly the camera
     if keys.just_pressed(KeyCode::Digit1) {

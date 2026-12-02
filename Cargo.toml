@@ -10,6 +10,7 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 mge_format = { path = "crates/mge_format" }
 mge_runtime = { path = "crates/mge_runtime" }
+mge_collider = { path = "crates/mge_collider" }
 
 bevy = { version = "0.20", default-features = false }
 bevy_math = { version = "0.20", default-features = false, features = ["std", "serialize"] }
@@ -19,6 +20,8 @@ postcard = { version = "1", features = ["use-std"] }
 thiserror = "2"
 avian3d = "0.8"
 avian2d = "0.8"
+# same version avian builds on
+parry3d = "0.31"
 bevy_egui = "0.43"
 egui_dock = "0.21"
 egui-phosphor = "0.14"

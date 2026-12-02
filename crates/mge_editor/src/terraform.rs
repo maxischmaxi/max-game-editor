@@ -12,7 +12,7 @@ use std::{
 use bevy::{input::mouse::AccumulatedMouseScroll, prelude::*, window::PrimaryWindow};
 use mge_format::TerrainDef;
 use mge_runtime::terrain::{
-    Brush, BrushEdit, GenerateSettings, Rng, TerrainField,
+    Brush, BrushEdit, GenerateSettings, Rng, TerrainDraft, TerrainField,
     brush::{apply, ramp},
 };
 
@@ -221,6 +221,8 @@ struct Stroke {
     rng: u64,
     /// Height the cursor falls back to next to the terrain.
     ground: f32,
+    /// Time the brush has not been applied for yet.
+    pending: f32,
 }
 
 impl Default for Stroke {
@@ -233,6 +235,7 @@ impl Default for Stroke {
             seed: 0,
             rng: 0x5eed,
             ground: 0.0,
+            pending: 0.0,
         }
     }
 }
@@ -279,6 +282,9 @@ fn brush_wheel(
     }
 }
 
+/// Seconds between two steps of a held brush.
+const BRUSH_STEP: f32 = 1.0 / 30.0;
+
 fn stroke(
     mut editor: ResMut<Editor>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -287,6 +293,7 @@ fn stroke(
     window: Single<&Window, With<PrimaryWindow>>,
     camera: Single<(&Camera, &GlobalTransform), With<ViewportCamera>>,
     mut state: Local<Stroke>,
+    mut draft: ResMut<TerrainDraft>,
     mut gizmos: Gizmos,
 ) {
     let editor = &mut *editor;
@@ -297,6 +304,7 @@ fn stroke(
     else {
         if state.active {
             state.active = false;
+            draft.0 = false;
             editor.end_stroke();
         }
         editor.terraform.cursor = None;
@@ -327,10 +335,12 @@ fn stroke(
         && let Some(point) = hit
     {
         state.active = true;
+        draft.0 = true;
         state.from = point;
         state.last = point;
         state.height = point.y;
         state.seed = state.seed.wrapping_add(1);
+        state.pending = BRUSH_STEP;
         editor.begin_stroke();
     }
     if state.active {
@@ -346,8 +356,16 @@ fn stroke(
                 ramp(field, brush, from, to);
             }
             state.active = false;
+            draft.0 = false;
             editor.end_stroke();
-        } else if let Some(point) = hit {
+        } else if let Some(point) = hit
+            && {
+                // every step rebuilds the touched tiles, so not on every frame
+                state.pending += time.delta_secs();
+                state.pending >= BRUSH_STEP
+            }
+        {
+            let elapsed = std::mem::take(&mut state.pending).min(0.25);
             let invert = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
             if let Some(edit) = editor.terraform.edit(&terrain, invert, &state) {
                 let mut rng = Rng(state.rng);
@@ -355,7 +373,7 @@ fn stroke(
                 if tool.grows() {
                     field.ensure_under(point.xz(), brush.radius);
                 }
-                apply(field, edit, brush, point.xz(), time.delta_secs(), &mut rng);
+                apply(field, edit, brush, point.xz(), elapsed, &mut rng);
                 state.rng = rng.0;
             }
         }

@@ -15,6 +15,6 @@ pub use material::{MgeTerrainMaterial, TerrainExt, TerrainLook, TerrainParams};
 pub use mesh::{TileLayout, build_tile_mesh};
 pub use noise::Rng;
 pub use sync::{
-    MgeTerrain, MgeTerrainCollider, ScatterSource, TERRAIN_LODS, Terrain, TerrainScatter,
-    TerrainSurface, TerrainTileEntity, TerrainTiles,
+    MgeTerrain, MgeTerrainCollider, ScatterSource, TERRAIN_LODS, Terrain, TerrainDraft,
+    TerrainScatter, TerrainSurface, TerrainTileEntity, TerrainTiles,
 };

@@ -38,6 +38,7 @@ pub fn run() {
         })
         .add_systems(EguiPrimaryContextPass, ui)
         .run();
+    crate::recent::follow();
 }
 
 fn open(path: &Path, launcher: &mut Launcher, exit: &mut MessageWriter<AppExit>) {

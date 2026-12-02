@@ -522,13 +522,35 @@ impl TerrainField {
                 _ => None,
             }
         };
-        march(
-            above,
-            origin,
-            direction,
-            self.cell_size() * 0.5,
-            max_distance,
-        )
+        // only the stretch over the tiles can hit anything
+        let mut tiles = self.tiles.keys();
+        let first = *tiles.next()?;
+        let (low, high) = tiles.fold((first, first), |(low, high), coord| {
+            (low.min(*coord), high.max(*coord))
+        });
+        let (low, high) = (self.origin(low), self.origin(high + IVec2::ONE));
+        let (mut from, mut to) = (0.0f32, max_distance);
+        for (start, pace, low, high) in [
+            (origin.x, direction.x, low.x, high.x),
+            (origin.z, direction.z, low.y, high.y),
+        ] {
+            if pace.abs() < 1e-6 {
+                if start < low || start > high {
+                    return None;
+                }
+                continue;
+            }
+            let (near, far) = ((low - start) / pace, (high - start) / pace);
+            from = from.max(near.min(far));
+            to = to.min(near.max(far));
+        }
+        if from > to {
+            return None;
+        }
+        let step = self.cell_size() * 0.5;
+        // one step earlier, a crossing needs a point above the ground first
+        let from = (from - step).max(0.0);
+        march(above, origin + direction * from, direction, step, to - from)
     }
 }
 

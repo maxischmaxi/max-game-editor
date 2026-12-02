@@ -1,9 +1,13 @@
 //! Keeps the spawned preview in sync with the document. The preview is spawned
 //! by the runtime, so the editor shows exactly what a game gets.
 
+use std::time::{Duration, Instant};
+
 use bevy::{
     asset::AssetPath,
     gizmos::transform_gizmo::{TransformGizmoFocus, TransformGizmoState, TransformGizmoSystems},
+    math::Affine3A,
+    mesh::{Indices, VertexAttributeValues},
     picking::mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings},
     platform::collections::HashMap,
     prelude::*,
@@ -11,8 +15,8 @@ use bevy::{
 };
 use bevy_egui::{EguiContexts, EguiTextureHandle};
 use mge_format::{
-    ColliderDef, ColliderShape, ComponentDef, EntityDef, EntityId, LightDef, LightKind, Rgba,
-    TerrainDef, TransformDef,
+    BakedGeometry, BakedShape, ColliderDef, ColliderShape, ComponentDef, EntityDef, EntityId,
+    LightDef, LightKind, Rgba, ShapeOrigin, TerrainDef, TransformDef,
 };
 use mge_runtime::{
     MapReady, MapRoot, MgeColliders, MgeEntity, MgeMap, MgeSystems, MgeTerrainTile,
@@ -45,6 +49,10 @@ pub struct Preview {
     pub root: Entity,
 }
 
+/// Entities that only exist to give the gizmo something to move.
+#[derive(Component)]
+pub struct GizmoProxy;
+
 /// Spawned entity of every map level document entity.
 #[derive(Resource, Default)]
 pub struct LiveIndex(pub HashMap<EntityId, Entity>);
@@ -56,11 +64,22 @@ pub fn plugin(app: &mut App) {
         .add_systems(PreUpdate, sync_preview.before(MgeSystems::Spawn))
         .add_systems(
             Update,
-            (pick, paint, update_palette, draw_markers, draw_colliders),
+            (
+                pick,
+                paint,
+                update_palette,
+                draw_markers,
+                draw_colliders,
+                hold_offset_grip,
+            ),
         )
         .add_systems(
             PostUpdate,
-            (focus_selection, commit_gizmo.after(TransformGizmoSystems)),
+            (
+                focus_selection,
+                commit_gizmo.after(TransformGizmoSystems),
+                drag_offset_grip.after(TransformGizmoSystems),
+            ),
         )
         .configure_sets(
             PostUpdate,
@@ -80,7 +99,7 @@ fn setup(mut commands: Commands, mut maps: ResMut<Assets<MgeMap>>) {
     commands.insert_resource(Preview { handle, root });
 }
 
-fn project_root() -> AssetPath<'static> {
+pub fn project_root() -> AssetPath<'static> {
     AssetPath::from_path_buf(default()).with_source(PROJECT_SOURCE)
 }
 
@@ -109,6 +128,9 @@ fn terrain_deps(
         .collect();
 }
 
+/// Shortest time between two respawns of the map.
+const REBUILD_PAUSE: Duration = Duration::from_millis(80);
+
 #[allow(clippy::too_many_arguments)]
 fn sync_preview(
     mut commands: Commands,
@@ -121,6 +143,7 @@ fn sync_preview(
     index: Res<LiveIndex>,
     mut transforms: Query<&mut Transform>,
     mut layers: Query<&mut MgeTilemapLayer>,
+    mut rebuilt: Local<Option<Instant>>,
 ) {
     let editor = editor.bypass_change_detection();
     let document = Some((editor.active_prefab, editor.active_map));
@@ -150,7 +173,16 @@ fn sync_preview(
             }
         }
     }
-    let sync = std::mem::take(&mut editor.sync);
+    let mut sync = std::mem::take(&mut editor.sync);
+    if sync == Sync::Rebuild {
+        // a dragged value asks for this every frame, the map only respawns so often
+        if rebuilt.is_some_and(|at| at.elapsed() < REBUILD_PAUSE) {
+            editor.sync = Sync::Rebuild;
+            sync = Sync::None;
+        } else {
+            *rebuilt = Some(Instant::now());
+        }
+    }
     if relink && sync != Sync::Rebuild {
         // the terrain is patched in place, the rest of the map stays
         match editor.terrain() {
@@ -188,8 +220,16 @@ fn sync_preview(
                 }
             }
         }
-        Sync::Transforms => {
+        Sync::Transforms | Sync::Entities => {
+            let patched = std::mem::take(&mut editor.patched);
             for entity in &editor.map().def.entities {
+                if patched.contains(&entity.id)
+                    && let Some(live) = index.0.get(&entity.id)
+                    && let Ok(mut live) = commands.get_entity(*live)
+                {
+                    mge_runtime::patch_entity(&mut live, entity);
+                    continue;
+                }
                 if let Some(mut transform) = index
                     .0
                     .get(&entity.id)
@@ -203,12 +243,24 @@ fn sync_preview(
             }
         }
         Sync::Rebuild => {
+            editor.patched.clear();
             let mut def = editor.map().def.clone();
             // prefabs bring no light of their own
             if editor.active_prefab.is_some() {
                 def.entities.push(preview_light());
             }
-            let mut deps = Deps::collect(&def.entities, &project_root(), &mut &*server);
+            // baked colliders are drawn from the open files, which may not be saved yet
+            let mut loaded = def.entities.clone();
+            for entity in &mut loaded {
+                entity.components.retain(|component| {
+                    !matches!(
+                        component,
+                        ComponentDef::Collider(collider)
+                            if matches!(collider.shape, ColliderShape::Baked { .. })
+                    )
+                });
+            }
+            let mut deps = Deps::collect(&loaded, &project_root(), &mut &*server);
             if let Some(def) = &def.terrain {
                 terrain_deps(def, &terrain.tiles, &mut deps, &server);
             }
@@ -252,12 +304,13 @@ fn focus_selection(
     mut commands: Commands,
     editor: Res<Editor>,
     index: Res<LiveIndex>,
-    focused: Query<Entity, With<TransformGizmoFocus>>,
+    focused: Query<Entity, (With<TransformGizmoFocus>, Without<GizmoProxy>)>,
 ) {
     // the gizmo would be in the way of the brush
     let target = editor
         .selection
-        .filter(|_| !editor.painting() && !editor.terraforming())
+        .filter(|_| !editor.painting() && !editor.terraforming() && !editor.staging())
+        .filter(|_| editor.sub_selection.is_none())
         .and_then(|id| index.0.get(&id))
         .copied();
     for entity in &focused {
@@ -393,10 +446,11 @@ fn pick(
     entities: Query<&MgeEntity>,
     sprites: Query<(Entity, &GlobalTransform, &Sprite)>,
     images: Res<Assets<Image>>,
+    globals: Query<&GlobalTransform>,
     mut ray_cast: MeshRayCast,
     mut pressed_at: Local<Option<Vec2>>,
 ) {
-    if editor.painting() || editor.terraforming() {
+    if editor.painting() || editor.terraforming() || editor.staging() {
         *pressed_at = None;
         return;
     }
@@ -420,6 +474,35 @@ fn pick(
     let Ok(ray) = camera.viewport_to_world(camera_transform, cursor) else {
         return;
     };
+
+    // a click on a collider of the selection grabs it, the next one lets go again
+    if editor.show_colliders
+        && let Some(id) = editor.selection
+        && let Some(transform) = index.0.get(&id).and_then(|live| globals.get(*live).ok())
+        && let Some(entity) = editor.entity(id)
+    {
+        let inverse = transform.affine().inverse();
+        let origin = inverse.transform_point3(ray.origin);
+        let dir = inverse.transform_vector3(*ray.direction);
+        let hit = entity
+            .components
+            .iter()
+            .enumerate()
+            .filter_map(|(component, def)| match def {
+                ComponentDef::Collider(collider) => {
+                    Some((component, collider_hit(&editor, collider, origin, dir)?))
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(component, _)| component);
+        if let Some(component) = hit
+            && editor.sub_selection != Some(component)
+        {
+            editor.sub_selection = Some(component);
+            return;
+        }
+    }
     // sprites are no meshes, the one closest to the camera wins
     let sprite = sprites
         .iter()
@@ -463,6 +546,9 @@ fn draw_markers(
     transforms: Query<&GlobalTransform>,
     mut gizmos: Gizmos,
 ) {
+    if editor.staging() {
+        return;
+    }
     for entity in &editor.map().def.entities {
         let color = match entity
             .components
@@ -501,18 +587,30 @@ fn preview_light() -> EntityDef {
     light
 }
 
+/// Lines of the mesh colliders of an entity, in its own space.
+type MeshWires = HashMap<(Entity, usize), Vec<[Vec3; 2]>>;
+
+/// Triangles up to which a trimesh collider is drawn edge by edge.
+const TRIMESH_WIRE_LIMIT: usize = 30_000;
+
 /// Draws the colliders of everything spawned, prefab instances included.
 fn draw_colliders(
     editor: Res<Editor>,
     index: Res<LiveIndex>,
     colliders: Query<(Entity, &GlobalTransform, &MgeColliders)>,
     parents: Query<&ChildOf>,
+    children: Query<&Children>,
+    nodes: Query<(&Transform, Option<&Mesh3d>)>,
+    meshes: Res<Assets<Mesh>>,
+    mut wires: Local<MeshWires>,
     mut gizmos: Gizmos,
 ) {
-    if !editor.show_colliders {
+    if !editor.show_colliders || editor.staging() {
         return;
     }
+    wires.retain(|(entity, _), _| colliders.contains(*entity));
     let selected = editor.selection.and_then(|id| index.0.get(&id)).copied();
+    let grabbed = editor.selected_slot();
     for (entity, transform, colliders) in &colliders {
         let is_selected = selected.is_some_and(|selected| {
             entity == selected
@@ -520,16 +618,263 @@ fn draw_colliders(
                     .iter_ancestors(entity)
                     .any(|parent| parent == selected)
         });
-        for collider in &colliders.0 {
-            let color = if is_selected {
+        for (slot, collider) in colliders.0.iter().enumerate() {
+            // with one collider grabbed only that one is marked
+            let marked = match grabbed {
+                Some(grabbed) => Some(entity) == selected && grabbed == slot,
+                None => is_selected,
+            };
+            let color = if marked {
                 SELECTED_COLLIDER_COLOR
             } else if collider.sensor {
                 SENSOR_COLOR
             } else {
                 COLLIDER_COLOR
             };
-            draw_collider(&mut gizmos, transform, collider, color);
+            match &collider.shape {
+                ColliderShape::Baked { asset } => {
+                    let Some(doc) = editor
+                        .project
+                        .colliders
+                        .iter()
+                        .find(|doc| doc.path == *asset)
+                    else {
+                        continue;
+                    };
+                    let matrix =
+                        transform.affine() * transform_of(&collider.offset).compute_affine();
+                    let count = doc.wires.iter().map(Vec::len).sum();
+                    let edges = doc.wires.iter().flatten();
+                    wire(&mut gizmos, matrix, edges, count, marked, color);
+                }
+                ColliderShape::ConvexHull { mesh: None }
+                | ColliderShape::Trimesh { mesh: None } => {
+                    let key = (entity, slot);
+                    if !wires.contains_key(&key) {
+                        let hull = matches!(collider.shape, ColliderShape::ConvexHull { .. });
+                        let Some(edges) =
+                            mesh_wires(entity, hull, &children, &parents, &nodes, &meshes)
+                        else {
+                            continue;
+                        };
+                        wires.insert(key, edges);
+                    }
+                    // these follow the meshes, the offset does not move them
+                    let matrix = transform.affine();
+                    let edges = &wires[&key];
+                    wire(&mut gizmos, matrix, edges, edges.len(), marked, color);
+                }
+                _ => draw_collider(&mut gizmos, transform, collider, color),
+            }
         }
+    }
+}
+
+/// Lines a collider that is not selected is drawn with at most.
+const WIRE_BUDGET: usize = 4000;
+
+/// Draws edges, leaving some out when there are too many of them to stay cheap.
+fn wire<'a>(
+    gizmos: &mut Gizmos,
+    matrix: Affine3A,
+    edges: impl IntoIterator<Item = &'a [Vec3; 2]>,
+    count: usize,
+    full: bool,
+    color: Color,
+) {
+    let stride = if full {
+        1
+    } else {
+        count.div_ceil(WIRE_BUDGET).max(1)
+    };
+    for [from, to] in edges.into_iter().step_by(stride) {
+        gizmos.line(
+            matrix.transform_point3(*from),
+            matrix.transform_point3(*to),
+            color,
+        );
+    }
+}
+
+/// Edges of the collider every mesh below `root` gets, `None` until the meshes are there.
+fn mesh_wires(
+    root: Entity,
+    hull: bool,
+    children: &Query<&Children>,
+    parents: &Query<&ChildOf>,
+    nodes: &Query<(&Transform, Option<&Mesh3d>)>,
+    meshes: &Assets<Mesh>,
+) -> Option<Vec<[Vec3; 2]>> {
+    let mut edges = Vec::new();
+    let mut found = false;
+    for entity in std::iter::once(root).chain(children.iter_descendants(root)) {
+        let Ok((transform, Some(mesh3d))) = nodes.get(entity) else {
+            continue;
+        };
+        let mesh = meshes.get(&mesh3d.0)?;
+        let Some(VertexAttributeValues::Float32x3(positions)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            continue;
+        };
+        let mut matrix = if entity == root {
+            Mat4::IDENTITY
+        } else {
+            transform.to_matrix()
+        };
+        for parent in parents.iter_ancestors(entity) {
+            if parent == root || entity == root {
+                break;
+            }
+            if let Ok((transform, _)) = nodes.get(parent) {
+                matrix = transform.to_matrix() * matrix;
+            }
+        }
+        let vertices: Vec<Vec3> = positions
+            .iter()
+            .map(|position| matrix.transform_point3(Vec3::from_array(*position)))
+            .collect();
+        let flat: Vec<u32> = match mesh.indices() {
+            Some(Indices::U32(indices)) => indices.clone(),
+            Some(Indices::U16(indices)) => indices.iter().map(|index| u32::from(*index)).collect(),
+            None => (0..vertices.len() as u32).collect(),
+        };
+        let indices: Vec<[u32; 3]> = flat
+            .chunks_exact(3)
+            .map(|triangle| [triangle[0], triangle[1], triangle[2]])
+            .collect();
+        found = true;
+        let geometry = if hull || indices.len() > TRIMESH_WIRE_LIMIT {
+            let Ok((points, indices)) = mge_collider::hull(&vertices) else {
+                continue;
+            };
+            BakedGeometry::Hull { points, indices }
+        } else {
+            BakedGeometry::Trimesh { vertices, indices }
+        };
+        edges.extend(mge_collider::wire_edges(&geometry));
+    }
+    found.then_some(edges)
+}
+
+/// Stands in for the grabbed collider so the gizmo moves its offset.
+#[derive(Component)]
+struct OffsetGrip;
+
+/// Keeps a grip at the offset of the collider that is grabbed inside the selection.
+fn hold_offset_grip(
+    mut commands: Commands,
+    editor: Res<Editor>,
+    index: Res<LiveIndex>,
+    state: Res<TransformGizmoState>,
+    mut grips: Query<(Entity, &ChildOf, &mut Transform), With<OffsetGrip>>,
+) {
+    let busy = editor.painting() || editor.terraforming() || editor.staging();
+    let wanted = editor
+        .selected_collider()
+        .filter(|_| !busy)
+        .map(|collider| transform_of(&collider.offset))
+        .zip(editor.selection.and_then(|id| index.0.get(&id)).copied());
+    let mut kept = false;
+    for (entity, parent, mut transform) in &mut grips {
+        match wanted {
+            Some((offset, live)) if parent.parent() == live && !kept => {
+                kept = true;
+                if !state.active && *transform != offset {
+                    *transform = offset;
+                }
+            }
+            _ => commands.entity(entity).despawn(),
+        }
+    }
+    if let (Some((offset, live)), false) = (wanted, kept)
+        && let Ok(mut live) = commands.get_entity(live)
+    {
+        live.with_child((OffsetGrip, GizmoProxy, TransformGizmoFocus, offset));
+    }
+}
+
+/// Moves the grabbed collider with its grip and records the drag as one step.
+fn drag_offset_grip(
+    mut editor: ResMut<Editor>,
+    state: Res<TransformGizmoState>,
+    grips: Query<(&Transform, &ChildOf), With<OffsetGrip>>,
+    mut live: Query<&mut MgeColliders>,
+    mut dragged: Local<Option<TransformDef>>,
+) {
+    let grip = state
+        .entity
+        .filter(|_| state.active)
+        .and_then(|entity| grips.get(entity).ok());
+    if let Some((transform, parent)) = grip {
+        let offset = TransformDef {
+            translation: transform.translation,
+            rotation: transform.rotation,
+            scale: transform.scale,
+        };
+        // the spawned entity shows the drag, the document follows at its end
+        if let Some(slot) = editor.selected_slot()
+            && let Ok(mut colliders) = live.get_mut(parent.parent())
+            && let Some(collider) = colliders.0.get_mut(slot)
+        {
+            collider.offset = offset;
+        }
+        *dragged = Some(offset);
+        return;
+    }
+    let Some(offset) = dragged.take() else {
+        return;
+    };
+    let (Some(id), Some(component)) = (editor.selection, editor.sub_selection) else {
+        return;
+    };
+    let Some(mut after) = editor.entity(id).cloned() else {
+        return;
+    };
+    let Some(ComponentDef::Collider(collider)) = after.components.get_mut(component) else {
+        return;
+    };
+    collider.offset = offset;
+    let sync = editor.sync;
+    editor.set_entity(after, false);
+    editor.sync = sync;
+}
+
+/// Distance along a ray in the space of an entity to one of its colliders.
+fn collider_hit(editor: &Editor, collider: &ColliderDef, origin: Vec3, dir: Vec3) -> Option<f32> {
+    let inverse = transform_of(&collider.offset).compute_affine().inverse();
+    let origin = inverse.transform_point3(origin);
+    let dir = inverse.transform_vector3(dir);
+    let plain = |geometry| {
+        let shape = BakedShape {
+            origin: ShapeOrigin::Manual(0),
+            pose: TransformDef::IDENTITY,
+            geometry,
+        };
+        mge_collider::ray_shape(origin, dir, &shape)
+    };
+    match &collider.shape {
+        ColliderShape::Box { size } => plain(BakedGeometry::Box { size: *size }),
+        ColliderShape::Sphere { radius } => plain(BakedGeometry::Sphere { radius: *radius }),
+        ColliderShape::Capsule { radius, height } => plain(BakedGeometry::Capsule {
+            radius: *radius,
+            height: *height,
+        }),
+        ColliderShape::Cylinder { radius, height } => plain(BakedGeometry::Cylinder {
+            radius: *radius,
+            height: *height,
+        }),
+        ColliderShape::Baked { asset } => editor
+            .project
+            .colliders
+            .iter()
+            .find(|doc| doc.path == *asset)?
+            .def
+            .baked
+            .iter()
+            .filter_map(|shape| mge_collider::ray_shape(origin, dir, shape))
+            .min_by(f32::total_cmp),
+        _ => None,
     }
 }
 
@@ -566,8 +911,10 @@ fn draw_collider(
             let cylinder = Cylinder::new(radius * radial, height * scale.y.abs());
             gizmos.primitive_3d(&cylinder, pose, color);
         }
-        // mesh colliders match the mesh that is drawn anyway
-        ColliderShape::ConvexHull { .. } | ColliderShape::Trimesh { .. } => {}
+        // drawn from their meshes or their file by the caller
+        ColliderShape::ConvexHull { .. }
+        | ColliderShape::Trimesh { .. }
+        | ColliderShape::Baked { .. } => {}
         ColliderShape::Rect { size } => gizmos.rect(pose, *size * scale.xy(), color),
         ColliderShape::Circle { radius } => {
             gizmos.circle(pose, radius * scale.xy().abs().max_element(), color);

@@ -6,7 +6,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command},
     sync::{
         Mutex,
         mpsc::{Receiver, TryRecvError, channel},
@@ -100,10 +100,25 @@ pub fn display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// Starts another editor on `path`. The caller exits afterwards.
+/// Editor that was started to take over from this one.
+static SUCCESSOR: Mutex<Option<Child>> = Mutex::new(None);
+
+/// Starts another editor on `path`. The caller closes its app afterwards and
+/// calls [`follow`].
 pub fn relaunch(path: &Path) -> std::io::Result<()> {
-    Command::new(std::env::current_exe()?).arg(path).spawn()?;
+    let child = Command::new(std::env::current_exe()?).arg(path).spawn()?;
+    *SUCCESSOR.lock().unwrap() = Some(child);
     Ok(())
+}
+
+/// Stays around for the editor started by [`relaunch`], so the terminal keeps
+/// it as its foreground job and ctrl+c reaches it.
+pub fn follow() {
+    let child = SUCCESSOR.lock().unwrap().take();
+    if let Some(mut child) = child {
+        let code = child.wait().ok().and_then(|status| status.code());
+        std::process::exit(code.unwrap_or(1));
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

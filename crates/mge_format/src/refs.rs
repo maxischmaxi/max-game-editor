@@ -1,13 +1,13 @@
 //! Walks the asset references of a document, used to collect or rewrite them.
 
 use crate::{
-    AssetRef, ColliderShape, ComponentDef, EntityDef, MapDef, MaterialDef, MeshShape,
-    OverridePatch, PrefabDef, PropertyValue, StandardMaterialDef, TerrainDef, TerrainTile,
-    WorldDef,
+    AssetRef, ColliderAssetDef, ColliderShape, ComponentDef, EntityDef, MapDef, MaterialDef,
+    MeshShape, OverridePatch, PrefabDef, PropertyValue, StandardMaterialDef, TerrainDef,
+    TerrainTile, WorldDef,
 };
 
 /// Suffixes of the document files, text and binary.
-pub const DOCUMENT_KINDS: [&str; 5] = ["world", "map", "prefab", "mat", "tile"];
+pub const DOCUMENT_KINDS: [&str; 6] = ["world", "map", "prefab", "mat", "tile", "collider"];
 
 pub trait References: Clone {
     /// Calls `visit` for every reference, in a stable order.
@@ -74,7 +74,8 @@ impl References for ComponentDef {
             ComponentDef::TilemapLayer(layer) => visit(&mut layer.tileset),
             ComponentDef::Collider(collider) => {
                 if let ColliderShape::ConvexHull { mesh: Some(mesh) }
-                | ColliderShape::Trimesh { mesh: Some(mesh) } = &mut collider.shape
+                | ColliderShape::Trimesh { mesh: Some(mesh) }
+                | ColliderShape::Baked { asset: mesh } = &mut collider.shape
                 {
                     visit(mesh);
                 }
@@ -132,6 +133,12 @@ impl References for TerrainDef {
 
 impl References for TerrainTile {
     fn visit_refs(&mut self, _visit: &mut dyn FnMut(&mut AssetRef)) {}
+}
+
+impl References for ColliderAssetDef {
+    fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
+        visit(&mut self.source);
+    }
 }
 
 impl References for PrefabDef {

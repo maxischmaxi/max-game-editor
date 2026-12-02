@@ -5,7 +5,7 @@ use bevy_egui::egui::{self, DragValue, Slider};
 use mge_format::{MAX_TERRAIN_LAYERS, ScatterKindDef, TerrainDef, TerrainLayerDef};
 use mge_runtime::terrain::{Landscape, generate::generate};
 
-use super::inspector::{Catalog, drag, grid, pick, row};
+use super::inspector::{Catalog, drag, fill, grid, pair, pick, row};
 use crate::{
     state::{Editor, RenameTarget},
     terraform::{HeightmapIo, MAX_RADIUS, MIN_RADIUS, Tool},
@@ -222,7 +222,8 @@ fn create(ui: &mut egui::Ui, editor: &mut Editor) {
     let def = &mut editor.terraform.new_terrain;
     grid(ui, "new terrain", |ui| {
         row(ui, "tile size", |ui| {
-            ui.add(
+            fill(
+                ui,
                 DragValue::new(&mut def.tile_size)
                     .speed(1.0)
                     .range(8.0..=1024.0),
@@ -230,7 +231,7 @@ fn create(ui: &mut egui::Ui, editor: &mut Editor) {
             .on_hover_text("Edge of one tile in world units");
         });
         row(ui, "cells", |ui| {
-            ui.add(DragValue::new(&mut def.cells).speed(1.0).range(8..=255))
+            fill(ui, DragValue::new(&mut def.cells).speed(1.0).range(8..=255))
                 .on_hover_text("Cells along the edge of a tile. More cells give finer detail");
         });
     });
@@ -406,7 +407,8 @@ fn layer_ui(ui: &mut egui::Ui, layer: &mut TerrainLayerDef, catalog: &Catalog) {
             );
         });
         row(ui, "size", |ui| {
-            ui.add(
+            fill(
+                ui,
                 DragValue::new(&mut layer.size)
                     .speed(0.05)
                     .range(0.05..=1000.0),
@@ -425,19 +427,17 @@ fn kind_ui(ui: &mut egui::Ui, kind: &mut ScatterKindDef, sources: &[&str]) {
             pick(ui, "kind source", &mut kind.source, sources);
         });
         row(ui, "scale", |ui| {
-            ui.horizontal(|ui| {
-                ui.add(
-                    DragValue::new(&mut kind.scale_min)
-                        .speed(0.01)
-                        .range(0.01..=100.0),
-                );
-                ui.label("to");
-                ui.add(
-                    DragValue::new(&mut kind.scale_max)
-                        .speed(0.01)
-                        .range(0.01..=100.0),
-                );
-            });
+            pair(
+                ui,
+                DragValue::new(&mut kind.scale_min)
+                    .speed(0.01)
+                    .range(0.01..=100.0)
+                    .prefix("min "),
+                DragValue::new(&mut kind.scale_max)
+                    .speed(0.01)
+                    .range(0.01..=100.0)
+                    .prefix("max "),
+            );
         });
         row(ui, "random turn", |ui| {
             ui.checkbox(&mut kind.random_yaw, "");
@@ -447,7 +447,8 @@ fn kind_ui(ui: &mut egui::Ui, kind: &mut ScatterKindDef, sources: &[&str]) {
                 .on_hover_text("0 stands upright, 1 leans with the ground");
         });
         row(ui, "visible up to", |ui| {
-            ui.add(
+            fill(
+                ui,
                 DragValue::new(&mut kind.cull_distance)
                     .speed(1.0)
                     .range(0.0..=100_000.0),
@@ -497,10 +498,11 @@ pub fn generate_window(ctx: &egui::Context, editor: &mut Editor) {
                         });
                 });
                 row(ui, "seed", |ui| {
-                    ui.add(DragValue::new(&mut settings.seed).speed(1.0));
+                    fill(ui, DragValue::new(&mut settings.seed).speed(1.0));
                 });
                 row(ui, "height", |ui| {
-                    ui.add(
+                    fill(
+                        ui,
                         DragValue::new(&mut settings.height)
                             .speed(0.5)
                             .range(0.0..=5000.0),
@@ -508,7 +510,8 @@ pub fn generate_window(ctx: &egui::Context, editor: &mut Editor) {
                     .on_hover_text("Height of the highest peaks");
                 });
                 row(ui, "feature size", |ui| {
-                    ui.add(
+                    fill(
+                        ui,
                         DragValue::new(&mut settings.feature_size)
                             .speed(1.0)
                             .range(1.0..=10_000.0),
@@ -516,14 +519,19 @@ pub fn generate_window(ctx: &egui::Context, editor: &mut Editor) {
                     .on_hover_text("Size of the largest hills");
                 });
                 row(ui, "tiles", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add(DragValue::new(&mut settings.tiles.x).range(1..=64));
-                        ui.label("×");
-                        ui.add(DragValue::new(&mut settings.tiles.y).range(1..=64));
-                    });
+                    pair(
+                        ui,
+                        DragValue::new(&mut settings.tiles.x)
+                            .range(1..=64)
+                            .prefix("x "),
+                        DragValue::new(&mut settings.tiles.y)
+                            .range(1..=64)
+                            .prefix("y "),
+                    );
                 });
                 row(ui, "erosion", |ui| {
-                    ui.add(
+                    fill(
+                        ui,
                         DragValue::new(&mut settings.erosion)
                             .speed(50.0)
                             .range(0..=20_000),

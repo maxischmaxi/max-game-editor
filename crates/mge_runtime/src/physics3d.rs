@@ -4,12 +4,14 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldAssetRoot;
 use mge_format::{
-    BodyKind, ColliderDef, ColliderShape, MapKind, MassDef, RigidBodyDef, TransformDef,
+    BakedGeometry, BakedShape, BodyKind, ColliderDef, ColliderShape, MapKind, MassDef, RigidBodyDef,
 };
 
 use crate::MgeSettings;
-use crate::assets::MgeTerrainTile;
-use crate::components::{ColliderMeshes, MapInfo, MapReady, MgeColliders, MgeRigidBody};
+use crate::assets::{MgeCollider, MgeTerrainTile};
+use crate::components::{
+    ColliderAssets, ColliderMeshes, MapInfo, MapReady, MgeColliders, MgeRigidBody,
+};
 use crate::spawn::transform_of;
 use crate::terrain::MgeTerrainCollider;
 
@@ -134,38 +136,64 @@ enum Built {
     FromScene(ColliderConstructor),
 }
 
+/// Colliders of one definition with their pose relative to its offset.
+type Pieces = Vec<(Transform, Built)>;
+
+/// Everything `build` looks up to resolve the shapes that live in other assets.
+struct Sources<'a> {
+    collider_meshes: Option<&'a ColliderMeshes>,
+    collider_assets: Option<&'a ColliderAssets>,
+    has_mesh: bool,
+    has_scene: bool,
+    meshes: &'a Assets<Mesh>,
+    baked: &'a Assets<MgeCollider>,
+}
+
 fn add_colliders(
     add: On<Add<MgeColliders>>,
     colliders: Query<(
         &MgeColliders,
         Option<&ColliderMeshes>,
+        Option<&ColliderAssets>,
         Has<Mesh3d>,
         Has<WorldAssetRoot>,
     )>,
     meshes: Res<Assets<Mesh>>,
+    baked: Res<Assets<MgeCollider>>,
     mut commands: Commands,
 ) {
-    let Ok((MgeColliders(defs), collider_meshes, has_mesh, has_scene)) = colliders.get(add.entity)
+    let Ok((MgeColliders(defs), collider_meshes, collider_assets, has_mesh, has_scene)) =
+        colliders.get(add.entity)
     else {
         return;
     };
-    let built: Vec<(&ColliderDef, Built)> = defs
+    let sources = Sources {
+        collider_meshes,
+        collider_assets,
+        has_mesh,
+        has_scene,
+        meshes: &meshes,
+        baked: &baked,
+    };
+    let built: Vec<(&ColliderDef, Transform, Built)> = defs
         .iter()
-        .filter_map(|def| {
-            let built = build(def, collider_meshes, has_mesh, has_scene, &meshes)?;
-            Some((def, built))
+        .flat_map(|def| {
+            let offset = transform_of(&def.offset);
+            build(def, &sources)
+                .into_iter()
+                .map(move |(pose, built)| (def, offset * pose, built))
         })
         .collect();
 
     // a single centered collider lives on the entity itself, anything else gets
     // child entities so every collider keeps its own offset and surface values
-    let on_entity = built.len() == 1 && is_identity(&built[0].0.offset);
-    for (def, built) in built {
+    let on_entity = built.len() == 1 && built[0].1 == Transform::IDENTITY;
+    for (def, pose, built) in built {
         let on_entity = on_entity || matches!(built, Built::FromScene(_));
         let mut entity = if on_entity {
             commands.entity(add.entity)
         } else {
-            let mut child = commands.spawn((transform_of(&def.offset), Visibility::default()));
+            let mut child = commands.spawn((pose, Visibility::default()));
             child.insert(ChildOf(add.entity));
             child
         };
@@ -191,20 +219,11 @@ fn add_colliders(
     }
 }
 
-fn build(
-    def: &ColliderDef,
-    collider_meshes: Option<&ColliderMeshes>,
-    has_mesh: bool,
-    has_scene: bool,
-    meshes: &Assets<Mesh>,
-) -> Option<Built> {
+fn build(def: &ColliderDef, sources: &Sources) -> Pieces {
     let collider = match &def.shape {
         ColliderShape::Box { size } => Collider::cuboid(size.x, size.y, size.z),
         ColliderShape::Sphere { radius } => Collider::sphere(*radius),
-        // the format stores the full height, avian wants the cylinder part only
-        ColliderShape::Capsule { radius, height } => {
-            Collider::capsule(*radius, (height - 2.0 * radius).max(0.0))
-        }
+        ColliderShape::Capsule { radius, height } => capsule(*radius, *height),
         ColliderShape::Cylinder { radius, height } => Collider::cylinder(*radius, *height),
         ColliderShape::ConvexHull { mesh } | ColliderShape::Trimesh { mesh } => {
             let convex = matches!(def.shape, ColliderShape::ConvexHull { .. });
@@ -214,18 +233,19 @@ fn build(
                 } else {
                     ColliderConstructor::TrimeshFromMesh
                 };
-                return if has_scene {
-                    Some(Built::FromScene(constructor))
-                } else if has_mesh {
-                    Some(Built::FromMesh(constructor))
+                return if sources.has_scene {
+                    vec![(Transform::IDENTITY, Built::FromScene(constructor))]
+                } else if sources.has_mesh {
+                    vec![(Transform::IDENTITY, Built::FromMesh(constructor))]
                 } else {
                     warn!("mesh collider without a mesh on its entity");
-                    None
+                    Vec::new()
                 };
             };
-            let mesh = collider_meshes
+            let mesh = sources
+                .collider_meshes
                 .and_then(|collider_meshes| collider_meshes.0.get(source))
-                .and_then(|handle| meshes.get(handle));
+                .and_then(|handle| sources.meshes.get(handle));
             let collider = mesh.and_then(|mesh| {
                 if convex {
                     Collider::convex_hull_from_mesh(mesh)
@@ -233,22 +253,88 @@ fn build(
                     Collider::trimesh_from_mesh(mesh)
                 }
             });
-            if collider.is_none() {
+            let Some(collider) = collider else {
                 warn!("could not build a collider from mesh {:?}", source.as_str());
-            }
-            collider?
+                return Vec::new();
+            };
+            collider
+        }
+        ColliderShape::Baked { asset } => {
+            let baked = sources
+                .collider_assets
+                .and_then(|assets| assets.0.get(asset))
+                .and_then(|handle| sources.baked.get(handle));
+            let Some(baked) = baked else {
+                warn!("collider file {:?} is missing", asset.as_str());
+                return Vec::new();
+            };
+            return baked_pieces(&baked.def.baked);
         }
         // handled by the 2d bridge
         ColliderShape::Rect { .. }
         | ColliderShape::Circle { .. }
         | ColliderShape::Capsule2d { .. }
-        | ColliderShape::Polygon { .. } => return None,
+        | ColliderShape::Polygon { .. } => return Vec::new(),
     };
-    Some(Built::Collider(collider))
+    vec![(Transform::IDENTITY, Built::Collider(collider))]
 }
 
-fn is_identity(offset: &TransformDef) -> bool {
-    transform_of(offset) == Transform::IDENTITY
+// the format stores the full height, avian wants the cylinder part only
+fn capsule(radius: f32, height: f32) -> Collider {
+    Collider::capsule(radius, (height - 2.0 * radius).max(0.0))
+}
+
+/// Convex shapes share one compound, triangle meshes and voxels cannot be
+/// part of one and get a collider each.
+fn baked_pieces(shapes: &[BakedShape]) -> Pieces {
+    let mut pieces = Pieces::new();
+    let mut convex = Vec::new();
+    for shape in shapes {
+        let pose = transform_of(&shape.pose).with_scale(Vec3::ONE);
+        let collider = match &shape.geometry {
+            BakedGeometry::Box { size } => Some(Collider::cuboid(size.x, size.y, size.z)),
+            BakedGeometry::Sphere { radius } => Some(Collider::sphere(*radius)),
+            BakedGeometry::Capsule { radius, height } => Some(capsule(*radius, *height)),
+            BakedGeometry::Cylinder { radius, height } => {
+                Some(Collider::cylinder(*radius, *height))
+            }
+            BakedGeometry::Hull { points, .. } => Collider::convex_hull(points),
+            BakedGeometry::Trimesh { vertices, indices } => {
+                Collider::try_trimesh(vertices.clone(), indices.clone()).ok()
+            }
+            BakedGeometry::Voxels { size, cells, .. } if cells.is_empty() || *size <= 0.0 => None,
+            BakedGeometry::Voxels { size, cells, .. } => {
+                Some(Collider::voxels(Vec3::splat(*size), cells))
+            }
+        };
+        let Some(collider) = collider else {
+            warn!("skipped a baked collider shape that is not valid");
+            continue;
+        };
+        if shape.geometry.is_convex() {
+            convex.push((pose.translation, pose.rotation, collider));
+        } else if let BakedGeometry::Voxels { origin, .. } = &shape.geometry {
+            pieces.push((
+                pose * Transform::from_translation(*origin),
+                Built::Collider(collider),
+            ));
+        } else {
+            pieces.push((pose, Built::Collider(collider)));
+        }
+    }
+    match convex.len() {
+        0 => {}
+        1 => {
+            let (translation, rotation, collider) = convex.remove(0);
+            let pose = Transform::from_translation(translation).with_rotation(rotation);
+            pieces.push((pose, Built::Collider(collider)));
+        }
+        _ => pieces.push((
+            Transform::IDENTITY,
+            Built::Collider(Collider::compound(convex)),
+        )),
+    }
+    pieces
 }
 
 fn apply_gravity(

@@ -155,7 +155,33 @@ fn to_linear(value: u8) -> f32 {
     }
 }
 
+/// Linear values at which the stored srgb value steps up by one.
+fn srgb_steps() -> &'static [f32; 255] {
+    static STEPS: std::sync::OnceLock<[f32; 255]> = std::sync::OnceLock::new();
+    STEPS.get_or_init(|| {
+        let mut steps = [0.0; 255];
+        for (value, step) in steps.iter_mut().enumerate() {
+            // bisect the exact curve so the table rounds like it does
+            let (mut low, mut high) = (0.0f32, 1.0f32);
+            for _ in 0..32 {
+                let middle = (low + high) * 0.5;
+                if usize::from(to_srgb_exact(middle)) > value {
+                    high = middle;
+                } else {
+                    low = middle;
+                }
+            }
+            *step = high;
+        }
+        steps
+    })
+}
+
 fn to_srgb(c: f32) -> u8 {
+    srgb_steps().partition_point(|step| *step <= c) as u8
+}
+
+fn to_srgb_exact(c: f32) -> u8 {
     let c = if c <= 0.003_130_8 {
         c * 12.92
     } else {
@@ -166,7 +192,8 @@ fn to_srgb(c: f32) -> u8 {
 
 /// The image followed by all its smaller levels, each a box filter of the one before.
 pub(crate) fn mip_chain(data: Vec<u8>, width: u32, height: u32, srgb: bool) -> Vec<u8> {
-    let decode: Vec<f32> = (0..=255u8).map(to_linear).collect();
+    static DECODE: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+    let decode = DECODE.get_or_init(|| (0..=255u8).map(to_linear).collect());
     let (mut width, mut height) = (width as usize, height as usize);
     let mut chain = data;
     let mut start = 0;

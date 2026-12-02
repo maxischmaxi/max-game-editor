@@ -284,3 +284,64 @@ fn bridges_to_avian() {
         Vec3::new(0.0, -9.81, 0.0)
     );
 }
+
+#[cfg(feature = "avian3d")]
+#[test]
+fn baked_colliders_become_avian_colliders() {
+    use avian3d::prelude::*;
+    use bevy::math::IVec3;
+
+    let root = write_world("baked_colliders_become_avian_colliders");
+    let shape = |geometry| BakedShape {
+        origin: ShapeOrigin::Part(0),
+        pose: TransformDef::IDENTITY,
+        geometry,
+    };
+    let mut collider = ColliderAssetDef::new("models/rock.glb".into(), 0);
+    collider.baked = vec![
+        shape(BakedGeometry::Box { size: Vec3::ONE }),
+        shape(BakedGeometry::Hull {
+            points: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z],
+            indices: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        }),
+        shape(BakedGeometry::Trimesh {
+            vertices: vec![Vec3::ZERO, Vec3::X, Vec3::Z],
+            indices: vec![[0, 1, 2]],
+        }),
+        shape(BakedGeometry::Voxels {
+            size: 0.5,
+            origin: Vec3::ZERO,
+            cells: vec![IVec3::ZERO, IVec3::X],
+        }),
+    ];
+    write(
+        &root,
+        "models/rock.collider.ron",
+        collider.to_ron().unwrap(),
+    );
+
+    let mut map = level();
+    let mut rock = EntityDef::new(EntityId(50), "rock");
+    rock.components = vec![ComponentDef::Collider(ColliderDef::new(
+        ColliderShape::Baked {
+            asset: AssetRef::new("models/rock.collider.ron"),
+        },
+    ))];
+    map.entities.push(rock);
+    write(&root, "maps/level.map.ron", map.to_ron().unwrap());
+
+    let mut app = app(root);
+    let world = app.world().resource::<AssetServer>().load("test.world.ron");
+    app.insert_resource(ActiveWorld(world));
+    app.world_mut().commands().spawn_map("level");
+    run_until(&mut app, |ready| ready.maps == 1);
+
+    // the two convex shapes share a compound, the mesh and the voxels stand alone
+    let rock = find(&mut app, "rock")[0];
+    let mut pieces = app.world_mut().query::<(&ChildOf, &Collider)>();
+    let pieces = pieces
+        .iter(app.world())
+        .filter(|(child, _)| child.parent() == rock)
+        .count();
+    assert_eq!(pieces, 3);
+}

@@ -334,6 +334,11 @@ fn entry(
     extra: Option<(&str, &str)>,
 ) -> (egui::Response, bool, bool) {
     let size = egui::vec2(ui.available_width(), theme::CONTROL);
+    // rows scrolled out of view only take their space
+    if !ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, size)) {
+        let (_, row) = ui.allocate_exact_size(size, egui::Sense::hover());
+        return (row, false, false);
+    }
     let layout = egui::Layout::right_to_left(egui::Align::Center);
     ui.allocate_ui_with_layout(size, layout, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;

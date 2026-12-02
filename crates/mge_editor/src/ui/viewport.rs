@@ -60,20 +60,40 @@ fn turning(ctx: &egui::Context, painter: &egui::Painter, editor: &Editor) {
     );
 }
 
-/// Camera position in the top right corner.
+/// Camera position in the top right corner, with the frame rate below it.
 fn position(painter: &egui::Painter, rect: Rect, editor: &Editor) {
     let at = editor.camera_position;
     let text = match editor.view_kind() {
         MapKind::D3 => format!("X {:.1}   Y {:.1}   Z {:.1}", at.x, at.y, at.z),
         MapKind::D2 => format!("X {:.1}   Y {:.1}", at.x, at.y),
     };
-    let galley = painter.layout_no_wrap(text, FontId::monospace(12.0), theme::TEXT);
+    let (fps, millis) = editor.frame_rate;
+    let rate = format!("{fps:.0} fps   {millis:.1} ms");
+    let color = if fps >= 50.0 {
+        theme::TEXT_WEAK
+    } else if fps >= 25.0 {
+        theme::WARN
+    } else {
+        theme::DANGER
+    };
+    let font = FontId::monospace(12.0);
+    let galley = painter.layout_no_wrap(text, font.clone(), theme::TEXT);
+    let rate = painter.layout_no_wrap(rate, font, color);
     let padding = Vec2::new(8.0, 4.0);
-    let size = galley.size() + padding * 2.0;
+    let gap = 2.0;
+    let inner = Vec2::new(
+        galley.size().x.max(rate.size().x),
+        galley.size().y + gap + rate.size().y,
+    );
+    let size = inner + padding * 2.0;
     let min = Pos2::new(rect.max.x - MARGIN - size.x, rect.min.y + MARGIN);
     let frame = Rect::from_min_size(min, size);
     painter.rect_filled(frame, 4.0, theme::BG.gamma_multiply(0.8));
-    painter.galley(min + padding, galley, theme::TEXT);
+    let right = frame.max.x - padding.x;
+    let top = min.y + padding.y;
+    let below = top + galley.size().y + gap;
+    painter.galley(Pos2::new(right - galley.size().x, top), galley, theme::TEXT);
+    painter.galley(Pos2::new(right - rate.size().x, below), rate, color);
 }
 
 /// Changed setting, slides in at the bottom and fades out again.

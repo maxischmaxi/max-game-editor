@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+mge_collider = { workspace = true }
 mge_format.workspace = true
 mge_runtime.workspace = true
 bevy = { workspace = true, features = [

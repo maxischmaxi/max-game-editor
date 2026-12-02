@@ -14,6 +14,7 @@ pub enum DocumentKind {
     Prefab = 3,
     Material = 4,
     TerrainTile = 5,
+    Collider = 6,
 }
 
 #[derive(Debug, thiserror::Error)]

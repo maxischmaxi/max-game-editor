@@ -7,8 +7,8 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldAssetRoot;
 use mge_format::{
-    ColliderShape, ComponentDef, EntityDef, EntityId, LightKind, MeshShape, OverridePatch,
-    PrefabInstanceDef, TransformDef,
+    ColliderShape, ComponentDef, EntityDef, EntityId, LightDef, LightKind, MeshShape,
+    OverridePatch, PrefabInstanceDef, TransformDef,
 };
 
 use crate::assets::{Deps, MgeMap, MgeMaterial, MgePrefab, MgeWorld, color_of};
@@ -139,9 +139,22 @@ impl Spawner<'_, '_> {
                         _ => None,
                     })
                     .collect();
+                let assets: HashMap<_, _> = colliders
+                    .iter()
+                    .filter_map(|collider| match &collider.shape {
+                        ColliderShape::Baked { asset } => deps
+                            .colliders
+                            .get(asset)
+                            .map(|handle| (asset.clone(), handle.clone())),
+                        _ => None,
+                    })
+                    .collect();
                 let mut commands = self.commands.entity(entity);
                 if !meshes.is_empty() {
                     commands.insert(ColliderMeshes(meshes));
+                }
+                if !assets.is_empty() {
+                    commands.insert(ColliderAssets(assets));
                 }
                 commands.insert(MgeColliders(colliders));
             }
@@ -189,37 +202,7 @@ impl Spawner<'_, '_> {
                 }
             }
             ComponentDef::Light(light) => {
-                let color = color_of(light.color);
-                let mut commands = self.commands.entity(entity);
-                match light.kind {
-                    LightKind::Directional { illuminance } => commands.insert(DirectionalLight {
-                        color,
-                        illuminance,
-                        shadow_maps_enabled: light.shadows,
-                        ..default()
-                    }),
-                    LightKind::Point { intensity, range } => commands.insert(PointLight {
-                        color,
-                        intensity,
-                        range,
-                        shadow_maps_enabled: light.shadows,
-                        ..default()
-                    }),
-                    LightKind::Spot {
-                        intensity,
-                        range,
-                        inner_angle,
-                        outer_angle,
-                    } => commands.insert(SpotLight {
-                        color,
-                        intensity,
-                        range,
-                        inner_angle,
-                        outer_angle,
-                        shadow_maps_enabled: light.shadows,
-                        ..default()
-                    }),
-                };
+                insert_light(&mut self.commands.entity(entity), light);
             }
             ComponentDef::Camera(camera) => {
                 self.commands.entity(entity).insert(MgeCamera(*camera));
@@ -360,6 +343,75 @@ fn build_mesh(shape: &MeshShape) -> Mesh {
     mesh
 }
 
+fn insert_light(commands: &mut EntityCommands, light: &LightDef) {
+    let color = color_of(light.color);
+    match light.kind {
+        LightKind::Directional { illuminance } => commands.insert(DirectionalLight {
+            color,
+            illuminance,
+            shadow_maps_enabled: light.shadows,
+            ..default()
+        }),
+        LightKind::Point { intensity, range } => commands.insert(PointLight {
+            color,
+            intensity,
+            range,
+            shadow_maps_enabled: light.shadows,
+            ..default()
+        }),
+        LightKind::Spot {
+            intensity,
+            range,
+            inner_angle,
+            outer_angle,
+        } => commands.insert(SpotLight {
+            color,
+            intensity,
+            range,
+            inner_angle,
+            outer_angle,
+            shadow_maps_enabled: light.shadows,
+            ..default()
+        }),
+    };
+}
+
+/// Brings a spawned entity in line with its definition without spawning it again.
+///
+/// Covers name, transform, tags, properties, lights of the same kind, cameras,
+/// rigid bodies and the values of colliders. Anything that loads assets or
+/// spawns children needs a respawn, physics bridges do not follow either.
+pub fn patch_entity(commands: &mut EntityCommands, def: &EntityDef) {
+    commands.insert((Name::new(def.name.clone()), transform_of(&def.transform)));
+    if def.tags.is_empty() {
+        commands.remove::<Tags>();
+    } else {
+        commands.insert(Tags(def.tags.clone()));
+    }
+    if def.properties.is_empty() {
+        commands.remove::<Properties>();
+    } else {
+        commands.insert(Properties(def.properties.clone()));
+    }
+    let mut colliders = Vec::new();
+    for component in &def.components {
+        match component {
+            ComponentDef::Light(light) => insert_light(commands, light),
+            ComponentDef::Camera(camera) => {
+                commands.insert(MgeCamera(*camera));
+            }
+            ComponentDef::RigidBody(body) => {
+                commands.insert(MgeRigidBody(*body));
+            }
+            ComponentDef::Collider(collider) => colliders.push(collider.clone()),
+            _ => {}
+        }
+    }
+    if !colliders.is_empty() {
+        commands.insert(MgeColliders(colliders));
+    }
+}
+
 pub(crate) fn transform_of(def: &TransformDef) -> Transform {
     Transform {
         translation: def.translation,
@@ -419,6 +471,7 @@ fn merge_deps(base: &Deps, extra: &Deps) -> Deps {
         prefabs: merge(&base.prefabs, &extra.prefabs),
         tiles: merge(&base.tiles, &extra.tiles),
         images: merge(&base.images, &extra.images),
+        colliders: merge(&base.colliders, &extra.colliders),
     }
 }
 
@@ -539,8 +592,10 @@ pub(crate) fn resolve_names(
         }
     }
     for (entity, name) in &prefabs {
-        if let Some(handle) = world.prefabs.get(&name.0) {
-            commands.entity(entity).insert(PrefabRoot(handle.clone()));
+        if let Some(path) = world.prefabs.get(&name.0) {
+            commands
+                .entity(entity)
+                .insert(PrefabRoot(server.load(path.clone())));
         } else {
             error!("world {:?} has no prefab {:?}", world.def.name, name.0);
             commands.entity(entity).insert(MgeFailed);

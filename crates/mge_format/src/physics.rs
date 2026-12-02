@@ -46,6 +46,11 @@ pub enum ColliderShape {
     Polygon {
         points: Vec<Vec2>,
     },
+    /// Shapes baked into a collider file, see [`crate::ColliderAssetDef`].
+    // new variants go last, binary files store the variant index
+    Baked {
+        asset: AssetRef,
+    },
 }
 
 impl ColliderShape {

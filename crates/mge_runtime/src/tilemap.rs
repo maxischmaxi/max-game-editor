@@ -66,13 +66,18 @@ fn sync_tilemaps(
     mut layers: Query<(Entity, Ref<MgeTilemapLayer>, Option<&mut TilemapChunks>)>,
     mut tile_data: Query<&mut TilemapChunkTileData>,
 ) {
-    let reloaded: Vec<AssetId<Image>> = image_events
-        .read()
-        .filter_map(|event| match event {
-            AssetEvent::Modified { id } | AssetEvent::Removed { id } => Some(*id),
-            _ => None,
-        })
-        .collect();
+    let mut reloaded: Vec<AssetId<Image>> = Vec::new();
+    // images that just arrived, layers that waited for them try again
+    let mut arrived: Vec<AssetId<Image>> = Vec::new();
+    for event in image_events.read() {
+        match event {
+            AssetEvent::Modified { id } | AssetEvent::Removed { id } => reloaded.push(*id),
+            AssetEvent::Added { id } | AssetEvent::LoadedWithDependencies { id } => {
+                arrived.push(*id);
+            }
+            _ => {}
+        }
+    }
     if !reloaded.is_empty() {
         arrays.0.retain(|(source, _), _| !reloaded.contains(source));
     }
@@ -80,7 +85,11 @@ fn sync_tilemaps(
     for (entity, layer, chunks) in &mut layers {
         let layout = Layout::of(&layer);
         let stale = reloaded.contains(&layout.tileset);
-        if !layer.is_changed() && !stale && chunks.is_some() {
+        let retry = arrived.contains(&layout.tileset)
+            && chunks
+                .as_ref()
+                .is_some_and(|chunks| chunks.chunks.is_empty());
+        if !layer.is_changed() && !stale && !retry && chunks.is_some() {
             continue;
         }
         // nothing can be kept if the tileset or the sizes changed
@@ -98,7 +107,10 @@ fn sync_tilemaps(
         };
         let Some(tileset) = tileset_of(&layer, &mut images, &mut arrays) else {
             // the tileset is not usable yet, try again when the layer or image changes
-            commands.entity(entity).remove::<TilemapChunks>();
+            commands.entity(entity).insert(TilemapChunks {
+                layout,
+                chunks: HashMap::default(),
+            });
             continue;
         };
 

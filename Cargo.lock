@@ -4306,6 +4306,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mge_collider"
+version = "0.1.0"
+dependencies = [
+ "bevy_math",
+ "mge_format",
+ "parry3d",
+]
+
+[[package]]
 name = "mge_editor"
 version = "0.1.0"
 dependencies = [
@@ -4314,6 +4323,7 @@ dependencies = [
  "egui-phosphor",
  "egui_dock",
  "image",
+ "mge_collider",
  "mge_format",
  "mge_runtime",
  "rfd",

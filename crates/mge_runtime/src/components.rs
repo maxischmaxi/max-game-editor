@@ -7,7 +7,7 @@ use mge_format::{
     TilemapLayerDef,
 };
 
-use crate::assets::{MgeMap, MgePrefab};
+use crate::assets::{MgeCollider, MgeMap, MgePrefab};
 
 /// Spawns the map as children of this entity. Despawn the entity to unload it.
 #[derive(Component, Debug, Clone)]
@@ -116,6 +116,10 @@ pub struct MgeTilemapLayer {
 /// Loaded meshes of the mesh colliders in [`MgeColliders`] that name their own mesh.
 #[derive(Component, Debug, Clone, Default)]
 pub struct ColliderMeshes(pub HashMap<AssetRef, Handle<Mesh>>);
+
+/// Loaded collider files of the baked colliders in [`MgeColliders`].
+#[derive(Component, Debug, Clone, Default)]
+pub struct ColliderAssets(pub HashMap<AssetRef, Handle<MgeCollider>>);
 
 /// Physics-engine independent rigid body of an entity.
 #[derive(Component, Debug, Clone)]

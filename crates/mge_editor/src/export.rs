@@ -115,6 +115,15 @@ pub fn export(project: &Project, target: &Path) -> Result<ExportReport> {
     for material in &project.materials {
         exporter.document(&material.path, material.def.clone())?;
     }
+    let mut used = BTreeSet::new();
+    for doc in project.maps.iter().chain(&project.prefabs) {
+        used.extend(doc.def.refs());
+    }
+    for collider in &project.colliders {
+        if used.contains(&collider.path) {
+            exporter.document(&collider.path, collider.def.clone())?;
+        }
+    }
 
     // text gltf files bring their buffers and textures along
     let mut files = exporter.raw.clone();

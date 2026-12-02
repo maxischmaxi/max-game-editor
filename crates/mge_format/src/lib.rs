@@ -4,6 +4,7 @@
 //! or as a compact binary (export). Binary files are not self describing, so
 //! fields must never be skipped during serialization.
 
+mod collider_asset;
 mod common;
 mod entity;
 mod io;
@@ -14,6 +15,7 @@ mod refs;
 mod terrain;
 mod world;
 
+pub use collider_asset::*;
 pub use common::*;
 pub use entity::*;
 pub use io::*;

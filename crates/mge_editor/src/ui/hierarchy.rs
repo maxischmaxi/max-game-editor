@@ -1,6 +1,6 @@
 //! Entity tree of the active map or prefab.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use bevy_egui::egui;
 use mge_format::{AssetRef, ComponentDef, EntityDef, EntityId};
@@ -20,6 +20,8 @@ enum Action {
     MakePrefab(EntityId),
     EditPrefab(AssetRef),
     Rename(EntityId),
+    /// Component index of a collider the gizmo takes.
+    Grab(usize),
 }
 
 pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
@@ -35,17 +37,17 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     );
     {
         let entities = &editor.map().def.entities;
+        let known: HashSet<EntityId> = entities.iter().map(|entity| entity.id).collect();
         let mut children: BTreeMap<Option<EntityId>, Vec<&EntityDef>> = BTreeMap::new();
         for entity in entities {
             // entities with a missing parent are shown at the top level
-            let parent = entity
-                .parent
-                .filter(|parent| entities.iter().any(|other| other.id == *parent));
+            let parent = entity.parent.filter(|parent| known.contains(parent));
             children.entry(parent).or_default().push(entity);
         }
         let tree = Tree {
             children,
             selection: editor.selection,
+            grabbed: editor.sub_selection,
         };
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
@@ -87,7 +89,11 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     }
 
     match action {
-        Some(Action::Select(id)) => editor.select(Some(id)),
+        Some(Action::Select(id)) => {
+            editor.select(Some(id));
+            editor.sub_selection = None;
+        }
+        Some(Action::Grab(component)) => editor.sub_selection = Some(component),
         Some(Action::Focus(id)) => {
             editor.select(Some(id));
             editor.focus_requested = true;
@@ -175,6 +181,7 @@ struct Out<'a> {
 struct Tree<'a> {
     children: BTreeMap<Option<EntityId>, Vec<&'a EntityDef>>,
     selection: Option<EntityId>,
+    grabbed: Option<usize>,
 }
 
 impl Tree<'_> {
@@ -194,8 +201,31 @@ impl Tree<'_> {
                     *out.action = Some(Action::Select(entity.id));
                 }
                 out.rows.push((entity.id, response));
+                if selected {
+                    self.colliders(ui, entity, depth + 1, out);
+                }
             }
             self.show(ui, Some(entity.id), depth + 1, out);
+        }
+    }
+}
+
+impl Tree<'_> {
+    /// Colliders of the selected entity, each can be moved on its own.
+    fn colliders(&self, ui: &mut egui::Ui, entity: &EntityDef, depth: usize, out: &mut Out) {
+        let colliders = entity
+            .components
+            .iter()
+            .enumerate()
+            .filter(|(_, component)| matches!(component, ComponentDef::Collider { .. }));
+        for (number, (index, _)) in colliders.enumerate() {
+            let name = format!("Collider {}", number + 1);
+            let grabbed = self.grabbed == Some(index);
+            ui.push_id(("collider", entity.id.0, index), |ui| {
+                if theme::list_row(ui, grabbed, depth, icon::BOUNDING_BOX, &name).clicked() {
+                    *out.action = Some(Action::Grab(index));
+                }
+            });
         }
     }
 }
