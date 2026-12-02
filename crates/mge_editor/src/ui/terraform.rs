@@ -2,7 +2,9 @@
 
 use bevy::math::IVec2;
 use bevy_egui::egui::{self, DragValue, Slider};
-use mge_format::{MAX_TERRAIN_LAYERS, ScatterKindDef, TerrainDef, TerrainLayerDef};
+use mge_format::{
+    AssetRef, LodAssetDef, MAX_TERRAIN_LAYERS, ScatterKindDef, TerrainDef, TerrainLayerDef,
+};
 use mge_runtime::terrain::{Landscape, generate::generate};
 
 use super::inspector::{Catalog, drag, fill, grid, pair, pick, row};
@@ -349,8 +351,9 @@ pub fn layers(ui: &mut egui::Ui, editor: &mut Editor) {
             });
         });
     }
+    let mut edit_lod = None;
     if let Some(selected) = def.scatter.get_mut(kind) {
-        kind_ui(ui, selected, &sources);
+        edit_lod = kind_ui(ui, selected, &sources);
     }
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -377,7 +380,16 @@ pub fn layers(ui: &mut egui::Ui, editor: &mut Editor) {
 
     editor.terraform.layer = layer as u8;
     editor.terraform.scatter_kind = kind as u16;
+    // the file of the detail levels has to be there before the preview asks for it
+    for kind in &def.scatter {
+        if let (Some(lod), Some(source)) = (&kind.lod, &kind.source) {
+            editor.project.lod(lod, source, 0);
+        }
+    }
     editor.set_terrain(def, true);
+    if let Some((lod, source)) = edit_lod {
+        editor.open_lod(&lod, &source, 0);
+    }
     editor.rename = rename;
     if let Some(keep) = renamed {
         editor.finish_rename(keep);
@@ -418,7 +430,23 @@ fn layer_ui(ui: &mut egui::Ui, layer: &mut TerrainLayerDef, catalog: &Catalog) {
     });
 }
 
-fn kind_ui(ui: &mut egui::Ui, kind: &mut ScatterKindDef, sources: &[&str]) {
+/// Returns the detail level file and its model once the user wants to edit it.
+fn kind_ui(
+    ui: &mut egui::Ui,
+    kind: &mut ScatterKindDef,
+    sources: &[&str],
+) -> Option<(AssetRef, AssetRef)> {
+    let mut edit = None;
+    // detail levels are made from a model file, a prefab has none of its own
+    let model = kind
+        .source
+        .clone()
+        .filter(|source| !source.as_str().is_empty() && !source.is_document());
+    match &model {
+        Some(model) if kind.lod.is_some() => kind.lod = Some(LodAssetDef::path_for(model)),
+        Some(_) => {}
+        None => kind.lod = None,
+    }
     grid(ui, "kind", |ui| {
         row(ui, "name", |ui| {
             ui.text_edit_singleline(&mut kind.name);
@@ -455,8 +483,30 @@ fn kind_ui(ui: &mut egui::Ui, kind: &mut ScatterKindDef, sources: &[&str]) {
             )
             .on_hover_text("Distance in world units, 0 shows it at any distance");
         });
+        row(ui, "level of detail", |ui| {
+            let Some(model) = &model else {
+                ui.weak("needs a model as source");
+                return;
+            };
+            ui.horizontal(|ui| {
+                let mut on = kind.lod.is_some();
+                ui.checkbox(&mut on, "").on_hover_text(
+                    "Draws simpler versions of the model from afar. \
+                     The levels are shared with every node that uses the model.",
+                );
+                if on != kind.lod.is_some() {
+                    kind.lod = on.then(|| LodAssetDef::path_for(model));
+                }
+                if let Some(lod) = &kind.lod
+                    && ui.button("Edit in LOD tab").clicked()
+                {
+                    edit = Some((lod.clone(), model.clone()));
+                }
+            });
+        });
     });
     kind.scale_max = kind.scale_max.max(kind.scale_min);
+    edit
 }
 
 const LANDSCAPES: [(&str, Landscape); 4] = [

@@ -99,6 +99,11 @@ fn main() {
             anisotropy: editor.settings.anisotropy,
             terrain_texture_size: editor.settings.terrain_texture_size,
             fast_materials: editor.settings.fast_materials,
+            // picking and the lod tab read the vertices of the generated meshes
+            lod: mge_runtime::LodSettings {
+                keep_mesh_data: true,
+                ..default()
+            },
             ..default()
         },
     ))

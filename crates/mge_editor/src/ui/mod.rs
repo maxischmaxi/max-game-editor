@@ -624,6 +624,8 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoS
     }
     ui.checkbox(&mut editor.show_colliders, "Show Colliders");
     ui.checkbox(&mut editor.show_lod, "Show Detail Levels");
+    ui.checkbox(&mut editor.preview_dof, "Preview Depth of Field")
+        .on_hover_text("Looks through the lens of the selected camera.");
     ui.checkbox(&mut editor.show_messages, "Messages");
     ui.separator();
     if item(ui, editor.selection.is_some(), "Focus Selection", "F") {
@@ -1014,6 +1016,12 @@ fn scene_tools(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizm
         "Show colliders",
     );
     theme::icon_toggle(ui, &mut editor.show_lod, icon::STACK, "Show detail levels");
+    theme::icon_toggle(
+        ui,
+        &mut editor.preview_dof,
+        icon::APERTURE,
+        "Preview the depth of field of the selected camera",
+    );
 }
 
 /// Menu entries creating a new entity below `parent`.

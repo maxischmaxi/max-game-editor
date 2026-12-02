@@ -83,6 +83,11 @@ pub fn simplify(mesh: &SourceMesh, rule: &SimplifyDef) -> LodPartMesh {
         true => mesh.indices.clone(),
         false => indices,
     };
+    // triangles that share vertices follow each other, which the gpu caches
+    let indices = match indices.is_empty() {
+        true => indices,
+        false => meshopt::optimize_vertex_cache(&indices, vertices),
+    };
     compact(mesh, &indices)
 }
 

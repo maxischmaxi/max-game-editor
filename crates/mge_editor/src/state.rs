@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy_egui::egui;
 use mge_format::{
-    AssetRef, ColliderDef, ComponentDef, EntityDef, EntityId, MapKind, MapSettings, MaterialDef,
-    PrefabInstanceDef, TerrainDef, TilemapLayerDef, next_entity_id,
+    AssetRef, CameraDef, ColliderDef, ComponentDef, DepthOfFieldDef, EntityDef, EntityId, MapKind,
+    MapSettings, MaterialDef, PrefabInstanceDef, TerrainDef, TilemapLayerDef, next_entity_id,
 };
 use mge_runtime::terrain::{TerrainField, brush};
 
@@ -52,6 +52,8 @@ pub struct Editor {
     pub show_colliders: bool,
     /// Tints every model in the viewport by the detail level it is drawn with.
     pub show_lod: bool,
+    /// Looks through the selected camera's lens: its depth of field and field of view.
+    pub preview_dof: bool,
     /// Tile the brush places, `None` while tiles are not painted.
     pub tile_brush: Option<u16>,
     pub palette: Option<Palette>,
@@ -294,6 +296,7 @@ impl Editor {
             active_prefab: None,
             show_colliders: true,
             show_lod: false,
+            preview_dof: false,
             tile_brush: None,
             palette: None,
             selection: None,
@@ -986,6 +989,20 @@ impl Editor {
             },
         ]);
         self.record(edit, false);
+    }
+
+    /// Field of view and depth of field of the selected camera, if it has both.
+    pub fn selected_lens(&self) -> Option<(f32, DepthOfFieldDef)> {
+        let entity = self.entity(self.selection?)?;
+        let fov = entity.components.iter().find_map(|c| match c {
+            ComponentDef::Camera(CameraDef::Perspective { fov_y }) => Some(*fov_y),
+            _ => None,
+        })?;
+        let dof = entity.components.iter().find_map(|c| match c {
+            ComponentDef::DepthOfField(dof) => Some(*dof),
+            _ => None,
+        })?;
+        Some((fov, dof))
     }
 
     /// The collider the gizmo moves, if one is picked inside the selection.

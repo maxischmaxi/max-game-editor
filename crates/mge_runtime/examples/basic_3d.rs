@@ -81,7 +81,8 @@ fn switch_map(
     commands.spawn_map(MAPS[open.0]);
 }
 
-/// Turns the camera placed in the editor into a real one.
+/// Turns the camera placed in the editor into a real one. Depth of field set up
+/// in the editor follows by itself, `DofSettings` tunes it.
 fn use_editor_camera(
     added: On<Add<MgeCamera>>,
     cameras: Query<&MgeCamera>,

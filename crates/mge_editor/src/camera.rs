@@ -1,5 +1,6 @@
 //! Viewport camera: flies freely through 3d maps, pans and zooms flat over 2d maps.
 
+use bevy::post_process::dof::DepthOfField;
 use bevy::{
     camera::{CameraOutputMode, ScalingMode, Viewport, visibility::RenderLayers},
     dev_tools::infinite_grid::InfiniteGrid,
@@ -11,6 +12,7 @@ use bevy::{
 };
 use bevy_egui::PrimaryEguiContext;
 use mge_format::MapKind;
+use mge_runtime::DofSettings;
 
 use crate::{preview::LiveIndex, state::Editor, workspace::Workspace};
 
@@ -92,7 +94,7 @@ pub fn plugin(app: &mut App) {
             Update,
             (match_map_kind, fit_viewport, orbit, hold_pointer).chain(),
         )
-        .add_systems(Update, (show_grid, measure))
+        .add_systems(Update, (show_grid, measure, preview_dof))
         .add_systems(Update, keep_map_under_gizmo);
 }
 
@@ -193,6 +195,40 @@ fn measure(time: Res<Time<Real>>, mut editor: ResMut<Editor>, mut seen: Local<(f
 }
 
 /// The grid plane is seen edge on in 2d, so it only shows in 3d.
+/// Blurs the viewport like the selected camera would.
+fn preview_dof(
+    mut commands: Commands,
+    editor: Res<Editor>,
+    camera: Query<(Entity, Option<&DepthOfField>), (With<ViewportCamera>, With<Camera3d>)>,
+) {
+    let Ok((entity, current)) = camera.single() else {
+        return;
+    };
+    let wanted = editor
+        .selected_lens()
+        .filter(|_| editor.preview_dof && !editor.staging())
+        .and_then(|(_, dof)| mge_runtime::depth_of_field(&dof, &DofSettings::default()));
+    match (wanted, current) {
+        (Some(wanted), Some(current)) if same_lens(&wanted, current) => {}
+        (Some(wanted), _) => {
+            commands.entity(entity).insert(wanted);
+        }
+        (None, Some(_)) => {
+            commands.entity(entity).remove::<DepthOfField>();
+        }
+        (None, None) => {}
+    }
+}
+
+fn same_lens(a: &DepthOfField, b: &DepthOfField) -> bool {
+    a.mode == b.mode
+        && a.focal_distance == b.focal_distance
+        && a.sensor_height == b.sensor_height
+        && a.aperture_f_stops == b.aperture_f_stops
+        && a.max_circle_of_confusion_diameter == b.max_circle_of_confusion_diameter
+        && a.max_depth == b.max_depth
+}
+
 fn show_grid(editor: Res<Editor>, mut grid: Single<&mut Visibility, With<InfiniteGrid>>) {
     let staged = editor.staging();
     let wanted = if editor.settings.show_grid && editor.view_kind() == MapKind::D3 && !staged {
@@ -386,7 +422,9 @@ fn orbit(
         editor.camera_position = target.translation;
     }
     if let Projection::Perspective(perspective) = &mut **projection {
-        let fov = settings.field_of_view.to_radians();
+        // the preview looks through the lens of the selected camera
+        let lens = editor.selected_lens().filter(|_| editor.preview_dof);
+        let fov = lens.map_or(settings.field_of_view.to_radians(), |(fov, _)| fov);
         if perspective.fov != fov {
             perspective.fov = fov;
         }

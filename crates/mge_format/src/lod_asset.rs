@@ -81,6 +81,7 @@ impl LodAssetDef {
 
 impl Document for LodAssetDef {
     const KIND: DocumentKind = DocumentKind::Lod;
+    const OLDEST_BINARY: u32 = 2;
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -153,6 +154,7 @@ pub struct LodMeshesDef {
 
 impl Document for LodMeshesDef {
     const KIND: DocumentKind = DocumentKind::LodMeshes;
+    const OLDEST_BINARY: u32 = 2;
 }
 
 /// A simplified primitive, stored as a selection of the vertices of the original.

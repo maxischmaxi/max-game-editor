@@ -249,6 +249,7 @@ impl MaterialDef {
 
 impl Document for MaterialDef {
     const KIND: DocumentKind = DocumentKind::Material;
+    const OLDEST_BINARY: u32 = 2;
 }
 
 #[cfg(test)]

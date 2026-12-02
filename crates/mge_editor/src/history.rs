@@ -124,6 +124,7 @@ impl Edit {
                     std::mem::discriminant(&a.kind) == std::mem::discriminant(&b.kind)
                 }
                 (ComponentDef::Camera(_), ComponentDef::Camera(_))
+                | (ComponentDef::DepthOfField(_), ComponentDef::DepthOfField(_))
                 | (ComponentDef::RigidBody(_), ComponentDef::RigidBody(_)) => true,
                 // mesh and baked shapes load assets, those need a respawn
                 (ComponentDef::Collider(a), ComponentDef::Collider(b)) => {

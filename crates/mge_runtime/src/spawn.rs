@@ -13,6 +13,7 @@ use mge_format::{
 
 use crate::assets::{Deps, MgeMap, MgeMaterial, MgePrefab, MgeWorld, color_of};
 use crate::components::*;
+use crate::dof::MgeDepthOfField;
 use crate::lod::ModelLod;
 use crate::terrain::{MgeTerrain, TerrainTileEntity};
 use crate::{ActiveWorld, MgeSettings};
@@ -208,6 +209,9 @@ impl Spawner<'_, '_> {
             ComponentDef::Camera(camera) => {
                 self.commands.entity(entity).insert(MgeCamera(*camera));
             }
+            ComponentDef::DepthOfField(dof) => {
+                self.commands.entity(entity).insert(MgeDepthOfField(*dof));
+            }
             ComponentDef::RigidBody(body) => {
                 self.commands.entity(entity).insert(MgeRigidBody(*body));
             }
@@ -387,7 +391,7 @@ fn insert_light(commands: &mut EntityCommands, light: &LightDef) {
 /// Brings a spawned entity in line with its definition without spawning it again.
 ///
 /// Covers name, transform, tags, properties, lights of the same kind, cameras,
-/// rigid bodies and the values of colliders. Anything that loads assets or
+/// depth of field, rigid bodies and the values of colliders. Anything that loads assets or
 /// spawns children needs a respawn, physics bridges do not follow either.
 pub fn patch_entity(commands: &mut EntityCommands, def: &EntityDef) {
     commands.insert((Name::new(def.name.clone()), transform_of(&def.transform)));
@@ -407,6 +411,9 @@ pub fn patch_entity(commands: &mut EntityCommands, def: &EntityDef) {
             ComponentDef::Light(light) => insert_light(commands, light),
             ComponentDef::Camera(camera) => {
                 commands.insert(MgeCamera(*camera));
+            }
+            ComponentDef::DepthOfField(dof) => {
+                commands.insert(MgeDepthOfField(*dof));
             }
             ComponentDef::RigidBody(body) => {
                 commands.insert(MgeRigidBody(*body));

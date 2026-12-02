@@ -29,7 +29,7 @@ pub use terrain::*;
 pub use world::*;
 
 /// Bumped on every breaking change of the format.
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 
 /// Oldest version whose RON files still load, their new fields take defaults.
 pub const OLDEST_RON_VERSION: u32 = 1;

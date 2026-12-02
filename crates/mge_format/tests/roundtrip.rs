@@ -227,3 +227,86 @@ fn rejects_wrong_version_and_kind() {
         Err(FormatError::Truncated)
     ));
 }
+
+fn with_version(mut bytes: Vec<u8>, version: u32) -> Vec<u8> {
+    bytes[5..9].copy_from_slice(&version.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn older_binaries_load_while_their_layout_is_unchanged() {
+    let tile = TerrainTile::flat(4, 1.5);
+    let old = with_version(tile.to_bytes().unwrap(), 2);
+    assert_eq!(TerrainTile::from_bytes(&old).unwrap(), tile);
+
+    let meshes = LodMeshesDef::default();
+    let old = with_version(meshes.to_bytes().unwrap(), 2);
+    assert_eq!(LodMeshesDef::from_bytes(&old).unwrap(), meshes);
+
+    // Scatter kinds grew a field, so maps of version 2 no longer fit.
+    let old = with_version(sample_map().to_bytes().unwrap(), 2);
+    assert!(matches!(
+        MapDef::from_bytes(&old),
+        Err(FormatError::Version { found: 2, .. })
+    ));
+    let old = with_version(sample_world().to_bytes().unwrap(), 1);
+    assert!(matches!(
+        WorldDef::from_bytes(&old),
+        Err(FormatError::Version { found: 1, .. })
+    ));
+}
+
+#[test]
+fn depth_of_field_and_scatter_lod_roundtrip() {
+    let mut map = sample_map();
+    let mut camera = EntityDef::new(EntityId(40), "camera");
+    camera.components = vec![
+        ComponentDef::Camera(CameraDef::Perspective { fov_y: 1.0 }),
+        ComponentDef::DepthOfField(DepthOfFieldDef {
+            mode: DofMode::Bokeh,
+            focal_distance: 4.0,
+            ..DepthOfFieldDef::default()
+        }),
+    ];
+    map.entities.push(camera);
+    map.terrain = Some(TerrainDef {
+        scatter: vec![ScatterKindDef {
+            name: "tree".into(),
+            source: Some("models/tree.glb".into()),
+            lod: Some("models/tree.lod.ron".into()),
+            ..ScatterKindDef::default()
+        }],
+        ..TerrainDef::default()
+    });
+    roundtrip(&map);
+
+    let refs = map.refs();
+    assert!(refs.contains(&"models/tree.glb".into()));
+    assert!(refs.contains(&"models/tree.lod.ron".into()));
+}
+
+#[test]
+fn ron_without_the_new_fields_still_loads() {
+    let text = r#"(
+        version: 2,
+        data: (
+            entities: [
+                (id: 1, name: "cam", components: [DepthOfField(()), DepthOfField((focal_distance: 3.0))]),
+            ],
+            terrain: Some((
+                scatter: [(name: "rock", source: Some("models/rock.glb"))],
+            )),
+        ),
+    )"#;
+    let map = MapDef::from_ron(text).unwrap();
+    assert_eq!(map.terrain.unwrap().scatter[0].lod, None);
+    assert_eq!(
+        map.entities[0].components[0],
+        ComponentDef::DepthOfField(DepthOfFieldDef::default())
+    );
+    let ComponentDef::DepthOfField(dof) = &map.entities[0].components[1] else {
+        panic!("expected depth of field");
+    };
+    assert_eq!(dof.focal_distance, 3.0);
+    assert_eq!(dof.max_blur, 64.0);
+}

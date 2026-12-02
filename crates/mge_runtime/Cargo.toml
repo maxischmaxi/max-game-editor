@@ -20,6 +20,7 @@ bevy = { workspace = true, features = [
     "bevy_asset",
     "bevy_log",
     "bevy_pbr",
+    "bevy_post_process",
     "bevy_gltf",
     "bevy_sprite_render",
     "bevy_world_serialization",

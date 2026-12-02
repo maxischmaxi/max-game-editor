@@ -50,6 +50,8 @@ struct Versioned<T> {
 /// A top level file of the format.
 pub trait Document: Serialize + DeserializeOwned + Sized {
     const KIND: DocumentKind;
+    /// Oldest binary version whose layout this document still reads.
+    const OLDEST_BINARY: u32 = FORMAT_VERSION;
 
     fn to_ron(&self) -> Result<String, FormatError> {
         let config = ron::ser::PrettyConfig::new().struct_names(false);
@@ -86,7 +88,7 @@ pub trait Document: Serialize + DeserializeOwned + Sized {
             });
         }
         let version = u32::from_le_bytes(bytes[MAGIC.len() + 1..HEADER_LEN].try_into().unwrap());
-        check_version(version, FORMAT_VERSION)?;
+        check_version(version, Self::OLDEST_BINARY)?;
         Ok(postcard::from_bytes(&bytes[HEADER_LEN..])?)
     }
 

@@ -7,9 +7,9 @@ use bevy::math::{EulerRot, Quat, UVec2, Vec2, Vec3};
 use bevy_egui::egui::{self, DragValue};
 use mge_format::{
     AssetRef, BodyKind, CameraDef, ColliderAssetDef, ColliderDef, ColliderShape, ComponentDef,
-    EMPTY_TILE, EntityDef, LightDef, LightKind, LodAssetDef, LodDef, MassDef, MeshDef, MeshShape,
-    ModelDef, OverridePatch, PrefabInstanceDef, PrefabOverride, PropertyValue, Rgba, RigidBodyDef,
-    SpriteDef, TilemapLayerDef, TransformDef,
+    DepthOfFieldDef, DofMode, EMPTY_TILE, EntityDef, LightDef, LightKind, LodAssetDef, LodDef,
+    MassDef, MeshDef, MeshShape, ModelDef, OverridePatch, PrefabInstanceDef, PrefabOverride,
+    PropertyValue, Rgba, RigidBodyDef, SpriteDef, TilemapLayerDef, TransformDef,
 };
 
 use super::material;
@@ -35,6 +35,8 @@ pub(super) struct Catalog<'a> {
     pub colliders: Vec<&'a str>,
     /// Model of the inspected entity.
     pub model: Option<(AssetRef, u32)>,
+    /// File the detail levels of the inspected entity are made from, a model or a mesh.
+    pub lod_model: Option<(AssetRef, u32)>,
     /// Component index of the collider the gizmo moves.
     pub grabbed: Option<usize>,
     /// Tiles placed on the inspected layer, the widgets work on a copy without them.
@@ -64,6 +66,7 @@ impl<'a> Catalog<'a> {
             prefabs: &project.prefabs,
             colliders: project.colliders.iter().map(|c| c.path.as_str()).collect(),
             model: None,
+            lod_model: None,
             grabbed: None,
             tiles: 0,
             wish: Cell::new(None),
@@ -88,8 +91,22 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
             ComponentDef::Model(model) => Some((model.source.clone(), model.scene)),
             _ => None,
         });
+    // a mesh taken from a file shares the detail levels of that file
+    let lod_model = model.clone().or_else(|| {
+        before
+            .components
+            .iter()
+            .find_map(|component| match component {
+                ComponentDef::Mesh(MeshDef {
+                    shape: MeshShape::Asset { source, .. },
+                    ..
+                }) => Some((source.clone(), 0)),
+                _ => None,
+            })
+    });
     let mut catalog = Catalog::new(&editor.project);
     catalog.model = model.clone();
+    catalog.lod_model = lod_model.clone();
     catalog.grabbed = editor.sub_selection;
     catalog.tiles = editor.selected_layer().map_or(0, |layer| {
         let tiles = layer.chunks.iter().flat_map(|chunk| &chunk.tiles);
@@ -109,7 +126,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         editor.sub_selection = None;
     }
     // the file of the detail levels has to be there before the preview asks for it
-    if let Some((model, scene)) = &model {
+    if let Some((model, scene)) = &lod_model {
         for component in &after.components {
             if let ComponentDef::Lod(lod) = component
                 && !lod.asset.as_str().is_empty()
@@ -146,7 +163,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
             }
         }
         Some(Wish::EditLod(path)) => {
-            if let Some((model, scene)) = model {
+            if let Some((model, scene)) = lod_model {
                 editor.open_lod(&path, &model, scene);
             }
         }
@@ -401,7 +418,7 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
     ui.menu_button(
         theme::with_icon(theme::icon::PLUS, "Add Component", theme::TEXT),
         |ui| {
-            let options: [(&str, fn() -> ComponentDef); 7] = [
+            let options: [(&str, fn() -> ComponentDef); 8] = [
                 ("mesh", || {
                     ComponentDef::Mesh(MeshDef {
                         shape: MeshShape::Cuboid { size: Vec3::ONE },
@@ -441,6 +458,9 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                         asset: AssetRef::new(""),
                     })
                 }),
+                ("depth of field", || {
+                    ComponentDef::DepthOfField(DepthOfFieldDef::default())
+                }),
             ];
             let first_image = catalog.images.first().copied().unwrap_or_default();
             let flat = [
@@ -461,8 +481,14 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                         .components
                         .iter()
                         .any(|c| std::mem::discriminant(c) == std::mem::discriminant(&new));
+                // only a perspective camera can be out of focus
+                let fits = !matches!(new, ComponentDef::DepthOfField(_))
+                    || entity
+                        .components
+                        .iter()
+                        .any(|c| matches!(c, ComponentDef::Camera(CameraDef::Perspective { .. })));
                 if ui
-                    .add_enabled(!taken, egui::Button::new(theme::title(label)))
+                    .add_enabled(!taken && fits, egui::Button::new(theme::title(label)))
                     .clicked()
                 {
                     entity.components.push(new);
@@ -501,6 +527,7 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
         ComponentDef::Sprite(sprite) => sprite_ui(ui, sprite, catalog),
         ComponentDef::TilemapLayer(layer) => tilemap_ui(ui, layer, catalog),
         ComponentDef::Lod(lod) => lod_ui(ui, lod, catalog),
+        ComponentDef::DepthOfField(dof) => dof_ui(ui, dof),
     });
 }
 
@@ -800,6 +827,7 @@ fn component_name(component: &ComponentDef) -> &'static str {
         ComponentDef::RigidBody(_) => "rigid body",
         ComponentDef::PrefabInstance(_) => "prefab instance",
         ComponentDef::Lod(_) => "level of detail",
+        ComponentDef::DepthOfField(_) => "depth of field",
     }
 }
 
@@ -889,15 +917,15 @@ fn model_ui(ui: &mut egui::Ui, model: &mut ModelDef, catalog: &Catalog) {
     });
 }
 
-/// The detail levels belong to the model of the entity, the file is named after it.
+/// The detail levels belong to the model file of the entity, the file is named after it.
 fn lod_ui(ui: &mut egui::Ui, lod: &mut LodDef, catalog: &Catalog) {
     let Some((model, _)) = catalog
-        .model
+        .lod_model
         .as_ref()
         .filter(|(model, _)| !model.as_str().is_empty())
     else {
         row(ui, "file", |ui| {
-            ui.weak("needs a model on this node");
+            ui.weak("needs a model or a mesh from a file on this node");
         });
         return;
     };
@@ -912,6 +940,35 @@ fn lod_ui(ui: &mut egui::Ui, lod: &mut LodDef, catalog: &Catalog) {
         if button.clicked() {
             catalog.wish.set(Some(Wish::EditLod(lod.asset.clone())));
         }
+    });
+}
+
+fn dof_ui(ui: &mut egui::Ui, dof: &mut DepthOfFieldDef) {
+    let current = match dof.mode {
+        DofMode::Gaussian => "gaussian",
+        DofMode::Bokeh => "bokeh",
+    };
+    row(ui, "mode", |ui| {
+        choice(ui, current, &mut dof.mode, || {
+            vec![("gaussian", DofMode::Gaussian), ("bokeh", DofMode::Bokeh)]
+        });
+    });
+    row(ui, "focus distance", |ui| {
+        drag(ui, &mut dof.focal_distance, 0.05, 0.01)
+    });
+    row(ui, "aperture", |ui| {
+        drag(ui, &mut dof.aperture_f_stops, 0.01, 0.01);
+    });
+    row(ui, "sensor height", |ui| {
+        let mut millimeters = dof.sensor_height * 1000.0;
+        drag(ui, &mut millimeters, 0.1, 0.1);
+        dof.sensor_height = millimeters / 1000.0;
+    });
+    row(ui, "max blur", |ui| {
+        drag(ui, &mut dof.max_blur, 0.5, 0.0);
+    });
+    row(ui, "max depth", |ui| {
+        drag(ui, &mut dof.max_depth, 0.5, 0.0);
     });
 }
 

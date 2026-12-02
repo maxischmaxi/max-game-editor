@@ -359,7 +359,25 @@ mod tests {
             ],
         );
 
+        // scattered objects bring the levels of their model along
+        let bush = AssetRef::new("models/bush.glb");
+        fs::write(root.join("models/bush.glb"), b"bush").unwrap();
+        let bush_lod = LodAssetDef::path_for(&bush);
+        editor.project.lod(&bush_lod, &bush, 0);
+        editor.create_terrain(mge_format::TerrainDef {
+            scatter: vec![mge_format::ScatterKindDef {
+                name: "bush".into(),
+                source: Some(bush),
+                lod: Some(bush_lod),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert!(editor.terrain().is_some());
+
         export(&editor.project, &target).unwrap();
+        assert!(target.join("models/bush.lod.bin").exists());
+        assert!(target.join("models/bush.glb").exists());
         let lod = fs::read(target.join("models/tree.lod.bin")).unwrap();
         assert_eq!(LodAssetDef::from_bytes(&lod).unwrap().levels.len(), 1);
         let meshes = fs::read(target.join("models/tree.lodmesh.bin")).unwrap();
@@ -369,6 +387,12 @@ mod tests {
         // the map points at the binary file
         let map = editor.project.maps[0].path.to_binary();
         let map = MapDef::from_bytes(&fs::read(target.join(map.as_str())).unwrap()).unwrap();
+        let scatter = &map.terrain.as_ref().unwrap().scatter[0];
+        assert_eq!(
+            scatter.lod,
+            Some(AssetRef::new("models/bush.lod.bin")),
+            "scatter points at the binary file"
+        );
         let tree = map.entities.iter().find(|entity| entity.name == "tree");
         assert!(
             tree.unwrap()

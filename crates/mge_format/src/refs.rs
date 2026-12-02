@@ -93,7 +93,10 @@ impl References for ComponentDef {
                 }
             }
             ComponentDef::Lod(lod) => visit(&mut lod.asset),
-            ComponentDef::Light(_) | ComponentDef::Camera(_) | ComponentDef::RigidBody(_) => {}
+            ComponentDef::Light(_)
+            | ComponentDef::Camera(_)
+            | ComponentDef::RigidBody(_)
+            | ComponentDef::DepthOfField(_) => {}
         }
     }
 }
@@ -127,6 +130,7 @@ impl References for TerrainDef {
         }
         for kind in &mut self.scatter {
             kind.source.iter_mut().for_each(&mut *visit);
+            kind.lod.iter_mut().for_each(&mut *visit);
         }
         for tile in &mut self.tiles {
             visit(&mut tile.path);

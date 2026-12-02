@@ -572,6 +572,20 @@ fn draw_markers(
         let position = transform.translation();
         gizmos.sphere(Isometry3d::from_translation(position), 0.15, color);
         gizmos.arrow(position, position + transform.forward() * 0.6, color);
+        // where the lens of the selected camera is sharp
+        if editor.selection == Some(entity.id)
+            && let Some((fov, dof)) = editor.selected_lens()
+        {
+            let distance = dof.focal_distance.max(0.01);
+            let height = 2.0 * distance * (fov * 0.5).tan();
+            let centre = position + transform.forward() * distance;
+            gizmos.rect(
+                Isometry3d::new(centre, transform.rotation()),
+                Vec2::new(height * 16.0 / 9.0, height),
+                color,
+            );
+            gizmos.line(position, centre, color);
+        }
     }
 }
 

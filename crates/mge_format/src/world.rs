@@ -46,4 +46,5 @@ fn find<'a>(refs: &'a [NamedRef], name: &str) -> Option<&'a AssetRef> {
 
 impl Document for WorldDef {
     const KIND: DocumentKind = DocumentKind::World;
+    const OLDEST_BINARY: u32 = 2;
 }

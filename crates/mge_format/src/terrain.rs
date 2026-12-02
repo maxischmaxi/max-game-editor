@@ -85,6 +85,8 @@ pub struct ScatterKindDef {
     pub align_to_normal: f32,
     /// Instances further away than this are not drawn, 0 draws them always.
     pub cull_distance: f32,
+    /// Detail levels of the model, see [`crate::LodAssetDef`].
+    pub lod: Option<AssetRef>,
 }
 
 impl Default for ScatterKindDef {
@@ -97,6 +99,7 @@ impl Default for ScatterKindDef {
             random_yaw: true,
             align_to_normal: 0.0,
             cull_distance: 150.0,
+            lod: None,
         }
     }
 }
@@ -196,6 +199,7 @@ impl TerrainTile {
 
 impl Document for TerrainTile {
     const KIND: DocumentKind = DocumentKind::TerrainTile;
+    const OLDEST_BINARY: u32 = 2;
 }
 
 #[cfg(test)]

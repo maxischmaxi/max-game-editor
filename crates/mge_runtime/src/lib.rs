@@ -18,7 +18,14 @@
 //!
 //! A model with detail levels made in the editor is drawn with fewer triangles
 //! the further the camera is away, with a dithered fade between two levels.
-//! Nothing has to be set up for that. [`LodSettings`] tunes it for the whole game,
+//! That holds for model and mesh components, skinned and morphed models and
+//! objects scattered on a terrain, all from the one file next to the model.
+//! Nothing has to be set up for that.
+//!
+//! It is built to cost nothing while nothing changes: levels are only worked
+//! out when a model spawns, moves in scale or the settings change, models of
+//! about the same size share their ranges, and a terrain tile only spawns the
+//! levels the camera can see there. Most tiles hold one mesh per object. [`LodSettings`] tunes it for the whole game,
 //! as the start value in [`MgePlugin::lod`] or as a resource while it runs:
 //!
 //! ```ignore
@@ -36,11 +43,28 @@
 //! [`LodLevel`] and [`LodOf`], generated ones also [`LodCopyOf`] and the name
 //! [`LOD_MESH_NAME`]. A fragment shader of your own has to call
 //! `visibility_range_dither` to take part in the fade, see [`TEMPLATE_SHADER`].
+//!
+//! # Depth of field
+//!
+//! A camera with depth of field set up in the editor carries [`MgeDepthOfField`]
+//! next to [`MgeCamera`]. As soon as you make the entity a `Camera3d` it gets
+//! bevy's `DepthOfField`, nothing else has to be done. It only shows on
+//! perspective cameras and not on WebGL2. Gaussian blur is the cheap mode, bokeh
+//! costs more. [`DofSettings`] is the graphics option of the game:
+//!
+//! ```ignore
+//! fn low_quality(mut dof: ResMut<DofSettings>) {
+//!     dof.mode = Some(DofMode::Gaussian); // never pay for bokeh
+//!     dof.max_blur = Some(24.0); // smaller blur is cheaper
+//!     // dof.enabled = false removes the effect, it then costs nothing
+//! }
+//! ```
 
 pub use mge_format as format;
 
 pub mod assets;
 pub mod components;
+mod dof;
 mod lod;
 pub mod mipmaps;
 pub mod paths;
@@ -60,6 +84,7 @@ pub use assets::{
     MgeCollider, MgeLoadError, MgeMap, MgeMaterial, MgePrefab, MgeTerrainTile, MgeWorld,
 };
 pub use components::*;
+pub use dof::{DofSettings, MgeDepthOfField, depth_of_field};
 pub use lod::{
     LOD_MESH_NAME, LodBias, LodCopyOf, LodCrossfade, LodLevel, LodOf, LodOverride, LodSettings,
     MgeLod, MgeLodMeshes, ModelLod,
@@ -70,6 +95,7 @@ pub use spawn::{MeshCache, patch_entity};
 pub mod prelude {
     pub use crate::assets::{MgeCollider, MgeMap, MgeMaterial, MgePrefab, MgeWorld};
     pub use crate::components::*;
+    pub use crate::dof::{DofSettings, MgeDepthOfField};
     pub use crate::lod::{
         LodBias, LodCopyOf, LodCrossfade, LodLevel, LodOf, LodOverride, LodSettings, ModelLod,
     };
@@ -106,6 +132,8 @@ pub struct MgePlugin {
     pub fast_materials: bool,
     /// Detail levels of models, later changed through the [`LodSettings`] resource.
     pub lod: LodSettings,
+    /// Depth of field of cameras, later changed through the [`DofSettings`] resource.
+    pub depth_of_field: DofSettings,
 }
 
 static ANISOTROPY: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(16);
@@ -135,6 +163,7 @@ impl Default for MgePlugin {
             terrain_texture_size: terrain::material::MAX_LAYER_TEXTURE_SIZE,
             fast_materials: false,
             lod: LodSettings::default(),
+            depth_of_field: DofSettings::default(),
         }
     }
 }
@@ -197,6 +226,7 @@ impl Plugin for MgePlugin {
         tilemap::plugin(app);
         terrain::sync::plugin(app);
         if rendered {
+            dof::plugin(app, self.depth_of_field.clone());
             terrain::material::plugin(app);
         }
         #[cfg(feature = "avian2d")]

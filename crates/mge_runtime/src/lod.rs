@@ -5,14 +5,20 @@
 //! dithered blend where two levels meet.
 
 use bevy::asset::io::Reader;
-use bevy::asset::{AssetLoader, AssetPath, LoadContext};
-use bevy::camera::visibility::VisibilityRange;
+use bevy::asset::{AssetLoader, AssetPath, LoadContext, RenderAssetUsages};
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::{
+    DynamicSkinnedMeshBounds, NoFrustumCulling, RenderLayers, VisibilityRange,
+};
 use bevy::gltf::GltfAssetLabel;
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::Indices;
+use bevy::mesh::morph::MeshMorphWeights;
+use bevy::mesh::skinning::SkinnedMesh;
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::world_serialization::{
-    InstanceId, WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceReady, WorldInstanceSpawner,
+    WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceReady, WorldInstanceSpawner,
 };
 use mge_format::{AssetRef, LodAssetDef, LodMeshesDef, LodPartMesh, LodSource};
 
@@ -70,7 +76,7 @@ impl MgeLod {
     }
 
     /// Hand made model of a level, counted from the first level after the original.
-    fn model(&self, level: usize) -> Option<&Handle<WorldAsset>> {
+    pub(crate) fn model(&self, level: usize) -> Option<&Handle<WorldAsset>> {
         let before = self.def.levels[..level]
             .iter()
             .filter(|level| matches!(level.source, LodSource::Model { .. }))
@@ -154,6 +160,9 @@ pub struct LodSettings {
     pub max_level: Option<u8>,
     /// Whether models disappear past their cull distance.
     pub cull: bool,
+    /// Keeps the generated meshes readable after they went to the GPU.
+    /// Costs memory, only needed to read their vertices.
+    pub keep_mesh_data: bool,
 }
 
 impl Default for LodSettings {
@@ -164,6 +173,7 @@ impl Default for LodSettings {
             crossfade: LodCrossfade::PerModel,
             max_level: None,
             cull: true,
+            keep_mesh_data: false,
         }
     }
 }
@@ -180,11 +190,13 @@ pub enum LodCrossfade {
     Width(f32),
 }
 
-/// Detail levels of the model on this entity.
+/// Detail levels of the model or mesh on this entity.
 #[derive(Component, Debug, Clone)]
 pub struct ModelLod(pub Handle<MgeLod>);
 
-/// Level a mesh belongs to, 0 is the original.
+/// First level a mesh is drawn for, 0 is the original.
+///
+/// A mesh that looks the same in several levels in a row exists only once.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LodLevel(pub u8);
 
@@ -211,16 +223,22 @@ pub enum LodOverride {
     Force(u8),
 }
 
+/// A model whose levels still have to be put into the world.
+#[derive(Component)]
+#[component(storage = "SparseSet")]
+struct LodPending;
+
 /// What the lod of a model has put into the world.
 #[derive(Component)]
 struct LodAttached {
-    instance: InstanceId,
-    /// Meshes of all levels.
-    meshes: Vec<(Entity, u8)>,
+    /// Meshes of all levels with the first and last level they are drawn for.
+    meshes: Vec<(Entity, u8, u8)>,
     /// Entities that only exist for the lod.
     spawned: Vec<Entity>,
     /// The levels do not fit the model, only the original is drawn.
     broken: bool,
+    /// The entity itself when it draws the original, its visibility is not ours.
+    own: Option<Entity>,
 }
 
 /// Inputs the ranges of a model were last computed from.
@@ -238,9 +256,13 @@ struct LodModelRoot {
     level: u8,
 }
 
-/// Generated meshes, shared by all instances of a model.
+/// Generated meshes, shared by everything that draws a model.
 #[derive(Resource, Default)]
-struct LodMeshCache(HashMap<(AssetId<MgeLodMeshes>, u8, AssetId<Mesh>), Handle<Mesh>>);
+pub(crate) struct LodMeshCache(HashMap<(AssetId<MgeLodMeshes>, u8, AssetId<Mesh>), Handle<Mesh>>);
+
+/// The generated meshes do not fit the model anymore.
+#[derive(Debug)]
+pub(crate) struct Stale;
 
 pub(crate) fn plugin(app: &mut App, settings: LodSettings) {
     app.init_asset::<MgeLod>()
@@ -249,20 +271,20 @@ pub(crate) fn plugin(app: &mut App, settings: LodSettings) {
         .init_asset_loader::<MgeLodMeshesLoader>()
         .insert_resource(settings)
         .init_resource::<LodMeshCache>()
+        .add_observer(queue)
         .add_observer(tag_model_level)
         .add_observer(detach)
         .add_systems(
             PostUpdate,
-            (refresh, attach, apply)
+            (refresh, queue_changed, attach, apply)
                 .chain()
-                .run_if(resource_exists::<Assets<Mesh>>)
-                .run_if(resource_exists::<WorldInstanceSpawner>),
+                .run_if(resource_exists::<Assets<Mesh>>),
         );
 }
 
 /// Visibility of one level.
 #[derive(Debug, Clone, PartialEq)]
-enum Shown {
+pub(crate) enum Shown {
     Always,
     Never,
     /// Start and end margin of a [`VisibilityRange`].
@@ -270,7 +292,7 @@ enum Shown {
 }
 
 /// Visibility of every level of a model, the original first.
-fn plan(
+pub(crate) fn plan(
     def: &LodAssetDef,
     settings: &LodSettings,
     factor: f32,
@@ -336,6 +358,53 @@ fn plan(
         .collect()
 }
 
+/// Visibility of a mesh that is drawn for the levels `first..=last`.
+pub(crate) fn span(levels: &[Shown], first: u8, last: u8) -> Shown {
+    let Some(end) = levels.len().checked_sub(1) else {
+        return Shown::Never;
+    };
+    let first = first as usize;
+    if first > end {
+        return Shown::Never;
+    }
+    let levels = &levels[first..=(last as usize).clamp(first, end)];
+    if levels.contains(&Shown::Always) {
+        return Shown::Always;
+    }
+    let mut within = levels.iter().filter_map(|shown| match shown {
+        Shown::Within(start, end) => Some((start, end)),
+        _ => None,
+    });
+    let Some((start, mut end)) = within.next() else {
+        return Shown::Never;
+    };
+    for (_, later) in within {
+        end = later;
+    }
+    // without a limit on either side no range is needed
+    if start.end <= 0.0 && end.start >= FOREVER {
+        return Shown::Always;
+    }
+    Shown::Within(start.clone(), end.clone())
+}
+
+/// Steps per doubling the scale of a model is rounded to. Models of about
+/// the same size then share their ranges, which the renderer stores once.
+const FACTOR_STEPS: f32 = 8.0;
+
+/// Rounds the scale of the switch distances, staying on the value in use
+/// while the scale only wobbles around it.
+pub(crate) fn quantize(raw: f32, applied: Option<f32>) -> f32 {
+    let steps = raw.max(1.0e-4).log2() * FACTOR_STEPS;
+    if let Some(applied) = applied
+        && applied > 0.0
+        && (steps - applied.log2() * FACTOR_STEPS).abs() <= 0.6
+    {
+        return applied;
+    }
+    (steps.round() / FACTOR_STEPS).exp2()
+}
+
 /// Mesh and primitive index of a mesh that came out of a glTF file.
 fn primitive_of(label: &str) -> Option<(u32, u32)> {
     let (mesh, primitive) = label.strip_prefix("Mesh")?.split_once("/Primitive")?;
@@ -343,7 +412,7 @@ fn primitive_of(label: &str) -> Option<(u32, u32)> {
 }
 
 /// The simplified version of a mesh.
-fn build_mesh(source: &Mesh, part: &LodPartMesh) -> Option<Mesh> {
+fn build_mesh(source: &Mesh, part: &LodPartMesh, keep_data: bool) -> Option<Mesh> {
     let vertices = source.count_vertices();
     let kept = part.keep.len();
     if vertices != part.source_vertices as usize
@@ -362,7 +431,96 @@ fn build_mesh(source: &Mesh, part: &LodPartMesh) -> Option<Mesh> {
         false => Indices::U32(part.indices.clone()),
     };
     mesh.try_insert_indices(indices).ok()?;
+
+    // morph targets are stored target after target, one entry per vertex
+    let morphed = source.has_morph_targets();
+    if morphed && vertices > 0 {
+        let targets = source.morph_targets()?;
+        let mut picked = Vec::with_capacity(targets.len() / vertices * kept);
+        for target in targets.chunks_exact(vertices) {
+            picked.extend(part.keep.iter().map(|&index| target[index as usize]));
+        }
+        mesh.set_morph_targets(picked);
+    }
+    // animated meshes are read every frame for their bounds and weights
+    let animated = morphed || source.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX);
+    if !keep_data && !animated {
+        mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
+    }
     Some(mesh)
+}
+
+/// Mesh a primitive is drawn with in one generated level, `level` counts
+/// the levels of the file from 0. Without a simpler version it is the
+/// primitive itself.
+pub(crate) fn level_mesh(
+    cache: &mut LodMeshCache,
+    meshes: &mut Assets<Mesh>,
+    server: &AssetServer,
+    keep_data: bool,
+    generated: (AssetId<MgeLodMeshes>, &LodMeshesDef),
+    level: usize,
+    source: &Handle<Mesh>,
+) -> Result<Handle<Mesh>, Stale> {
+    let (id, def) = generated;
+    let key = (id, level.min(u8::MAX as usize) as u8, source.id());
+    if let Some(handle) = cache.0.get(&key) {
+        return Ok(handle.clone());
+    }
+    let index = server
+        .get_path(source.id())
+        .and_then(|path| primitive_of(path.label()?));
+    let part = index.and_then(|index| {
+        def.levels
+            .get(level)?
+            .iter()
+            .find(|part| (part.mesh, part.primitive) == index)
+    });
+    let Some(part) = part else {
+        return Ok(source.clone());
+    };
+    let built = meshes
+        .get(source.id())
+        .and_then(|mesh| build_mesh(mesh, part, keep_data))
+        .ok_or(Stale)?;
+    let handle = meshes.add(built);
+    cache.0.insert(key, handle.clone());
+    Ok(handle)
+}
+
+/// The generated geometry of a lod once it is loaded and fits its settings.
+pub(crate) enum Generated<'a> {
+    /// Still loading.
+    Waiting,
+    /// The lod has none or it failed to load.
+    None,
+    OutOfDate,
+    Ready(AssetId<MgeLodMeshes>, &'a LodMeshesDef),
+}
+
+pub(crate) fn generated<'a>(
+    lod: &MgeLod,
+    lod_meshes: &'a Assets<MgeLodMeshes>,
+    server: &AssetServer,
+) -> Generated<'a> {
+    let found = match &lod.meshes {
+        Some(handle) => match lod_meshes.get(handle) {
+            Some(generated) => Some((handle.id(), &generated.def)),
+            None if server.load_state(handle).is_failed() => None,
+            None => return Generated::Waiting,
+        },
+        None => None,
+    };
+    match found {
+        Some((id, def))
+            if def.source_stamp == lod.def.source_stamp
+                && def.levels.len() == lod.def.levels.len() =>
+        {
+            Generated::Ready(id, def)
+        }
+        _ if lod.def.has_generated() => Generated::OutOfDate,
+        _ => Generated::None,
+    }
 }
 
 /// Undoes what [`attach`] did to a model.
@@ -372,35 +530,51 @@ fn release(commands: &mut Commands, attached: &LodAttached) {
             entity.try_despawn();
         }
     }
-    for &(entity, level) in &attached.meshes {
-        if level != 0 {
+    for &(entity, first, _) in &attached.meshes {
+        if first != 0 {
             continue;
         }
-        if let Ok(mut entity) = commands.get_entity(entity) {
-            entity
-                .try_remove::<(LodLevel, LodOf, VisibilityRange)>()
-                .try_insert(Visibility::Inherited);
+        let Ok(mut commands) = commands.get_entity(entity) else {
+            continue;
+        };
+        commands.try_remove::<(LodLevel, LodOf, VisibilityRange)>();
+        if attached.own != Some(entity) {
+            commands.try_insert(Visibility::Inherited);
         }
     }
 }
 
 fn detach(removed: On<Remove<ModelLod>>, attached: Query<&LodAttached>, mut commands: Commands) {
-    let Ok(attached) = attached.get(removed.entity) else {
-        return;
-    };
-    release(&mut commands, attached);
+    if let Ok(attached) = attached.get(removed.entity) {
+        release(&mut commands, attached);
+    }
     commands
         .entity(removed.entity)
-        .try_remove::<(LodAttached, LodApplied)>();
+        .try_remove::<(LodAttached, LodApplied, LodPending)>();
+}
+
+/// A new or replaced lod is attached by [`attach`].
+fn queue(added: On<Insert<ModelLod>>, mut commands: Commands) {
+    commands.entity(added.entity).try_insert(LodPending);
+}
+
+/// A mesh component that got another mesh needs other levels.
+fn queue_changed(
+    changed: Query<Entity, (With<ModelLod>, Changed<Mesh3d>, Without<LodPending>)>,
+    mut commands: Commands,
+) {
+    for entity in &changed {
+        commands.entity(entity).try_insert(LodPending);
+    }
 }
 
 /// Starts over for the models whose lod changed.
-fn refresh(
+pub(crate) fn refresh(
     mut lod_events: MessageReader<AssetEvent<MgeLod>>,
     mut mesh_events: MessageReader<AssetEvent<MgeLodMeshes>>,
     lods: Res<Assets<MgeLod>>,
     lod_meshes: Res<Assets<MgeLodMeshes>>,
-    roots: Query<(Entity, &ModelLod, &LodAttached)>,
+    roots: Query<(Entity, &ModelLod)>,
     mut cache: ResMut<LodMeshCache>,
     mut commands: Commands,
 ) {
@@ -430,12 +604,9 @@ fn refresh(
     cache.0.retain(|(meshes, _, _), _| {
         !changed_meshes.contains(meshes) && lod_meshes.contains(*meshes)
     });
-    for (entity, lod, attached) in &roots {
+    for (entity, lod) in &roots {
         if changed.contains(&lod.0.id()) {
-            release(&mut commands, attached);
-            commands
-                .entity(entity)
-                .try_remove::<(LodAttached, LodApplied)>();
+            commands.entity(entity).try_insert(LodPending);
         }
     }
 }
@@ -443,16 +614,35 @@ fn refresh(
 type Primitive<'a> = (
     &'a Mesh3d,
     &'a Transform,
-    &'a ChildOf,
+    Option<&'a ChildOf>,
     Option<&'a MeshMaterial3d<StandardMaterial>>,
     Option<&'a MeshMaterial3d<MgeShaderMaterial>>,
+    Option<&'a SkinnedMesh>,
+    Option<&'a MeshMorphWeights>,
+    Option<&'a Aabb>,
+    Option<&'a RenderLayers>,
+    Has<NotShadowCaster>,
+    Has<NotShadowReceiver>,
+    Has<DynamicSkinnedMeshBounds>,
+    Has<NoFrustumCulling>,
 );
 
-/// Gives every model whose scene is in the world the meshes of its levels.
+type PendingRoot<'a> = (
+    Entity,
+    &'a ModelLod,
+    Option<&'a WorldInstance>,
+    Has<WorldAssetRoot>,
+    Has<Mesh3d>,
+    Option<&'a LodAttached>,
+);
+
+/// Gives every waiting model the meshes of its levels, once all it needs
+/// is loaded.
 fn attach(
     mut commands: Commands,
-    roots: Query<(Entity, &ModelLod, &WorldInstance, Option<&LodAttached>)>,
-    spawner: Res<WorldInstanceSpawner>,
+    roots: Query<PendingRoot, With<LodPending>>,
+    spawner: Option<Res<WorldInstanceSpawner>>,
+    settings: Res<LodSettings>,
     server: Res<AssetServer>,
     lods: Res<Assets<MgeLod>>,
     lod_meshes: Res<Assets<MgeLodMeshes>>,
@@ -462,37 +652,40 @@ fn attach(
     foreign: Query<(), Or<(With<MgeEntity>, With<LodModelRoot>, With<LodCopyOf>)>>,
     primitives: Query<Primitive>,
 ) {
-    for (root, model, instance, attached) in &roots {
-        if attached.is_some_and(|attached| attached.instance == **instance) {
-            continue;
-        }
-        if !spawner.instance_is_ready(**instance) {
-            continue;
+    for (root, model, instance, scene, own_mesh, attached) in &roots {
+        match instance {
+            Some(instance) => {
+                let ready = spawner
+                    .as_ref()
+                    .is_some_and(|spawner| spawner.instance_is_ready(**instance));
+                if !ready {
+                    continue;
+                }
+            }
+            // the scene is not in the world yet
+            None if scene => continue,
+            None if !own_mesh => {
+                commands.entity(root).remove::<LodPending>();
+                continue;
+            }
+            None => {}
         }
         let Some(lod) = lods.get(&model.0) else {
+            if server.load_state(&model.0).is_failed() {
+                commands.entity(root).remove::<LodPending>();
+            }
             continue;
         };
-        // generated geometry that is still on its way
-        let generated = match &lod.meshes {
-            Some(handle) => match lod_meshes.get(handle) {
-                Some(generated) => Some((handle.id(), &generated.def)),
-                None if server.load_state(handle).is_failed() => None,
-                None => continue,
-            },
-            None => None,
-        };
-        if let Some(attached) = attached {
-            release(&mut commands, attached);
-        }
-        let mut state = LodAttached {
-            instance: **instance,
-            meshes: Vec::new(),
-            spawned: Vec::new(),
-            broken: false,
+        let generated = match generated(lod, &lod_meshes, &server) {
+            Generated::Waiting => continue,
+            other => other,
         };
 
         // primitives of the model, without those of entities below it
         let mut originals = Vec::new();
+        if own_mesh {
+            originals.push(root);
+        }
         let mut open: Vec<Entity> = children
             .get(root)
             .map_or_else(|_| Vec::new(), |c| c.to_vec());
@@ -507,77 +700,93 @@ fn attach(
                 open.extend(below.iter());
             }
         }
+        // a mesh component may still load its mesh
+        let loading = originals.iter().any(|&original| {
+            primitives.get(original).is_ok_and(|primitive| {
+                let id = primitive.0.id();
+                !meshes.contains(id) && server.load_state(id).is_loading()
+            })
+        });
+        if loading {
+            continue;
+        }
 
-        let usable = !lod.def.has_generated()
-            || generated.is_some_and(|(_, generated)| {
-                generated.source_stamp == lod.def.source_stamp
-                    && generated.levels.len() == lod.def.levels.len()
-            });
-        if !usable {
+        if let Some(attached) = attached {
+            release(&mut commands, attached);
+        }
+        let mut state = LodAttached {
+            meshes: Vec::new(),
+            spawned: Vec::new(),
+            broken: false,
+            own: own_mesh.then_some(root),
+        };
+        let finish = |commands: &mut Commands, state: LodAttached| {
+            commands
+                .entity(root)
+                .insert(state)
+                .remove::<(LodApplied, LodPending)>();
+        };
+        if matches!(generated, Generated::OutOfDate) {
             warn!(
                 "the detail levels of {} are out of date, open it in the editor to rebuild them",
                 lod.def.source.as_str()
             );
-            commands.entity(root).insert(state).remove::<LodApplied>();
+            finish(&mut commands, state);
             continue;
         }
 
         let mut stale = false;
         for &original in &originals {
-            let Ok((mesh, transform, parent, standard, shader)) = primitives.get(original) else {
+            let Ok(primitive) = primitives.get(original) else {
                 continue;
             };
-            commands.entity(original).insert((LodLevel(0), LodOf(root)));
-            state.meshes.push((original, 0));
-            let Some((generated_id, generated)) = generated else {
-                continue;
-            };
-            let Some(index) = server
-                .get_path(mesh.id())
-                .and_then(|path| primitive_of(path.label()?))
-            else {
-                continue;
-            };
-            for (level, parts) in generated.levels.iter().enumerate() {
-                let part = parts
-                    .iter()
-                    .find(|part| (part.mesh, part.primitive) == index);
-                let level = (level + 1).min(u8::MAX as usize) as u8;
-                let key = (generated_id, level, mesh.id());
-                let handle = match (cache.0.get(&key), part) {
-                    (Some(handle), _) => handle.clone(),
-                    // a primitive without a simpler version stays as it is
-                    (None, None) => mesh.0.clone(),
-                    (None, Some(part)) => {
-                        let Some(built) = meshes.get(mesh.id()).and_then(|m| build_mesh(m, part))
-                        else {
-                            stale = true;
-                            continue;
-                        };
-                        let handle = meshes.add(built);
-                        cache.0.insert(key, handle.clone());
-                        handle
-                    }
+            let mesh = primitive.0;
+            // mesh of every level, none where a hand made model takes over
+            let mut handles = vec![Some(mesh.0.clone())];
+            for (level, def) in lod.def.levels.iter().enumerate() {
+                let handle = match (&def.source, &generated) {
+                    (LodSource::Auto(_), &Generated::Ready(id, def)) => level_mesh(
+                        &mut cache,
+                        &mut meshes,
+                        &server,
+                        settings.keep_mesh_data,
+                        (id, def),
+                        level,
+                        &mesh.0,
+                    )
+                    .map_err(|Stale| stale = true)
+                    .ok(),
+                    _ => None,
                 };
-                let mut copy = commands.spawn((
-                    Name::new(LOD_MESH_NAME),
-                    Mesh3d(handle),
-                    *transform,
-                    // hidden until its range is known
-                    Visibility::Hidden,
-                    LodLevel(level),
-                    LodOf(root),
-                    LodCopyOf(original),
-                    ChildOf(parent.parent()),
-                ));
-                if let Some(material) = standard {
-                    copy.insert(material.clone());
+                handles.push(handle);
+            }
+
+            // levels in a row that look the same share one entity
+            let mut first = 0;
+            while first < handles.len() {
+                let Some(handle) = handles[first].clone() else {
+                    first += 1;
+                    continue;
+                };
+                let mut last = first;
+                while handles
+                    .get(last + 1)
+                    .is_some_and(|next| next.as_ref() == Some(&handle))
+                {
+                    last += 1;
                 }
-                if let Some(material) = shader {
-                    copy.insert(material.clone());
+                let levels = (
+                    first.min(u8::MAX as usize) as u8,
+                    last.min(u8::MAX as usize) as u8,
+                );
+                first = last + 1;
+                if levels.0 == 0 {
+                    commands.entity(original).insert((LodLevel(0), LodOf(root)));
+                    state.meshes.push((original, 0, levels.1));
+                    continue;
                 }
-                let copy = copy.id();
-                state.meshes.push((copy, level));
+                let copy = copy(&mut commands, root, original, handle, levels.0, &primitive);
+                state.meshes.push((copy, levels.0, levels.1));
                 state.spawned.push(copy);
             }
         }
@@ -589,9 +798,9 @@ fn attach(
             for entity in state.spawned.drain(..) {
                 commands.entity(entity).try_despawn();
             }
-            state.meshes.retain(|&(_, level)| level == 0);
+            state.meshes.retain(|&(_, first, _)| first == 0);
             state.broken = true;
-            commands.entity(root).insert(state).remove::<LodApplied>();
+            finish(&mut commands, state);
             continue;
         }
 
@@ -612,19 +821,98 @@ fn attach(
                 .id();
             state.spawned.push(entity);
         }
-        commands.entity(root).insert(state).remove::<LodApplied>();
+        finish(&mut commands, state);
     }
 }
 
-/// Meshes of a hand made level, once its scene is in the world.
+/// Spawns the stand-in of a primitive for the levels from `level` on.
+fn copy(
+    commands: &mut Commands,
+    root: Entity,
+    original: Entity,
+    mesh: Handle<Mesh>,
+    level: u8,
+    primitive: &<Primitive as bevy::ecs::query::QueryData>::Item<'_, '_>,
+) -> Entity {
+    let &(
+        _,
+        transform,
+        parent,
+        standard,
+        shader,
+        skin,
+        morph,
+        aabb,
+        layers,
+        no_shadow,
+        no_shadows_on_it,
+        skinned_bounds,
+        unculled,
+    ) = primitive;
+    // a mesh component carries its copies, a primitive of a scene has them next to it
+    let (parent, transform) = match parent {
+        Some(parent) if original != root => (parent.parent(), *transform),
+        _ => (root, Transform::IDENTITY),
+    };
+    let mut copy = commands.spawn((
+        Name::new(LOD_MESH_NAME),
+        Mesh3d(mesh),
+        transform,
+        // hidden until its range is known
+        Visibility::Hidden,
+        LodLevel(level),
+        LodOf(root),
+        LodCopyOf(original),
+        ChildOf(parent),
+    ));
+    if let Some(material) = standard {
+        copy.insert(material.clone());
+    }
+    if let Some(material) = shader {
+        copy.insert(material.clone());
+    }
+    if let Some(skin) = skin {
+        copy.insert(skin.clone());
+    }
+    if let Some(morph) = morph {
+        copy.insert(morph.clone());
+    }
+    if let Some(aabb) = aabb {
+        copy.insert(*aabb);
+    }
+    if let Some(layers) = layers {
+        copy.insert(layers.clone());
+    }
+    if no_shadow {
+        copy.insert(NotShadowCaster);
+    }
+    if no_shadows_on_it {
+        copy.insert(NotShadowReceiver);
+    }
+    if skinned_bounds {
+        copy.insert(DynamicSkinnedMeshBounds);
+    }
+    if unculled {
+        copy.insert(NoFrustumCulling);
+    }
+    copy.id()
+}
+
+/// Meshes of a hand made level, once its scene is in the world. A model
+/// whose own scene arrived is queued for its levels.
 fn tag_model_level(
     ready: On<WorldInstanceReady>,
     level_roots: Query<&LodModelRoot>,
+    models: Query<(), With<ModelLod>>,
     children: Query<&Children>,
     with_mesh: Query<(), With<Mesh3d>>,
     mut attached: Query<&mut LodAttached>,
     mut commands: Commands,
 ) {
+    if models.contains(ready.entity) {
+        commands.entity(ready.entity).try_insert(LodPending);
+        return;
+    }
     let Ok(level_root) = level_roots.get(ready.entity) else {
         return;
     };
@@ -640,12 +928,14 @@ fn tag_model_level(
             LodOf(level_root.root),
             Visibility::Hidden,
         ));
-        attached.meshes.push((entity, level_root.level));
+        attached
+            .meshes
+            .push((entity, level_root.level, level_root.level));
     }
 }
 
 /// Largest scale of a transform along its axes.
-fn largest_scale(transform: &GlobalTransform) -> f32 {
+pub(crate) fn largest_scale(transform: &GlobalTransform) -> f32 {
     let axes = transform.affine().matrix3;
     axes.x_axis
         .length()
@@ -653,31 +943,52 @@ fn largest_scale(transform: &GlobalTransform) -> f32 {
         .max(axes.z_axis.length())
 }
 
-/// Keeps the ranges of every level in line with the settings.
+/// Range of a mesh that is never drawn but must stay visible for what is below it.
+const NEVER: VisibilityRange = VisibilityRange {
+    start_margin: FOREVER..FOREVER,
+    end_margin: FOREVER..FOREVER,
+    use_aabb: false,
+};
+
+type AppliedRoot<'a> = (
+    Entity,
+    &'a ModelLod,
+    &'a LodAttached,
+    &'a GlobalTransform,
+    Option<&'a LodBias>,
+    Option<&'a LodOverride>,
+    Option<&'a LodApplied>,
+);
+
+type Touched = (
+    With<LodAttached>,
+    Or<(
+        Changed<GlobalTransform>,
+        Changed<LodAttached>,
+        Changed<LodBias>,
+        Changed<LodOverride>,
+    )>,
+);
+
+/// Keeps the ranges of every level in line with the settings. Only looks
+/// at the models something changed for.
 fn apply(
     settings: Res<LodSettings>,
     lods: Res<Assets<MgeLod>>,
-    roots: Query<(
-        Entity,
-        &ModelLod,
-        &LodAttached,
-        &GlobalTransform,
-        Option<&LodBias>,
-        Option<&LodOverride>,
-        Option<&LodApplied>,
-    )>,
+    roots: Query<AppliedRoot>,
+    touched: Query<Entity, Touched>,
+    mut lost_bias: RemovedComponents<LodBias>,
+    mut lost_override: RemovedComponents<LodOverride>,
+    current: Query<(Option<&VisibilityRange>, Option<&Visibility>)>,
     mut commands: Commands,
 ) {
     let all = settings.is_changed();
-    for (root, model, attached, transform, bias, forced, applied) in &roots {
+    let mut one = |(root, model, attached, transform, bias, forced, applied): AppliedRoot| {
         let bias = settings.bias * bias.map_or(1.0, |bias| bias.0);
-        let mut factor = (largest_scale(transform) * bias).max(1.0e-4);
-        // a rotating model must not look like a rescaled one
-        if let Some(applied) = applied
-            && (applied.factor - factor).abs() <= applied.factor * 0.01
-        {
-            factor = applied.factor;
-        }
+        let factor = quantize(
+            largest_scale(transform) * bias,
+            applied.map(|applied| applied.factor),
+        );
         let now = LodApplied {
             factor,
             forced: match attached.broken {
@@ -687,45 +998,77 @@ fn apply(
             meshes: attached.meshes.len(),
         };
         if !all && applied == Some(&now) {
-            continue;
+            return;
         }
         let Some(lod) = lods.get(&model.0) else {
-            continue;
+            return;
         };
         let levels = plan(&lod.def, &settings, factor, now.forced);
-        for &(entity, level) in &attached.meshes {
-            let Ok(mut entity) = commands.get_entity(entity) else {
+        for &(entity, first, last) in &attached.meshes {
+            let Ok((range, visibility)) = current.get(entity) else {
                 continue;
             };
-            match levels.get(level as usize) {
-                Some(Shown::Within(start, end)) => {
-                    let range = VisibilityRange {
-                        start_margin: start.clone(),
-                        end_margin: end.clone(),
+            let (range_wanted, visibility_wanted) = match span(&levels, first, last) {
+                Shown::Within(start, end) => (
+                    Some(VisibilityRange {
+                        start_margin: start,
+                        end_margin: end,
                         use_aabb: false,
-                    };
-                    entity.try_insert((range, Visibility::Inherited));
+                    }),
+                    Visibility::Inherited,
+                ),
+                Shown::Always => (None, Visibility::Inherited),
+                Shown::Never if attached.own == Some(entity) => {
+                    (Some(NEVER), Visibility::Inherited)
                 }
-                Some(Shown::Always) => {
-                    entity
-                        .try_remove::<VisibilityRange>()
-                        .try_insert(Visibility::Inherited);
+                Shown::Never => (None, Visibility::Hidden),
+            };
+            let Ok(mut entity_commands) = commands.get_entity(entity) else {
+                continue;
+            };
+            // every changed range makes the renderer take all of them again
+            let same = match (range, &range_wanted) {
+                (None, None) => true,
+                (Some(have), Some(want)) => {
+                    have.start_margin == want.start_margin && have.end_margin == want.end_margin
                 }
-                Some(Shown::Never) | None => {
-                    entity
-                        .try_remove::<VisibilityRange>()
-                        .try_insert(Visibility::Hidden);
-                }
+                _ => false,
+            };
+            if !same {
+                match range_wanted {
+                    Some(range) => entity_commands.try_insert(range),
+                    None => entity_commands.try_remove::<VisibilityRange>(),
+                };
+            }
+            if attached.own != Some(entity) && visibility != Some(&visibility_wanted) {
+                entity_commands.try_insert(visibility_wanted);
             }
         }
         commands.entity(root).try_insert(now);
+    };
+    if all {
+        lost_bias.clear();
+        lost_override.clear();
+        roots.iter().for_each(&mut one);
+        return;
+    }
+    let mut seen = HashSet::new();
+    for entity in touched
+        .iter()
+        .chain(lost_bias.read())
+        .chain(lost_override.read())
+    {
+        if seen.insert(entity)
+            && let Ok(root) = roots.get(entity)
+        {
+            one(root);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::asset::RenderAssetUsages;
     use bevy::mesh::PrimitiveTopology;
     use mge_format::{CrossfadeDef, LodLevelDef, SimplifyDef};
 
@@ -863,7 +1206,7 @@ mod tests {
             keep: vec![3, 0, 2],
             indices: vec![1, 2, 0],
         };
-        let mesh = build_mesh(&source, &part).unwrap();
+        let mesh = build_mesh(&source, &part, true).unwrap();
         assert_eq!(mesh.count_vertices(), 3);
         let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap() {
             bevy::mesh::VertexAttributeValues::Float32x2(uvs) => uvs.clone(),
@@ -880,7 +1223,7 @@ mod tests {
             source_vertices: 5,
             ..part
         };
-        assert!(build_mesh(&source, &stale).is_none());
+        assert!(build_mesh(&source, &stale, true).is_none());
     }
 
     #[test]

@@ -59,6 +59,7 @@ impl ColliderAssetDef {
 
 impl Document for ColliderAssetDef {
     const KIND: DocumentKind = DocumentKind::Collider;
+    const OLDEST_BINARY: u32 = 2;
 }
 
 /// Size and content hash of a file, zero when unknown.

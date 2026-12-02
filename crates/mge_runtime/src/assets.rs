@@ -163,6 +163,13 @@ impl Deps {
                 });
             }
         }
+        for lod in terrain.scatter.iter().filter_map(|kind| kind.lod.as_ref()) {
+            if !lod.0.is_empty() {
+                self.lods
+                    .entry(lod.clone())
+                    .or_insert_with(|| ctx.load_dep(resolve(root, lod)));
+            }
+        }
     }
 
     /// Loads everything `entities` reference, paths are relative to `root`.
@@ -259,7 +266,10 @@ impl Deps {
                     .entry(lod.asset.clone())
                     .or_insert_with(|| ctx.load_dep(resolve(root, &lod.asset)));
             }
-            ComponentDef::Light(_) | ComponentDef::Camera(_) | ComponentDef::RigidBody(_) => {}
+            ComponentDef::Light(_)
+            | ComponentDef::Camera(_)
+            | ComponentDef::RigidBody(_)
+            | ComponentDef::DepthOfField(_) => {}
         }
     }
 

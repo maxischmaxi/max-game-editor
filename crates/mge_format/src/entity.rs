@@ -52,6 +52,8 @@ pub enum ComponentDef {
     PrefabInstance(PrefabInstanceDef),
     /// Detail levels of the model on the same entity.
     Lod(LodDef),
+    /// Blurs what is out of focus for the camera on the same entity.
+    DepthOfField(DepthOfFieldDef),
 }
 
 /// A scene of a gltf file.
@@ -233,6 +235,45 @@ pub enum CameraDef {
     Orthographic { height: f32 },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DofMode {
+    /// Cheap separable blur.
+    #[default]
+    Gaussian,
+    /// Hexagonal highlights, costs more.
+    Bokeh,
+}
+
+/// Depth of field of a perspective camera.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DepthOfFieldDef {
+    pub mode: DofMode,
+    /// Distance that is in focus.
+    pub focal_distance: f32,
+    /// Smaller values blur more.
+    pub aperture_f_stops: f32,
+    /// Sensor height in meters, larger sensors blur more.
+    pub sensor_height: f32,
+    /// Largest blur in pixels.
+    pub max_blur: f32,
+    /// Everything further away is blurred as if it were this far, 0 is unlimited.
+    pub max_depth: f32,
+}
+
+impl Default for DepthOfFieldDef {
+    fn default() -> Self {
+        Self {
+            mode: DofMode::Gaussian,
+            focal_distance: 10.0,
+            aperture_f_stops: 1.0,
+            sensor_height: 0.01866,
+            max_blur: 64.0,
+            max_depth: 0.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum OverridePatch {
     Transform(TransformDef),
@@ -265,6 +306,7 @@ pub struct PrefabDef {
 
 impl Document for PrefabDef {
     const KIND: DocumentKind = DocumentKind::Prefab;
+    const OLDEST_BINARY: u32 = 2;
 }
 
 fn default_true() -> bool {
