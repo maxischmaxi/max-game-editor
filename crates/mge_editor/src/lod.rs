@@ -20,7 +20,8 @@ use mge_format::{
 };
 use mge_lod::SourceMesh;
 use mge_runtime::{
-    LOD_MESH_NAME, LodLevel, LodOverride, MapRoot, MgeLod, MgeLodMeshes, ModelLod, paths::resolve,
+    LOD_MESH_NAME, LodBias, LodLevel, LodOverride, MapRoot, MgeLod, MgeLodMeshes, ModelLod,
+    paths::resolve,
 };
 
 use crate::{
@@ -32,6 +33,8 @@ use crate::{
 
 /// How long the levels have to rest before their geometry is made again.
 const GENERATE_DELAY: Duration = Duration::from_millis(200);
+/// Closest the preview gets to the model.
+const MIN_DISTANCE: f32 = 0.01;
 
 /// Share of the triangles the levels of a new file keep.
 const DEFAULT_RATIOS: [f32; 2] = [0.5, 0.25];
@@ -57,6 +60,8 @@ pub struct LodState {
     pub picked: Option<usize>,
     /// Level the preview stays at, it follows the camera when not set.
     pub pinned: Option<u8>,
+    /// Distance the preview pretends the camera is at.
+    pub simulated: Option<f32>,
     pub auto_generate: bool,
     pub generate_requested: bool,
     pub load_failed: bool,
@@ -76,6 +81,7 @@ impl Default for LodState {
             open: None,
             picked: None,
             pinned: None,
+            simulated: None,
             auto_generate: true,
             generate_requested: false,
             load_failed: false,
@@ -161,9 +167,9 @@ impl Editor {
         doc.settle();
     }
 
-    /// Distance of the camera to the model on the stage.
+    /// Distance the model on the stage is drawn for.
     pub fn lod_distance(&self) -> f32 {
-        self.camera_position.length()
+        self.lod.simulated.unwrap_or(self.camera_position.length())
     }
 }
 
@@ -571,13 +577,28 @@ fn publish(
     }
 }
 
-/// Holds the model on the stage at the level that is pinned.
+/// Holds the model on the stage at the level and the distance of the preview.
 fn pin(
     mut commands: Commands,
     editor: Res<Editor>,
-    stages: Query<(Entity, Option<&LodOverride>), With<Stage>>,
+    stages: Query<(Entity, Option<&LodOverride>, Option<&LodBias>), With<Stage>>,
 ) {
-    for (entity, current) in &stages {
+    // stretching the switch distances stands in for moving the camera
+    let bias = editor.lod.simulated.map(|simulated| {
+        let camera = editor.camera_position.length().max(MIN_DISTANCE);
+        camera / simulated.max(MIN_DISTANCE)
+    });
+    for (entity, current, stretched) in &stages {
+        match (bias, stretched) {
+            (Some(bias), Some(stretched)) if stretched.0 == bias => {}
+            (Some(bias), _) => {
+                commands.entity(entity).insert(LodBias(bias));
+            }
+            (None, Some(_)) => {
+                commands.entity(entity).remove::<LodBias>();
+            }
+            (None, None) => {}
+        }
         let wanted = editor.lod.pinned.map(LodOverride::Force);
         if current.copied() == wanted {
             continue;

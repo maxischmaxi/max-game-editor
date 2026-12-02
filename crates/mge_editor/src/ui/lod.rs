@@ -25,6 +25,153 @@ pub fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
     ui.label(egui::RichText::new(text).color(theme::TEXT_WEAK));
 }
 
+/// Widest the distance slider gets.
+const SLIDER_WIDTH: f32 = 560.0;
+const SLIDER_MARGIN: f32 = 12.0;
+const TRACK_HEIGHT: f32 = 20.0;
+/// Room below the track for the distances of the switches.
+const TICK_HEIGHT: f32 = 14.0;
+/// How far the slider reaches past the last switch.
+const SLIDER_REACH: f32 = 1.3;
+
+/// Slider at the bottom of the viewport that stands in for the distance of the camera.
+pub fn distance_slider(ctx: &egui::Context, viewport: egui::Rect, editor: &mut Editor) {
+    let Some(doc) = editor.lod_doc() else {
+        return;
+    };
+    let width = (viewport.width() - 2.0 * SLIDER_MARGIN).min(SLIDER_WIDTH);
+    if width < 160.0 || !editor.lod.loaded() {
+        return;
+    }
+    // where each level starts, the original at zero
+    let mut starts = vec![0.0];
+    starts.extend(doc.def.levels.iter().map(|level| level.distance));
+    let cull = Some(doc.def.cull_distance).filter(|cull| *cull > 0.0);
+    let last = cull.unwrap_or(starts[starts.len() - 1]);
+    let end = match last > 0.0 {
+        true => last * SLIDER_REACH,
+        false => (editor.lod.radius * 12.0).max(10.0),
+    };
+    let distance = editor.lod_distance();
+    let shown = shown_level(editor);
+
+    let area = egui::Area::new(egui::Id::new("lod distance"))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::CENTER_BOTTOM)
+        .fixed_pos(viewport.center_bottom() - egui::vec2(0.0, SLIDER_MARGIN))
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(theme::SURFACE)
+                .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+                .inner_margin(egui::Margin::same(8))
+                .show(ui, |ui| {
+                    ui.set_width(width - 16.0);
+                    ui.horizontal(|ui| {
+                        let followed = editor.lod.simulated.is_none();
+                        let mut follow = followed;
+                        let tip = "Follow the camera instead of the slider";
+                        theme::icon_toggle(ui, &mut follow, icon::VIDEO_CAMERA, tip);
+                        if follow != followed {
+                            editor.lod.simulated = (!follow).then_some(distance);
+                        }
+                        ui.label(theme::strong(format!("{distance:.1} m")));
+                        ui.label(egui::RichText::new(level_name(shown)).color(theme::TEXT_WEAK));
+                    });
+                    if let Some(picked) = track(ui, &starts, cull, end, distance) {
+                        editor.lod.simulated = Some(picked);
+                        editor.lod.pinned = None;
+                    }
+                });
+        });
+    // the camera stays put while the slider is used
+    if area.response.contains_pointer() || area.response.dragged() {
+        editor.viewport_hovered = false;
+    }
+}
+
+/// The levels laid out along the distance, returns the distance that was picked.
+fn track(
+    ui: &mut egui::Ui,
+    starts: &[f32],
+    cull: Option<f32>,
+    end: f32,
+    distance: f32,
+) -> Option<f32> {
+    let size = egui::vec2(ui.available_width(), TRACK_HEIGHT + TICK_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+    let bar = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), TRACK_HEIGHT));
+    let x = |distance: f32| bar.left() + (distance / end).clamp(0.0, 1.0) * bar.width();
+    let painter = ui.painter().with_clip_rect(rect.expand(2.0));
+    let font = egui::FontId::proportional(10.0);
+    let radius = egui::CornerRadius::same(3);
+    painter.rect_filled(bar, radius, theme::BG);
+
+    for (level, start) in starts.iter().enumerate() {
+        let until = starts.get(level + 1).copied().or(cull).unwrap_or(end);
+        let part = egui::Rect::from_min_max(
+            egui::pos2(x(*start), bar.top()),
+            egui::pos2(x(until.min(end)), bar.bottom()),
+        );
+        if part.width() <= 0.0 {
+            continue;
+        }
+        let color = crate::lod::level_color(level).to_srgba();
+        let color = egui::Color32::from_rgb(
+            (color.red * 255.0) as u8,
+            (color.green * 255.0) as u8,
+            (color.blue * 255.0) as u8,
+        );
+        painter.rect_filled(
+            part.shrink2(egui::vec2(0.5, 0.0)),
+            radius,
+            color.gamma_multiply(0.55),
+        );
+        let name = match level {
+            0 => "original".to_owned(),
+            level => level.to_string(),
+        };
+        let text = painter.layout_no_wrap(name, font.clone(), theme::TEXT_STRONG);
+        if text.size().x + 6.0 <= part.width() {
+            painter.galley(part.center() - text.size() * 0.5, text, theme::TEXT_STRONG);
+        }
+        if level > 0 {
+            tick(&painter, x(*start), bar, &font, *start);
+        }
+    }
+    if let Some(cull) = cull {
+        let text = painter.layout_no_wrap("hidden".to_owned(), font.clone(), theme::TEXT_WEAK);
+        let part = egui::Rect::from_min_max(egui::pos2(x(cull), bar.top()), bar.max);
+        if text.size().x + 6.0 <= part.width() {
+            painter.galley(part.center() - text.size() * 0.5, text, theme::TEXT_WEAK);
+        }
+        tick(&painter, x(cull), bar, &font, cull);
+    }
+
+    let at = egui::pos2(x(distance), bar.center().y);
+    let grip = egui::Rect::from_center_size(at, egui::vec2(4.0, TRACK_HEIGHT + 6.0));
+    painter.rect_filled(grip.expand(1.0), radius, theme::BG);
+    painter.rect_filled(grip, radius, theme::TEXT_STRONG);
+
+    if !(response.dragged() || response.clicked()) {
+        return None;
+    }
+    let pointer = response.interact_pointer_pos()?;
+    let part = ((pointer.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
+    Some(part * end)
+}
+
+/// Marks a switch below the track.
+fn tick(painter: &egui::Painter, x: f32, bar: egui::Rect, font: &egui::FontId, distance: f32) {
+    painter.text(
+        egui::pos2(x, bar.bottom() + 2.0),
+        egui::Align2::CENTER_TOP,
+        format!("{distance:.0} m"),
+        font.clone(),
+        theme::TEXT_WEAK,
+    );
+}
+
 /// Level the model on the stage is drawn at, `None` when it is hidden.
 fn shown_level(editor: &Editor) -> Option<u8> {
     match editor.lod.pinned {
@@ -276,7 +423,7 @@ pub fn settings(ui: &mut egui::Ui, editor: &mut Editor) {
                     readout(ui, level_name(shown_level(editor)))
                 });
             });
-            ui.weak("Zoom out to watch the levels change.");
+            ui.weak("Zoom out or drag the slider below the model to watch the levels change.");
         },
     );
 

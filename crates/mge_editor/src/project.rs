@@ -1089,6 +1089,12 @@ impl Project {
         let def = LodAssetDef::new(model.clone(), scene);
         let mut doc = LodDoc::new(path.clone(), def, LodMeshesDef::default(), true);
         doc.seed = true;
+        // the preview loads the file as soon as a node points at it
+        let file = self.root.join(path.as_str());
+        if !file.exists() {
+            let written = doc.def.to_ron().map(|text| write(&file, text));
+            doc.dirty = !matches!(written, Ok(Ok(())));
+        }
         self.lods.push(doc);
         self.lods.len() - 1
     }

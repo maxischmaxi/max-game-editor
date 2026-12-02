@@ -3,7 +3,7 @@
 use bevy_egui::egui::{self, Align2, Color32, FontId, Pos2, Rect, Vec2};
 use mge_format::MapKind;
 
-use crate::{state::Editor, theme};
+use crate::{state::Editor, theme, workspace::Workspace};
 
 /// Seconds a notice stays after the last change.
 const HUD_TIME: f64 = 1.1;
@@ -25,6 +25,9 @@ pub fn overlay(ctx: &egui::Context, editor: &mut Editor) {
     }
     turning(ctx, &painter, editor);
     hud(ctx, &painter, rect, editor);
+    if editor.workspace == Workspace::Lod {
+        super::lod::distance_slider(ctx, rect, editor);
+    }
 }
 
 /// Stands in for the hidden pointer while the camera is turned.

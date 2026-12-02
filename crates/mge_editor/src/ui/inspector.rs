@@ -108,6 +108,16 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     if kinds(&after) != kinds(&before) {
         editor.sub_selection = None;
     }
+    // the file of the detail levels has to be there before the preview asks for it
+    if let Some((model, scene)) = &model {
+        for component in &after.components {
+            if let ComponentDef::Lod(lod) = component
+                && !lod.asset.as_str().is_empty()
+            {
+                editor.project.lod(&lod.asset, model, *scene);
+            }
+        }
+    }
     if after != before {
         // the tiles were left out of the copy, they come back from the document
         let clear = matches!(wish, Some(Wish::ClearTiles));
@@ -724,8 +734,11 @@ fn properties_ui(ui: &mut egui::Ui, properties: &mut BTreeMap<String, PropertyVa
     let mut name = ui
         .data_mut(|data| data.get_temp::<String>(id))
         .unwrap_or_default();
-    // the button keeps its place, the name takes what is left
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    // the button keeps its place, the name takes what is left.
+    // one row high, a bare layout would take all the height that is left
+    let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    let layout = egui::Layout::right_to_left(egui::Align::Center);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
         let key = name.trim().to_owned();
         let free = !key.is_empty() && !properties.contains_key(&key);
         let add = ui.add_enabled(free, egui::Button::new("Add")).clicked();
