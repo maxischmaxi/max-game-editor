@@ -1,5 +1,5 @@
 # TODO
 
-- Pool the entities of scattered objects instead of spawning them again when a tile changes its detail levels.
-- Level of detail for scattered prefabs that are flattened into plain meshes.
-- Merge the scattered objects of far tiles into one mesh, or draw them as impostors.
+- Draw the scattered objects of far tiles as impostors (one textured quad per object) where even the merged coarse meshes are too many triangles.
+- Merge far tiles of scattered objects that have no lod, which needs a distance to decide by.
+- Level of detail for scattered prefabs that cannot be flattened (lights, skinned models, own components).

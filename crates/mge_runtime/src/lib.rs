@@ -20,12 +20,16 @@
 //! the further the camera is away, with a dithered fade between two levels.
 //! That holds for model and mesh components, skinned and morphed models and
 //! objects scattered on a terrain, all from the one file next to the model.
-//! Nothing has to be set up for that.
+//! A scattered prefab uses the lods of the models in it. Nothing has to be
+//! set up for that.
 //!
 //! It is built to cost nothing while nothing changes: levels are only worked
 //! out when a model spawns, moves in scale or the settings change, models of
 //! about the same size share their ranges, and a terrain tile only spawns the
-//! levels the camera can see there. Most tiles hold one mesh per object. [`LodSettings`] tunes it for the whole game,
+//! levels the camera can see there. Most tiles hold one mesh per object, a
+//! level the camera just left is kept hidden for its way back, and the objects
+//! of a tile far away are drawn as one mesh per material
+//! ([`LodSettings::merge_scatter`]). [`LodSettings`] tunes it for the whole game,
 //! as the start value in [`MgePlugin::lod`] or as a resource while it runs:
 //!
 //! ```ignore

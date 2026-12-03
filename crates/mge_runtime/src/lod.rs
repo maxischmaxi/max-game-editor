@@ -163,6 +163,8 @@ pub struct LodSettings {
     /// Keeps the generated meshes readable after they went to the GPU.
     /// Costs memory, only needed to read their vertices.
     pub keep_mesh_data: bool,
+    /// Draws the scattered objects of a far away terrain tile as one mesh.
+    pub merge_scatter: bool,
 }
 
 impl Default for LodSettings {
@@ -174,6 +176,7 @@ impl Default for LodSettings {
             max_level: None,
             cull: true,
             keep_mesh_data: false,
+            merge_scatter: true,
         }
     }
 }
@@ -486,6 +489,33 @@ pub(crate) fn level_mesh(
     let handle = meshes.add(built);
     cache.0.insert(key, handle.clone());
     Ok(handle)
+}
+
+/// Readable vertices of a mesh, also of a generated one that only lives on the GPU.
+pub(crate) fn level_data(
+    cache: &LodMeshCache,
+    meshes: &Assets<Mesh>,
+    lod_meshes: &Assets<MgeLodMeshes>,
+    server: &AssetServer,
+    id: AssetId<Mesh>,
+) -> Option<Mesh> {
+    if let Some(mesh) = meshes.get(id)
+        && mesh.try_attribute(Mesh::ATTRIBUTE_POSITION).is_ok()
+    {
+        return Some(mesh.clone());
+    }
+    // builds it once more out of the primitive it was made from
+    let (&(generated, level, source), _) = cache.0.iter().find(|(_, handle)| handle.id() == id)?;
+    let def = &lod_meshes.get(generated)?.def;
+    let index = server
+        .get_path(source)
+        .and_then(|path| primitive_of(path.label()?))?;
+    let part = def
+        .levels
+        .get(level as usize)?
+        .iter()
+        .find(|part| (part.mesh, part.primitive) == index)?;
+    build_mesh(meshes.get(source)?, part, true)
 }
 
 /// The generated geometry of a lod once it is loaded and fits its settings.
@@ -944,7 +974,7 @@ pub(crate) fn largest_scale(transform: &GlobalTransform) -> f32 {
 }
 
 /// Range of a mesh that is never drawn but must stay visible for what is below it.
-const NEVER: VisibilityRange = VisibilityRange {
+pub(crate) const NEVER: VisibilityRange = VisibilityRange {
     start_margin: FOREVER..FOREVER,
     end_margin: FOREVER..FOREVER,
     use_aabb: false,

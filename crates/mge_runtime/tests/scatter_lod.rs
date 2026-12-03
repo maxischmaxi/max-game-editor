@@ -18,6 +18,7 @@ const CELLS: u32 = 8;
 const TILE_SIZE: f32 = 16.0;
 /// Where the scattered quads switch to their coarse level.
 const SWITCH: f32 = 100.0;
+const PREFAB: &str = "prefabs/quad.prefab.ron";
 
 fn write(root: &Path, file: &str, bytes: impl AsRef<[u8]>) {
     let path = root.join(file);
@@ -68,7 +69,8 @@ fn write_quad(root: &Path) {
     write(root, MODEL, gltf);
 }
 
-fn write_world(name: &str) -> PathBuf {
+/// A world with two scattered quads, placed through a prefab or as the model itself.
+fn write_world(name: &str, prefab: bool) -> PathBuf {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&root);
 
@@ -107,6 +109,19 @@ fn write_world(name: &str) -> PathBuf {
     };
     write(&root, "models/quad.lodmesh.bin", meshes.to_bytes().unwrap());
 
+    let mut quad = EntityDef::new(EntityId(1), "quad");
+    quad.components = vec![
+        ComponentDef::Model(ModelDef {
+            source: MODEL.into(),
+            scene: 0,
+        }),
+        ComponentDef::Lod(LodDef { asset: LOD.into() }),
+    ];
+    let prefab_def = PrefabDef {
+        entities: vec![quad],
+    };
+    write(&root, PREFAB, prefab_def.to_ron().unwrap());
+
     let map = MapDef {
         kind: MapKind::D3,
         settings: MapSettings::default(),
@@ -120,8 +135,11 @@ fn write_world(name: &str) -> PathBuf {
             }],
             scatter: vec![ScatterKindDef {
                 name: "quad".into(),
-                source: Some(MODEL.into()),
-                lod: Some(LOD.into()),
+                source: Some(match prefab {
+                    true => PREFAB.into(),
+                    false => MODEL.into(),
+                }),
+                lod: (!prefab).then(|| LOD.into()),
                 cull_distance: 0.0,
                 ..Default::default()
             }],
@@ -173,7 +191,10 @@ fn drawn(app: &mut App) -> Vec<(Entity, usize, bool)> {
         .query::<(Entity, &Mesh3d, Has<VisibilityRange>, &ChildOf)>()
         .iter(world)
         .filter(|(.., parent)| {
-            // an object with several meshes has an entity of its own
+            // levels that wait for the camera to come back are kept hidden
+            if world.get::<Visibility>(parent.parent()) == Some(&Visibility::Hidden) {
+                return false;
+            }
             let above = world.get::<ChildOf>(parent.parent()).map(ChildOf::parent);
             [Some(parent.parent()), above]
                 .into_iter()
@@ -210,7 +231,11 @@ fn run_until(app: &mut App, mut done: impl FnMut(&mut App) -> bool) {
 
 /// Spawns the map with a camera `distance` away from the scattered tile.
 fn spawn(name: &str, distance: f32) -> (App, Entity, Vec3) {
-    let root = write_world(name);
+    spawn_world(name, distance, false)
+}
+
+fn spawn_world(name: &str, distance: f32, prefab: bool) -> (App, Entity, Vec3) {
+    let root = write_world(name, prefab);
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -282,9 +307,44 @@ fn a_tile_close_by_draws_full_detail_without_ranges() {
 }
 
 #[test]
-fn a_tile_far_away_draws_only_the_coarse_level() {
+fn a_tile_far_away_is_one_mesh_of_coarse_objects() {
     let (mut app, ..) = spawn("scatter_lod_far", 500.0);
+    assert_eq!(shape(&mut app), [(6, false)]);
+}
+
+#[test]
+fn without_merging_a_tile_far_away_draws_its_coarse_objects() {
+    let (mut app, ..) = spawn("scatter_lod_unmerged", 500.0);
+    app.world_mut().resource_mut::<LodSettings>().merge_scatter = false;
+    for _ in 0..6 {
+        app.update();
+    }
     assert_eq!(shape(&mut app), [(3, false), (3, false)]);
+}
+
+#[test]
+fn a_level_out_of_reach_waits_for_the_camera_to_come_back() {
+    let (mut app, camera, holder) = spawn("scatter_lod_pool", SWITCH);
+    let before = drawn(&mut app);
+    assert_eq!(before.len(), 4);
+    // a little further only the coarse level can be seen
+    move_to(&mut app, camera, holder + Vec3::X * 129.0);
+    assert_eq!(shape(&mut app), [(3, false), (3, false)]);
+    move_to(&mut app, camera, holder + Vec3::X * SWITCH);
+    assert_eq!(drawn(&mut app), before);
+}
+
+#[test]
+fn a_scattered_prefab_uses_the_lod_of_its_model() {
+    let (mut app, camera, holder) = spawn_world("scatter_lod_prefab", SWITCH, true);
+    assert_eq!(
+        shape(&mut app),
+        [(3, true), (3, true), (4, true), (4, true)]
+    );
+    move_to(&mut app, camera, holder + Vec3::X * 500.0);
+    assert_eq!(shape(&mut app), [(6, false)]);
+    move_to(&mut app, camera, holder);
+    assert_eq!(shape(&mut app), [(4, false), (4, false)]);
 }
 
 #[test]
@@ -314,7 +374,7 @@ fn a_tile_at_the_switch_fades_between_two_levels() {
 
     // walking away leaves the coarse level behind, coming back the fine one
     move_to(&mut app, camera, holder + Vec3::X * 500.0);
-    assert_eq!(shape(&mut app), [(3, false), (3, false)]);
+    assert_eq!(shape(&mut app), [(6, false)]);
     move_to(&mut app, camera, holder);
     assert_eq!(shape(&mut app), [(4, false), (4, false)]);
 }

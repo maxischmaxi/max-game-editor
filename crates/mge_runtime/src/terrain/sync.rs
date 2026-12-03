@@ -1,14 +1,15 @@
 //! Keeps the tile entities of a spawned terrain in line with its tile assets.
 
-use bevy::asset::{AssetId, LoadState, UntypedAssetId};
+use bevy::asset::{AssetId, LoadState, RenderAssetUsages, UntypedAssetId};
 use bevy::camera::visibility::VisibilityRange;
 use bevy::ecs::system::SystemParam;
 use bevy::mesh::morph::{MeshMorphWeights, MorphWeights};
 use bevy::mesh::skinning::SkinnedMesh;
+use bevy::mesh::{Indices, MeshVertexAttributeId, PrimitiveTopology};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::world_serialization::{WorldAsset, WorldAssetRoot};
-use mge_format::{ComponentDef, ScatterInstance, TerrainDef, TerrainTile};
+use mge_format::{ComponentDef, LodAssetDef, ScatterInstance, TerrainDef, TerrainTile};
 
 use super::field::march;
 use super::material::TerrainLook;
@@ -16,8 +17,8 @@ use super::mesh::{TileLayout, build_tile_mesh};
 use crate::assets::{Deps, MgeMaterial, MgePrefab, MgeTerrainTile};
 use crate::components::PrefabRoot;
 use crate::lod::{
-    Generated, LodMeshCache, LodSettings, MgeLod, MgeLodMeshes, ModelLod, Shown, Stale, generated,
-    largest_scale, level_mesh, plan, quantize,
+    Generated, LodMeshCache, LodSettings, MgeLod, MgeLodMeshes, ModelLod, NEVER, Shown, Stale,
+    generated, largest_scale, level_data, level_mesh, plan, quantize,
 };
 use crate::spawn::transform_of;
 use mge_format::LodSource;
@@ -175,20 +176,54 @@ pub struct TerrainScatter {
     source: ScatterSource,
     /// Where every object stands, local to the holder.
     objects: Vec<Transform>,
-    /// The spawned objects, in the order of `objects`.
+    /// The spawned objects of a source that is not flattened, in the order of `objects`.
     live: Vec<Entity>,
     /// How an object is spawned, known once the source is loaded.
     flat: Option<Flat>,
     /// Detail levels of the source.
     lod: Option<Handle<MgeLod>>,
-    /// Levels the spawned objects have meshes for, one bit per level. Zero until picked.
-    band: u16,
+    /// What is spawned of every group of a flattened source.
+    groups: Vec<Spawned>,
     /// Distance of the nearest and the furthest camera when the levels were picked.
-    band_at: (f32, f32),
+    band_at: Option<(f32, f32)>,
     /// Smallest and largest scale of an object.
     sizes: Option<(f32, f32)>,
-    /// Objects of other levels, kept until the new ones are all there.
-    stale: Vec<Entity>,
+    /// Entities that draw all objects at once, one per material.
+    merged: Vec<Entity>,
+    /// The objects changed since they were merged.
+    merged_stale: bool,
+    /// Merging the objects failed or is too much for one mesh.
+    unmergeable: bool,
+    /// Nothing is left to do until the objects, the settings or the distance change.
+    done: bool,
+}
+
+/// What is spawned of one group of a flattened source.
+#[derive(Debug, Clone, Default)]
+struct Spawned {
+    /// Levels that are drawn, one bit per level.
+    band: u16,
+    /// Levels whose entities stay around, the drawn ones and those next to them.
+    keep: u16,
+    /// Only the coarsest level can be seen from anywhere near.
+    far: bool,
+    /// More than one level is drawn, so every mesh needs its range.
+    ranged: bool,
+    crowds: Vec<Option<Crowd>>,
+}
+
+/// The meshes of one detail level of every object of a holder.
+#[derive(Debug, Clone)]
+struct Crowd {
+    /// Parent of the meshes, hiding it hides the level.
+    entity: Entity,
+    /// Object after object, one entity per mesh of the level.
+    pieces: Vec<Entity>,
+    /// Objects that have their meshes.
+    spawned: usize,
+    /// Objects whose meshes have the range of the current band.
+    tuned: usize,
+    hidden: bool,
 }
 
 impl TerrainScatter {
@@ -211,10 +246,13 @@ impl TerrainScatter {
             live: Vec::new(),
             flat: None,
             lod: look.lod.clone(),
-            band: 0,
-            band_at: (0.0, 0.0),
+            groups: Vec::new(),
+            band_at: None,
             sizes: None,
-            stale: Vec::new(),
+            merged: Vec::new(),
+            merged_stale: false,
+            unmergeable: false,
+            done: false,
         }
     }
 
@@ -229,24 +267,30 @@ impl TerrainScatter {
         })
     }
 
+    /// Whether the distance to a camera changes what is drawn.
+    fn leveled(&self) -> bool {
+        matches!(&self.flat, Some(Flat::Groups(groups)) if groups.iter().any(|group| group.lod.is_some()))
+    }
+
     /// Despawns every object.
     fn clear(&mut self, commands: &mut Commands) {
-        for entity in self.live.drain(..).chain(self.stale.drain(..)) {
+        let crowds = self
+            .groups
+            .drain(..)
+            .flat_map(|group| group.crowds)
+            .flatten()
+            .map(|crowd| crowd.entity);
+        for entity in self
+            .live
+            .drain(..)
+            .chain(self.merged.drain(..))
+            .chain(crowds)
+        {
             commands.entity(entity).try_despawn();
         }
-        self.band = 0;
-    }
-
-    /// Keeps the spawned objects until others took their place.
-    fn retire(&mut self) {
-        self.stale.append(&mut self.live);
-        self.band = 0;
-    }
-
-    fn drop_stale(&mut self, commands: &mut Commands) {
-        for entity in self.stale.drain(..) {
-            commands.entity(entity).try_despawn();
-        }
+        self.band_at = None;
+        self.merged_stale = false;
+        self.done = false;
     }
 }
 
@@ -281,12 +325,25 @@ const SCATTER_BUDGET: usize = 256;
 /// How far a camera moves before the holders are looked at again.
 const SCATTER_STEP: f32 = 0.5;
 
+/// Vertices a frame may merge, so a view full of far tiles does not stall.
+const MERGE_BUDGET: usize = 262_144;
+
+/// Most vertices the merged objects of one holder may have, more stay single objects.
+const MERGE_VERTICES: usize = 65_536;
+
+/// Objects a frame may give other ranges.
+const TUNE_BUDGET: usize = 2048;
+
+type Plans = HashMap<(AssetId<MgeLod>, u32), Vec<Shown>>;
+
 /// What [`stream_scatter`] remembers between frames.
 #[derive(Default)]
 struct Streaming {
     known: HashMap<(UntypedAssetId, Option<AssetId<MgeLod>>), Flat>,
     /// Levels of a model at a size, shared by every object of that size.
-    plans: HashMap<(AssetId<MgeLod>, u32), Vec<Shown>>,
+    plans: Plans,
+    /// Readable vertices of the meshes that were merged, none if they cannot be.
+    data: HashMap<AssetId<Mesh>, Option<Mesh>>,
     /// Where the cameras were when the holders were looked at last.
     cameras: Vec<Vec3>,
     /// A holder still waits for its source, its place or the budget.
@@ -333,6 +390,7 @@ fn stream_scatter(
     // a reloaded source may flatten differently
     if sources.changed() || reloaded {
         state.known.clear();
+        state.data.clear();
     }
     if reloaded || retuned {
         state.plans.clear();
@@ -342,26 +400,29 @@ fn stream_scatter(
         cull: false,
         ..settings.clone()
     };
+    let seen = !state.cameras.is_empty();
     state.pending = false;
     let mut budget = SCATTER_BUDGET;
+    let mut tunes = TUNE_BUDGET;
+    let mut merges = MERGE_BUDGET;
     for (holder, mut scatter, transform) in &mut holders {
         // what happens here is no change others have to follow
         let scatter = scatter.bypass_change_detection();
-        if reloaded && scatter.lod.is_some() {
+        let leveled = scatter.leveled();
+        if reloaded && (scatter.lod.is_some() || leveled) {
             scatter.clear(&mut commands);
             scatter.flat = None;
+            scatter.unmergeable = false;
         }
-        let leveled = matches!(scatter.flat, Some(Flat::Levels(_)));
         if retuned && leveled {
-            scatter.retire();
+            scatter.done = false;
         }
-        let complete = scatter.live.len() == scatter.objects.len();
-        let culled = scatter.cull_distance > 0.0 && !state.cameras.is_empty();
-        if complete && !culled && !leveled && scatter.stale.is_empty() {
+        let culled = scatter.cull_distance > 0.0 && seen;
+        if scatter.done && !culled && !leveled {
             continue;
         }
         // a new holder has no place in the world yet
-        if transform.is_added() && !state.cameras.is_empty() {
+        if transform.is_added() && seen {
             state.pending = true;
             continue;
         }
@@ -386,191 +447,345 @@ fn stream_scatter(
         if scatter.flat.is_none() {
             scatter.flat = sources.flatten(&scatter.source, scatter.lod.as_ref(), &mut state.known);
         }
-        // the source is still loading
-        if scatter.flat.is_none() {
+        let size = largest_scale(&transform) * tuning.bias;
+        let (small, large) = scatter.sizes();
+        let TerrainScatter {
+            reach,
+            source,
+            objects,
+            live,
+            flat: Some(flat),
+            lod: follows,
+            groups: spawned,
+            band_at,
+            merged,
+            merged_stale,
+            unmergeable,
+            done,
+            ..
+        } = scatter
+        else {
+            // the source is still loading
             state.pending = true;
             continue;
-        }
-        let lod = scatter
-            .lod
-            .as_ref()
-            .and_then(|handle| Some((handle.id(), sources.lods.get(handle)?)));
-        let levels = match (&scatter.flat, lod) {
-            (Some(Flat::Levels(levels)), Some(_)) => levels.len(),
-            _ => 0,
         };
-        let size = largest_scale(&transform) * tuning.bias;
-        if let (true, Some((id, lod))) = (levels > 0, lod) {
-            let slack = scatter.reach * BAND_SLACK;
-            let (near_at, far_at) = scatter.band_at;
-            let settled = scatter.band != 0
-                && (nearest - near_at).abs() <= slack
-                && (furthest - far_at).abs() <= slack;
-            if !settled {
-                let band = match state.cameras.is_empty() {
-                    true => 1,
-                    false => {
-                        let (small, large) = scatter.sizes();
-                        let small = quantize(size * small, None);
-                        let large = quantize(size * large, None);
-                        for factor in [small, large] {
+        let groups = match &*flat {
+            Flat::Groups(groups) => groups,
+            Flat::Whole => {
+                let from = live.len();
+                let count = (objects.len() - from).min(budget);
+                budget -= count;
+                for transform in &objects[from..from + count] {
+                    let mut object =
+                        commands.spawn((*transform, Visibility::default(), ChildOf(holder)));
+                    match &*source {
+                        ScatterSource::Prefab(prefab) => {
+                            object.insert(PrefabRoot(prefab.clone()));
+                        }
+                        ScatterSource::Model(model) => {
+                            object.insert(WorldAssetRoot(model.clone()));
+                            // objects that keep their scene switch levels on their own
+                            if let Some(lod) = &*follows {
+                                object.insert(ModelLod(lod.clone()));
+                            }
+                        }
+                        ScatterSource::Missing => {}
+                    }
+                    live.push(object.id());
+                }
+                *done = live.len() == objects.len();
+                state.pending |= !*done;
+                continue;
+            }
+        };
+
+        // picks the levels every group is drawn with
+        let slack = *reach * BAND_SLACK;
+        let settled = !retuned
+            && spawned.len() == groups.len()
+            && band_at.is_some_and(|(near, far)| {
+                (nearest - near).abs() <= slack && (furthest - far).abs() <= slack
+            });
+        if settled && *done {
+            continue;
+        }
+        if !settled {
+            spawned.resize_with(groups.len(), Spawned::default);
+            for (group, spawned) in groups.iter().zip(spawned.iter_mut()) {
+                let lod = group
+                    .lod
+                    .as_ref()
+                    .filter(|_| seen)
+                    .and_then(|handle| Some((handle.id(), sources.lods.get(handle)?)));
+                let (band, keep, far) = match lod {
+                    // without a camera everything keeps full detail
+                    None => (1, 1, seen),
+                    Some((id, lod)) => {
+                        let factors =
+                            [small, large].map(|scale| quantize(size * group.scale * scale, None));
+                        for factor in factors {
                             state
                                 .plans
                                 .entry((id, factor.to_bits()))
                                 .or_insert_with(|| plan(&lod.def, &tuning, factor, None));
                         }
-                        band_mask(
-                            &state.plans[&(id, small.to_bits())],
-                            &state.plans[&(id, large.to_bits())],
-                            nearest - scatter.reach - slack,
-                            furthest + scatter.reach + slack,
-                        )
+                        let small = &state.plans[&(id, factors[0].to_bits())];
+                        let large = &state.plans[&(id, factors[1].to_bits())];
+                        let levels = group.levels.len().min(16);
+                        let mask = ((1u32 << levels) - 1) as u16;
+                        let pick = |margin: f32| {
+                            (band_mask(small, large, nearest - margin, furthest + margin) & mask)
+                                .max(1)
+                        };
+                        let band = pick(*reach + slack);
+                        let keep = band | pick(*reach * 2.0 + slack);
+                        let last = (0..levels)
+                            .rev()
+                            .find(|&level| {
+                                !matches!(
+                                    (small.get(level), large.get(level)),
+                                    (Some(Shown::Never) | None, Some(Shown::Never) | None)
+                                )
+                            })
+                            .unwrap_or(0);
+                        (band, keep, last > 0 && keep == 1 << last)
                     }
                 };
-                scatter.band_at = (nearest, furthest);
-                if band != scatter.band {
-                    scatter.retire();
-                    scatter.band = band;
+                let ranged = band.count_ones() > 1;
+                if ranged != spawned.ranged || (retuned && ranged) {
+                    for crowd in spawned.crowds.iter_mut().flatten() {
+                        crowd.tuned = 0;
+                    }
+                }
+                (spawned.band, spawned.keep, spawned.far, spawned.ranged) =
+                    (band, keep, far, ranged);
+            }
+            *band_at = Some((nearest, furthest));
+            *done = false;
+        }
+
+        // far away all objects are one mesh
+        let merge = tuning.merge_scatter
+            && seen
+            && !*unmergeable
+            && spawned.iter().all(|spawned| spawned.far)
+            && groups.iter().any(|group| group.lod.is_some());
+        if merge {
+            let finish = |commands: &mut Commands, spawned: &mut Vec<Spawned>| {
+                let crowds = spawned.iter_mut().flat_map(|group| group.crowds.drain(..));
+                for crowd in crowds.flatten() {
+                    commands.entity(crowd.entity).try_despawn();
+                }
+            };
+            if !merged.is_empty() && !*merged_stale {
+                finish(&mut commands, spawned);
+                *done = true;
+                continue;
+            }
+            if merges == 0 {
+                state.pending = true;
+                continue;
+            }
+            match sources.merge(groups, spawned, objects, &mut state.data) {
+                Some((vertices, built)) => {
+                    merges = merges.saturating_sub(vertices);
+                    for entity in merged.drain(..) {
+                        commands.entity(entity).try_despawn();
+                    }
+                    merged.extend(built.into_iter().map(|(mesh, material)| {
+                        commands
+                            .spawn((
+                                Mesh3d(mesh),
+                                MeshMaterial3d(material),
+                                Transform::IDENTITY,
+                                Visibility::default(),
+                                ChildOf(holder),
+                            ))
+                            .id()
+                    }));
+                    finish(&mut commands, spawned);
+                    *merged_stale = false;
+                    *done = true;
+                    continue;
+                }
+                None => *unmergeable = true,
+            }
+        }
+
+        let count = objects.len();
+        let (mut ready, mut tuned) = (true, true);
+        for (group, spawned) in groups.iter().zip(spawned.iter_mut()) {
+            let lod = group
+                .lod
+                .as_ref()
+                .filter(|_| spawned.ranged)
+                .and_then(|handle| Some((handle.id(), &sources.lods.get(handle)?.def)));
+            let scale = size * group.scale;
+            spawned.crowds.resize(group.levels.len(), None);
+            let covered = !merged.is_empty()
+                || spawned
+                    .crowds
+                    .iter()
+                    .flatten()
+                    .any(|crowd| !crowd.hidden && crowd.spawned > 0);
+            let mut full = true;
+            for (level, parts) in group.levels.iter().enumerate().take(16) {
+                if spawned.band & (1 << level) == 0 {
+                    continue;
+                }
+                // a level that takes over stays hidden until it is all there
+                let crowd = spawned.crowds[level].get_or_insert_with(|| Crowd {
+                    entity: commands
+                        .spawn((
+                            Transform::IDENTITY,
+                            match covered {
+                                true => Visibility::Hidden,
+                                false => Visibility::Inherited,
+                            },
+                            ChildOf(holder),
+                        ))
+                        .id(),
+                    pieces: Vec::new(),
+                    spawned: 0,
+                    tuned: 0,
+                    hidden: covered,
+                });
+                let from = crowd.spawned;
+                let fresh = (count - from).min(budget);
+                budget -= fresh;
+                for object in &objects[from..from + fresh] {
+                    let range = range_of(
+                        &mut state.plans,
+                        &tuning,
+                        lod,
+                        scale * object.scale.max_element(),
+                        level,
+                    );
+                    for (mesh, material, local) in parts {
+                        let mut piece = commands.spawn((
+                            Mesh3d(mesh.clone()),
+                            MeshMaterial3d(material.clone()),
+                            *object * *local,
+                            ChildOf(crowd.entity),
+                        ));
+                        if let Some(range) = range.clone() {
+                            piece.insert(range);
+                        }
+                        crowd.pieces.push(piece.id());
+                    }
+                }
+                if crowd.tuned == from {
+                    crowd.tuned += fresh;
+                }
+                crowd.spawned += fresh;
+                if crowd.hidden {
+                    tune(
+                        &mut commands,
+                        crowd,
+                        parts.len(),
+                        objects,
+                        &mut tunes,
+                        |object| range_of(&mut state.plans, &tuning, lod, scale * object, level),
+                    );
+                    if crowd.spawned == count && crowd.tuned == count {
+                        commands
+                            .entity(crowd.entity)
+                            .try_insert(Visibility::Inherited);
+                        crowd.hidden = false;
+                    }
+                }
+                full &= !crowd.hidden && crowd.spawned == count;
+            }
+            ready &= full;
+            if !full {
+                continue;
+            }
+            // the band is all there, so the other levels can go
+            for (level, slot) in spawned.crowds.iter_mut().enumerate() {
+                let Some(crowd) = slot else {
+                    continue;
+                };
+                let (drawn, kept) = (
+                    spawned.band & (1 << level) != 0,
+                    spawned.keep & (1 << level) != 0,
+                );
+                if drawn {
+                    tune(
+                        &mut commands,
+                        crowd,
+                        group.levels[level].len(),
+                        objects,
+                        &mut tunes,
+                        |object| range_of(&mut state.plans, &tuning, lod, scale * object, level),
+                    );
+                    tuned &= crowd.tuned == count;
+                } else if !kept {
+                    commands.entity(crowd.entity).try_despawn();
+                    *slot = None;
+                } else if !crowd.hidden {
+                    commands.entity(crowd.entity).try_insert(Visibility::Hidden);
+                    crowd.hidden = true;
                 }
             }
         }
-        let complete = scatter.live.len() == scatter.objects.len();
-        if complete {
-            scatter.drop_stale(&mut commands);
-            continue;
+        if ready {
+            for entity in merged.drain(..) {
+                commands.entity(entity).try_despawn();
+            }
+            *merged_stale = false;
         }
-        if budget == 0 {
-            state.pending = true;
-            continue;
-        }
-        // objects that keep their scene switch levels on their own
-        let follows = scatter.lod.clone();
-        let TerrainScatter {
-            source,
-            objects,
-            live,
-            flat: Some(flat),
-            band,
-            ..
-        } = &mut *scatter
-        else {
-            continue;
-        };
-        let from = live.len();
-        let count = (objects.len() - from).min(budget);
-        budget -= count;
-        // levels of the band, a single one needs no range
-        let shown: Vec<usize> = (0..levels.min(16))
-            .filter(|level| *band & (1 << level) != 0)
-            .collect();
-        for transform in &objects[from..from + count] {
-            let ranged = match (&*flat, lod) {
-                (Flat::Levels(_), Some((id, lod))) if shown.len() > 1 => {
-                    let factor = quantize(size * transform.scale.max_element(), None);
-                    Some(
-                        &*state
-                            .plans
-                            .entry((id, factor.to_bits()))
-                            .or_insert_with(|| plan(&lod.def, &tuning, factor, None)),
-                    )
-                }
-                _ => None,
-            };
-            let entity = match (&*flat, &*source) {
-                (Flat::Parts(parts), _) => spawn_parts(
-                    &mut commands,
-                    holder,
-                    *transform,
-                    parts.iter().map(|part| (part, None)),
-                ),
-                (Flat::Levels(all), _) => {
-                    let pieces = shown.iter().flat_map(|&level| {
-                        let range = match ranged.map(|plan| &plan[level]) {
-                            Some(Shown::Within(start, end)) => Some(Some(VisibilityRange {
-                                start_margin: start.clone(),
-                                end_margin: end.clone(),
-                                use_aabb: false,
-                            })),
-                            Some(Shown::Never) => None,
-                            Some(Shown::Always) | None => Some(None),
-                        };
-                        all[level]
-                            .iter()
-                            .filter_map(move |part| Some((part, range.clone()?)))
-                    });
-                    spawn_parts(&mut commands, holder, *transform, pieces)
-                }
-                (Flat::Whole, ScatterSource::Prefab(prefab)) => commands
-                    .spawn((
-                        *transform,
-                        Visibility::default(),
-                        ChildOf(holder),
-                        PrefabRoot(prefab.clone()),
-                    ))
-                    .id(),
-                (Flat::Whole, ScatterSource::Model(model)) => {
-                    let mut object = commands.spawn((
-                        *transform,
-                        Visibility::default(),
-                        ChildOf(holder),
-                        WorldAssetRoot(model.clone()),
-                    ));
-                    if let Some(lod) = &follows {
-                        object.insert(ModelLod(lod.clone()));
-                    }
-                    object.id()
-                }
-                (Flat::Whole, ScatterSource::Missing) => commands
-                    .spawn((*transform, Visibility::default(), ChildOf(holder)))
-                    .id(),
-            };
-            live.push(entity);
-        }
-        match scatter.live.len() == scatter.objects.len() {
-            true => scatter.drop_stale(&mut commands),
-            false => state.pending = true,
-        }
+        *done = ready && tuned;
+        state.pending |= !*done;
     }
 }
 
-/// Spawns the meshes of one object, a single mesh needs no entity above it.
-fn spawn_parts<'a>(
+/// Range of the meshes of one level of an object, none if it is always drawn.
+fn range_of(
+    plans: &mut Plans,
+    tuning: &LodSettings,
+    lod: Option<(AssetId<MgeLod>, &LodAssetDef)>,
+    size: f32,
+    level: usize,
+) -> Option<VisibilityRange> {
+    let (id, def) = lod?;
+    let factor = quantize(size, None);
+    let shown = plans
+        .entry((id, factor.to_bits()))
+        .or_insert_with(|| plan(def, tuning, factor, None));
+    match shown.get(level)? {
+        Shown::Always => None,
+        Shown::Never => Some(NEVER),
+        Shown::Within(start, end) => Some(VisibilityRange {
+            start_margin: start.clone(),
+            end_margin: end.clone(),
+            use_aabb: false,
+        }),
+    }
+}
+
+/// Gives the spawned meshes of a crowd the range of the current band.
+fn tune(
     commands: &mut Commands,
-    holder: Entity,
-    object: Transform,
-    pieces: impl Iterator<Item = (&'a FlatPart, Option<VisibilityRange>)>,
-) -> Entity {
-    let mut pieces = pieces.peekable();
-    let first = pieces.next();
-    let piece = |(mesh, material, local): &FlatPart, place: Transform| {
-        (
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(material.clone()),
-            place * *local,
-        )
-    };
-    match (first, pieces.peek().is_some()) {
-        (Some((part, range)), false) => {
-            let mut entity =
-                commands.spawn((piece(part, object), Visibility::default(), ChildOf(holder)));
-            if let Some(range) = range {
-                entity.insert(range);
-            }
-            entity.id()
-        }
-        (first, _) => {
-            let root = commands
-                .spawn((object, Visibility::default(), ChildOf(holder)))
-                .id();
-            for (part, range) in first.into_iter().chain(pieces) {
-                let mut entity = commands.spawn((piece(part, Transform::IDENTITY), ChildOf(root)));
-                if let Some(range) = range {
-                    entity.insert(range);
-                }
-            }
-            root
+    crowd: &mut Crowd,
+    parts: usize,
+    objects: &[Transform],
+    budget: &mut usize,
+    mut range: impl FnMut(f32) -> Option<VisibilityRange>,
+) {
+    let from = crowd.tuned;
+    let count = (crowd.spawned - from).min(*budget);
+    *budget -= count;
+    for (index, object) in objects.iter().enumerate().skip(from).take(count) {
+        let range = range(object.scale.max_element());
+        for piece in &crowd.pieces[index * parts..(index + 1) * parts] {
+            let mut piece = commands.entity(*piece);
+            match range.clone() {
+                Some(range) => piece.try_insert(range),
+                None => piece.try_remove::<VisibilityRange>(),
+            };
         }
     }
+    crowd.tuned += count;
 }
 
 /// Share of the reach of a holder its distance may change by before its levels are picked again.
@@ -601,8 +816,22 @@ fn band_mask(small: &[Shown], large: &[Shown], nearest: f32, furthest: f32) -> u
     mask.max(1)
 }
 
+/// The meshes of a model, its lod and its scale below the object.
+type FlatModel = (Vec<FlatPart>, Option<Handle<MgeLod>>, f32);
+
 /// A mesh of a scatter source with its place below the object.
 type FlatPart = (Handle<Mesh>, Handle<StandardMaterial>, Transform);
+
+/// The static meshes of one model of a scatter source.
+#[derive(Debug, Clone)]
+struct FlatGroup {
+    /// Meshes of every detail level, the original first.
+    levels: Vec<Vec<FlatPart>>,
+    /// Picks the level, none with a single one.
+    lod: Option<Handle<MgeLod>>,
+    /// Scale of the model below its object.
+    scale: f32,
+}
 
 /// How the objects of a scatter kind are spawned.
 #[derive(Debug, Clone)]
@@ -610,19 +839,20 @@ enum Flat {
     /// The source needs its scene or prefab, one instance per object.
     Whole,
     /// Only static meshes, spawned directly so equal ones are drawn in batches.
-    Parts(Vec<FlatPart>),
-    /// Static meshes of every detail level, the original first.
-    Levels(Vec<Vec<FlatPart>>),
+    Groups(Vec<FlatGroup>),
 }
 
-impl Flat {
-    /// Transform of the entity of an object, a single mesh sits on it directly.
-    fn root(&self, object: Transform) -> Transform {
-        match self {
-            Flat::Parts(parts) if parts.len() == 1 => object * parts[0].2,
-            _ => object,
-        }
+/// A copy of a mesh that others can be merged into.
+fn mergeable(mut mesh: Mesh) -> Option<Mesh> {
+    if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
+        return None;
     }
+    let indices: Vec<u32> = match mesh.indices() {
+        Some(indices) => indices.iter().map(|index| index as u32).collect(),
+        None => (0..mesh.count_vertices() as u32).collect(),
+    };
+    mesh.insert_indices(Indices::U32(indices));
+    Some(mesh)
 }
 
 #[derive(SystemParam)]
@@ -664,28 +894,47 @@ impl FlatSources<'_> {
         if let Some(flat) = known.get(&key) {
             return Some(flat.clone());
         }
-        let parts = match source {
+        let models = match source {
             ScatterSource::Missing => None,
-            ScatterSource::Model(model) => self.model(model)?,
+            ScatterSource::Model(model) => self
+                .model(model)?
+                .map(|parts| vec![(parts, lod.cloned(), 1.0)]),
             ScatterSource::Prefab(prefab) => self.prefab(prefab)?,
         };
-        let flat = match (parts, lod, source) {
-            (Some(parts), Some(lod), ScatterSource::Model(_)) => self.levels(parts, lod)?,
-            (Some(parts), ..) => Flat::Parts(parts),
-            (None, ..) => Flat::Whole,
+        let flat = match models {
+            None => Flat::Whole,
+            Some(models) => {
+                let mut groups = Vec::with_capacity(models.len());
+                for (parts, lod, scale) in models {
+                    let levels = match &lod {
+                        Some(lod) => self.levels(parts, lod)?,
+                        None => vec![parts],
+                    };
+                    groups.push(FlatGroup {
+                        lod: lod.filter(|_| levels.len() > 1),
+                        levels,
+                        scale,
+                    });
+                }
+                Flat::Groups(groups)
+            }
         };
         known.insert(key, flat.clone());
         Some(flat)
     }
 
     /// The meshes of every detail level, none while one of them is still loading.
-    fn levels(&mut self, parts: Vec<FlatPart>, handle: &Handle<MgeLod>) -> Option<Flat> {
+    fn levels(
+        &mut self,
+        parts: Vec<FlatPart>,
+        handle: &Handle<MgeLod>,
+    ) -> Option<Vec<Vec<FlatPart>>> {
         let Some(lod) = self.lods.get(handle) else {
             let loading = matches!(
                 self.server.get_load_state(handle.id()),
                 Some(LoadState::Loading)
             );
-            return (!loading).then_some(Flat::Parts(parts));
+            return (!loading).then_some(vec![parts]);
         };
         let name = || {
             self.server
@@ -702,7 +951,7 @@ impl FlatSources<'_> {
                     "the detail levels of {} are out of date, open it in the editor to rebuild them",
                     name()
                 );
-                return Some(Flat::Parts(parts));
+                return Some(vec![parts]);
             }
         };
         let mut levels = Vec::with_capacity(lod.def.levels.len() + 1);
@@ -718,13 +967,13 @@ impl FlatSources<'_> {
                             "a detail level of {} cannot be scattered, its objects keep full detail",
                             name()
                         );
-                        return Some(Flat::Parts(parts));
+                        return Some(vec![parts]);
                     };
                     flat
                 }
                 (LodSource::Auto(_), Some(generated)) => {
                     let Some(meshes) = &mut self.meshes else {
-                        return Some(Flat::Parts(parts));
+                        return Some(vec![parts]);
                     };
                     let built: Result<Vec<FlatPart>, _> = parts
                         .iter()
@@ -746,7 +995,7 @@ impl FlatSources<'_> {
                             "the detail levels of {} do not fit the model, open it in the editor to rebuild them",
                             name()
                         );
-                        return Some(Flat::Parts(parts));
+                        return Some(vec![parts]);
                     };
                     built
                 }
@@ -755,7 +1004,7 @@ impl FlatSources<'_> {
             levels.push(level);
         }
         levels.insert(0, parts);
-        Some(Flat::Levels(levels))
+        Some(levels)
     }
 
     /// Outer none: not loaded yet. Inner none: cannot be flattened.
@@ -769,12 +1018,13 @@ impl FlatSources<'_> {
         }
     }
 
-    fn prefab(&self, prefab: &Handle<MgePrefab>) -> Option<Option<Vec<FlatPart>>> {
+    /// The models of a prefab with their detail levels and their scale below it.
+    fn prefab(&self, prefab: &Handle<MgePrefab>) -> Option<Option<Vec<FlatModel>>> {
         let Some(prefab) = self.prefabs.get(prefab) else {
-            return self.gone(prefab.id().untyped());
+            return self.gone(prefab.id().untyped()).map(|_| None);
         };
         let entities = &prefab.def.entities;
-        let mut parts = Vec::new();
+        let mut models = Vec::new();
         for entity in entities {
             if !entity.tags.is_empty() || !entity.properties.is_empty() {
                 return Some(None);
@@ -790,9 +1040,18 @@ impl FlatSources<'_> {
                 parent = above.parent;
                 depth += 1;
             }
+            let lod = entity
+                .components
+                .iter()
+                .find_map(|component| match component {
+                    ComponentDef::Lod(lod) => prefab.deps.lods.get(&lod.asset).cloned(),
+                    _ => None,
+                });
             for component in &entity.components {
-                let ComponentDef::Model(model) = component else {
-                    return Some(None);
+                let model = match component {
+                    ComponentDef::Model(model) => model,
+                    ComponentDef::Lod(_) => continue,
+                    _ => return Some(None),
                 };
                 let Some(scene) = prefab.deps.scenes.get(&(model.source.clone(), model.scene))
                 else {
@@ -801,14 +1060,101 @@ impl FlatSources<'_> {
                 let Some(scene) = self.model(scene)? else {
                     return Some(None);
                 };
-                parts.extend(
-                    scene
-                        .into_iter()
-                        .map(|(mesh, material, local)| (mesh, material, place * local)),
-                );
+                let parts = scene
+                    .into_iter()
+                    .map(|(mesh, material, local)| (mesh, material, place * local))
+                    .collect();
+                models.push((parts, lod.clone(), place.scale.max_element()));
             }
         }
-        Some((!parts.is_empty()).then_some(parts))
+        Some((!models.is_empty()).then_some(models))
+    }
+
+    /// One mesh per material that holds every object at its coarsest level,
+    /// with the number of its vertices. None if they cannot be merged.
+    fn merge(
+        &mut self,
+        groups: &[FlatGroup],
+        spawned: &[Spawned],
+        objects: &[Transform],
+        data: &mut HashMap<AssetId<Mesh>, Option<Mesh>>,
+    ) -> Option<(usize, Vec<(Handle<Mesh>, Handle<StandardMaterial>)>)> {
+        let meshes = self.meshes.as_mut()?;
+        let mut sets: Vec<(Handle<StandardMaterial>, Vec<(AssetId<Mesh>, Transform)>)> = Vec::new();
+        let mut vertices = 0;
+        for (group, spawned) in groups.iter().zip(spawned) {
+            let level = match group.lod {
+                Some(_) => spawned.keep.trailing_zeros() as usize,
+                None => 0,
+            };
+            for (mesh, material, place) in group.levels.get(level)? {
+                let id = mesh.id();
+                let template = data.entry(id).or_insert_with(|| {
+                    level_data(&self.cache, meshes, &self.lod_meshes, &self.server, id)
+                        .and_then(mergeable)
+                });
+                vertices += template.as_ref()?.count_vertices() * objects.len();
+                match sets
+                    .iter_mut()
+                    .find(|(known, _)| known.id() == material.id())
+                {
+                    Some((_, parts)) => parts.push((id, *place)),
+                    None => sets.push((material.clone(), vec![(id, *place)])),
+                }
+            }
+        }
+        if vertices == 0 || vertices > MERGE_VERTICES {
+            return None;
+        }
+        let mut built = Vec::with_capacity(sets.len());
+        for (material, parts) in sets {
+            let sources: Vec<&Mesh> = parts
+                .iter()
+                .map(|(id, _)| data.get(id)?.as_ref())
+                .collect::<Option<_>>()?;
+            // merging needs the same attributes in every mesh
+            let shared: Vec<MeshVertexAttributeId> = sources[0]
+                .attributes()
+                .map(|(attribute, _)| attribute.id)
+                .filter(|id| sources.iter().all(|mesh| mesh.contains_attribute(*id)))
+                .collect();
+            let templates: Vec<Mesh> = sources
+                .into_iter()
+                .map(|source| {
+                    let mut mesh = source.clone();
+                    let extra: Vec<MeshVertexAttributeId> = mesh
+                        .attributes()
+                        .map(|(attribute, _)| attribute.id)
+                        .filter(|id| !shared.contains(id))
+                        .collect();
+                    for id in extra {
+                        mesh.remove_attribute(id);
+                    }
+                    mesh
+                })
+                .collect();
+            let mut whole: Option<Mesh> = None;
+            for object in objects {
+                for (template, (_, place)) in templates.iter().zip(&parts) {
+                    let piece = template.clone().transformed_by(*object * *place);
+                    match &mut whole {
+                        Some(whole) => whole.merge(&piece).ok()?,
+                        None => whole = Some(piece),
+                    }
+                }
+            }
+            let mut whole = whole?;
+            whole.asset_usage = match self.settings.keep_mesh_data {
+                true => RenderAssetUsages::default(),
+                false => RenderAssetUsages::RENDER_WORLD,
+            };
+            built.push((whole, material));
+        }
+        let built = built
+            .into_iter()
+            .map(|(mesh, material)| (meshes.add(mesh), material))
+            .collect();
+        Some((vertices, built))
     }
 
     /// A source that failed to load is spawned as it is, others are waited for.
@@ -931,12 +1277,11 @@ fn place_scatter(
             }
             let scatter = &mut *scatter;
             scatter.sizes = None;
-            // which meshes an object has depends on where it stands
-            if matches!(scatter.flat, Some(Flat::Levels(_))) {
-                scatter.clear(commands);
-                scatter.objects = objects;
-                continue;
-            }
+            // which levels an object is drawn with depends on where it stands
+            scatter.band_at = None;
+            scatter.done = false;
+            scatter.unmergeable = false;
+            scatter.merged_stale = !scatter.merged.is_empty();
             // objects of a kind are all alike, so the spawned ones only move
             let kept = scatter.live.len().min(objects.len());
             for entity in scatter.live.drain(kept..) {
@@ -944,11 +1289,33 @@ fn place_scatter(
             }
             for (index, entity) in scatter.live.iter().enumerate() {
                 if scatter.objects[index] != objects[index] {
-                    let transform = scatter
-                        .flat
-                        .as_ref()
-                        .map_or(objects[index], |flat| flat.root(objects[index]));
-                    commands.entity(*entity).insert(transform);
+                    commands.entity(*entity).try_insert(objects[index]);
+                }
+            }
+            if let Some(Flat::Groups(groups)) = &scatter.flat {
+                for (group, spawned) in groups.iter().zip(&mut scatter.groups) {
+                    for (crowd, parts) in spawned.crowds.iter_mut().zip(&group.levels) {
+                        let Some(crowd) = crowd else {
+                            continue;
+                        };
+                        let kept = crowd.spawned.min(objects.len());
+                        for entity in crowd.pieces.drain(kept * parts.len()..) {
+                            commands.entity(entity).try_despawn();
+                        }
+                        crowd.spawned = kept;
+                        crowd.tuned = crowd.tuned.min(kept);
+                        for (index, object) in objects.iter().enumerate().take(kept) {
+                            if scatter.objects[index] == *object {
+                                continue;
+                            }
+                            // its size decides where it switches levels
+                            crowd.tuned = crowd.tuned.min(index);
+                            let pieces = &crowd.pieces[index * parts.len()..];
+                            for (part, entity) in parts.iter().zip(pieces) {
+                                commands.entity(*entity).try_insert(*object * part.2);
+                            }
+                        }
+                    }
                 }
             }
             scatter.objects = objects;
@@ -1337,11 +1704,6 @@ mod tests {
         let parts = flat_scene(&world).unwrap();
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].2.translation, Vec3::new(1.0, 2.0, 0.0));
-        let flat = Flat::Parts(parts);
-        assert_eq!(
-            flat.root(Transform::from_xyz(0.0, 0.0, 5.0)).translation,
-            Vec3::new(1.0, 2.0, 5.0)
-        );
 
         world.spawn(PointLight::default());
         assert!(flat_scene(&world).is_none());
