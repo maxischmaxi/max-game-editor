@@ -1,7 +1,7 @@
 use bevy_math::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::{Document, DocumentKind, EntityDef, EntityId, Rgba, TerrainDef};
+use crate::{Document, DocumentKind, EntityDef, EntityId, Rgba, SkyDef, TerrainDef};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum MapKind {
@@ -40,6 +40,9 @@ pub struct MapDef {
     pub entities: Vec<EntityDef>,
     #[serde(default)]
     pub terrain: Option<TerrainDef>,
+    /// Sky and day night cycle, none keeps the plain clear color.
+    #[serde(default)]
+    pub sky: Option<SkyDef>,
 }
 
 impl MapDef {

@@ -189,6 +189,7 @@ fn write_world(name: &str, source: Source) -> PathBuf {
             }],
             ..Default::default()
         }),
+        sky: None,
     };
     write(&root, "maps/level.map.ron", map.to_ron().unwrap());
     let world = WorldDef {

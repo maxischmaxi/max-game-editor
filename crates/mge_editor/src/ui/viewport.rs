@@ -25,8 +25,10 @@ pub fn overlay(ctx: &egui::Context, editor: &mut Editor) {
     }
     turning(ctx, &painter, editor);
     hud(ctx, &painter, rect, editor);
-    if editor.workspace == Workspace::Lod {
-        super::lod::distance_slider(ctx, rect, editor);
+    match editor.workspace {
+        Workspace::Lod => super::lod::distance_slider(ctx, rect, editor),
+        Workspace::Scene | Workspace::Terraform => super::sky::time_slider(ctx, rect, editor),
+        _ => {}
     }
 }
 

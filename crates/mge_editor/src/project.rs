@@ -14,7 +14,7 @@ use mge_format::{
     NamedRef, PrefabDef, References, Rgba, ShaderParam, TerrainDef, TerrainTile, TerrainTileRef,
     TransformDef, WorldDef,
 };
-use mge_runtime::{TEMPLATE_SHADER, terrain::TerrainField};
+use mge_runtime::{SKY_TEMPLATE_SHADER, TEMPLATE_SHADER, terrain::TerrainField};
 
 use crate::history::History;
 
@@ -729,6 +729,17 @@ impl Project {
             }],
             textures: Vec::new(),
         }))
+    }
+
+    /// Writes a new sky shader made from the template.
+    pub fn add_sky_shader(&mut self) -> Result<AssetRef> {
+        let shader = (1..)
+            .map(|n| format!("assets/shaders/sky_{n}.wesl"))
+            .find(|path| !self.root.join(path).exists())
+            .expect("a free shader name always exists");
+        write(&self.root.join(&shader), SKY_TEMPLATE_SHADER)?;
+        self.scan_assets();
+        Ok(AssetRef::new(shader))
     }
 
     /// Deletes a material and clears every reference to it.

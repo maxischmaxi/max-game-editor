@@ -94,6 +94,15 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         return;
     };
     let mut after = before.clone();
+    let moved = editor.sky().and_then(|sky| {
+        sky.bodies.iter().find(|body| {
+            matches!(body.light, mge_format::BodyLight::Linked { entity, .. } if entity == before.id)
+        })
+    });
+    if let Some(body) = moved {
+        let text = format!("Moved by \"{}\" of the sky, see the Sky panel", body.name);
+        ui.colored_label(theme::ACCENT, text);
+    }
     let model = before
         .components
         .iter()

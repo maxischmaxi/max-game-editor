@@ -1,5 +1,5 @@
 (
-    version: 2,
+    version: 4,
     data: (
         kind: D2,
         settings: (
@@ -595,5 +595,6 @@
             ),
         ],
         terrain: None,
+        sky: None,
     ),
 )

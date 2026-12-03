@@ -16,11 +16,11 @@ use bevy::{
 use bevy_egui::{EguiContexts, EguiTextureHandle};
 use mge_format::{
     BakedGeometry, BakedShape, ColliderDef, ColliderShape, ComponentDef, EntityDef, EntityId,
-    LightDef, LightKind, Rgba, ShapeOrigin, TerrainDef, TransformDef,
+    LightDef, LightKind, Rgba, ShapeOrigin, SkyDef, TerrainDef, TransformDef,
 };
 use mge_runtime::{
-    MapReady, MapRoot, MgeColliders, MgeEntity, MgeMap, MgeSystems, MgeTerrainTile,
-    MgeTilemapLayer, PrefabInstance, assets::Deps, terrain::MgeTerrain,
+    MapReady, MapRoot, MapSky, MapSkyShader, MgeColliders, MgeEntity, MgeMap, MgeSystems,
+    MgeTerrainTile, MgeTilemapLayer, PrefabInstance, TimeOfDay, assets::Deps, terrain::MgeTerrain,
 };
 
 use crate::{
@@ -68,6 +68,7 @@ pub fn plugin(app: &mut App) {
                 pick,
                 paint,
                 update_palette,
+                drive_clock,
                 draw_markers,
                 draw_colliders,
                 hold_offset_grip,
@@ -94,6 +95,7 @@ fn setup(mut commands: Commands, mut maps: ResMut<Assets<MgeMap>>) {
     let handle = maps.add(MgeMap {
         def: default(),
         deps: default(),
+        sky_shader: None,
     });
     let root = commands.spawn(MapRoot(handle.clone())).id();
     commands.insert_resource(Preview { handle, root });
@@ -126,6 +128,56 @@ fn terrain_deps(
         .iter()
         .map(|(coord, handle)| (*coord, handle.clone()))
         .collect();
+}
+
+/// Seconds a day takes while the clock of the viewport runs.
+const PLAY_SECONDS: f32 = 40.0;
+
+/// The shader of a sky with the textures it reads, from the project folder.
+fn sky_shader(sky: Option<&SkyDef>, server: &AssetServer) -> Option<MapSkyShader> {
+    let custom = sky?.shader.as_ref()?;
+    let path = |reference: &mge_format::AssetRef| {
+        AssetPath::from_path_buf(reference.as_str().into()).with_source(PROJECT_SOURCE)
+    };
+    Some(MapSkyShader {
+        shader: server.load(path(&custom.shader)),
+        textures: custom
+            .textures
+            .iter()
+            .map(|slot| server.load(path(&slot.texture)))
+            .collect(),
+    })
+}
+
+/// The viewport shows the sky at the hour of the editor, the clock of the
+/// runtime stands still.
+fn drive_clock(
+    time: Res<Time>,
+    mut editor: ResMut<Editor>,
+    mut clock: ResMut<TimeOfDay>,
+    mut shown: Local<Option<(Option<usize>, usize)>>,
+) {
+    let editor = editor.bypass_change_detection();
+    let document = (editor.active_prefab, editor.active_map);
+    if *shown != Some(document) {
+        *shown = Some(document);
+        editor.sky_playing = false;
+        editor.sky_day = 0;
+        if let Some(sky) = editor.sky() {
+            editor.sky_hour = sky.cycle.start_hour.rem_euclid(24.0);
+        }
+    }
+    if editor.sky_playing && editor.sky().is_some() {
+        let hour = editor.sky_hour + time.delta_secs() * 24.0 / PLAY_SECONDS;
+        if hour >= 24.0 {
+            editor.sky_day += 1;
+        }
+        editor.sky_hour = hour.rem_euclid(24.0);
+    }
+    if clock.hour != editor.sky_hour || clock.day != editor.sky_day {
+        clock.hour = editor.sky_hour;
+        clock.day = editor.sky_day;
+    }
 }
 
 /// Shortest time between two respawns of the map.
@@ -198,6 +250,22 @@ fn sync_preview(
             }
         }
     }
+    if std::mem::take(&mut editor.sky_changed) && sync != Sync::Rebuild {
+        // the sky is swapped in place, the map stays
+        let mut root = commands.entity(preview.root);
+        match editor.sky() {
+            Some(sky) => {
+                root.insert(MapSky(sky.clone()));
+                match sky_shader(Some(sky), &server) {
+                    Some(shader) => root.insert(shader),
+                    None => root.remove::<MapSkyShader>(),
+                };
+            }
+            None => {
+                root.remove::<(MapSky, MapSkyShader)>();
+            }
+        }
+    }
     let cells = std::mem::take(&mut editor.tile_cells);
     if sync != Sync::Rebuild {
         for (id, cell) in cells {
@@ -267,7 +335,12 @@ fn sync_preview(
             }
             // replacing the asset makes the runtime respawn the map
             if let Some(mut map) = maps.get_mut(&preview.handle) {
-                *map = MgeMap { def, deps };
+                let sky_shader = sky_shader(def.sky.as_ref(), &server);
+                *map = MgeMap {
+                    def,
+                    deps,
+                    sky_shader,
+                };
             }
         }
     }

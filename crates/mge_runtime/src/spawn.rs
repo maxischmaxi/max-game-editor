@@ -15,6 +15,7 @@ use crate::assets::{Deps, MgeMap, MgeMaterial, MgePrefab, MgeWorld, color_of};
 use crate::components::*;
 use crate::dof::MgeDepthOfField;
 use crate::lod::ModelLod;
+use crate::sky::{MapSky, MapSkyShader, SkyChild};
 use crate::terrain::{MgeTerrain, TerrainTileEntity};
 use crate::{ActiveWorld, MgeSettings};
 
@@ -545,6 +546,27 @@ pub(crate) fn spawn_maps(
                 settings: *map_settings,
             },
         ));
+        match map
+            .def
+            .sky
+            .as_ref()
+            .filter(|_| map.def.kind == mge_format::MapKind::D3)
+        {
+            Some(sky) => {
+                let mut root = spawner.commands.entity(entity);
+                root.insert(MapSky(sky.clone()));
+                match &map.sky_shader {
+                    Some(shader) => root.insert(shader.clone()),
+                    None => root.remove::<MapSkyShader>(),
+                };
+            }
+            None => {
+                spawner
+                    .commands
+                    .entity(entity)
+                    .remove::<(MapSky, MapSkyShader)>();
+            }
+        }
         spawner.commands.trigger(MapReady { entity });
     }
 }
@@ -632,12 +654,12 @@ pub(crate) fn respawn_modified(
     maps: Query<(Entity, &MapRoot), With<MgeSpawned>>,
     prefabs: Query<(Entity, &PrefabRoot), With<MgeSpawned>>,
     children: Query<&Children>,
-    terrain_tiles: Query<(), With<TerrainTileEntity>>,
+    kept: Query<(), Or<(With<TerrainTileEntity>, With<SkyChild>)>>,
 ) {
     let mut respawn = |entity: Entity| {
-        // terrain tiles are kept, they follow their own assets
+        // terrain tiles and the sky are kept, they follow their own data
         for &child in children.get(entity).into_iter().flatten() {
-            if !terrain_tiles.contains(child) {
+            if !kept.contains(child) {
                 commands.entity(child).despawn();
             }
         }

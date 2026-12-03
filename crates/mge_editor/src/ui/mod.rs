@@ -8,6 +8,7 @@ mod inspector;
 mod lod;
 mod material;
 mod settings;
+mod sky;
 mod terraform;
 mod viewport;
 
@@ -37,6 +38,7 @@ pub enum Tab {
     Viewport,
     Hierarchy,
     Inspector,
+    Sky,
     Assets,
     TerrainTools,
     TerrainLayers,
@@ -59,7 +61,8 @@ impl Default for Dock {
     fn default() -> Self {
         let mut state = DockState::new(vec![Tab::Viewport]);
         let surface = state.main_surface_mut();
-        let [center, _] = surface.split_right(NodeIndex::root(), 0.78, vec![Tab::Inspector]);
+        let [center, _] =
+            surface.split_right(NodeIndex::root(), 0.78, vec![Tab::Inspector, Tab::Sky]);
         let [center, _] = surface.split_left(center, 0.2, vec![Tab::Hierarchy]);
         surface.split_below(center, 0.78, vec![Tab::Assets]);
 
@@ -255,6 +258,7 @@ impl TabViewer for Tabs<'_> {
             Tab::Viewport => "Viewport",
             Tab::Hierarchy => "Hierarchy",
             Tab::Inspector => "Inspector",
+            Tab::Sky => "Sky",
             Tab::Assets => "Assets",
             Tab::TerrainTools => "Terrain",
             Tab::TerrainLayers => "Layers",
@@ -283,6 +287,7 @@ impl TabViewer for Tabs<'_> {
             }
             Tab::Hierarchy => hierarchy::ui(ui, self.editor),
             Tab::Inspector => inspector::ui(ui, self.editor),
+            Tab::Sky => sky::ui(ui, self.editor),
             Tab::Assets => assets::ui(ui, self.editor),
             Tab::TerrainTools => terraform::tools(ui, self.editor),
             Tab::TerrainLayers => terraform::layers(ui, self.editor),
@@ -626,6 +631,8 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoS
     ui.checkbox(&mut editor.show_lod, "Show Detail Levels");
     ui.checkbox(&mut editor.preview_dof, "Preview Depth of Field")
         .on_hover_text("Looks through the lens of the selected camera.");
+    ui.checkbox(&mut editor.sky_effects, "Sky Camera Effects")
+        .on_hover_text("Fog, hdr, bloom and tonemapping the sky of the map asks for.");
     ui.checkbox(&mut editor.show_messages, "Messages");
     ui.separator();
     if item(ui, editor.selection.is_some(), "Focus Selection", "F") {
@@ -1178,9 +1185,10 @@ mod tests {
             columns[1].push_id("inspector", |ui| inspector::ui(ui, editor));
             columns[2].push_id("assets", |ui| assets::ui(ui, editor));
         });
-        ui.columns(2, |columns| {
+        ui.columns(3, |columns| {
             columns[0].push_id("terrain tools", |ui| terraform::tools(ui, editor));
             columns[1].push_id("terrain layers", |ui| terraform::layers(ui, editor));
+            columns[2].push_id("sky", |ui| sky::ui(ui, editor));
         });
     }
 

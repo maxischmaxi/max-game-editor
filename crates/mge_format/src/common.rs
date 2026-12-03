@@ -41,6 +41,20 @@ impl Rgba {
     pub const fn rgb(r: f32, g: f32, b: f32) -> Self {
         Self([r, g, b, 1.0])
     }
+
+    /// Blend towards `other`, `t` of 0 keeps this color.
+    pub fn mix(self, other: Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        Self(std::array::from_fn(|i| {
+            self.0[i] + (other.0[i] - self.0[i]) * t
+        }))
+    }
+
+    /// Scales the color channels, alpha stays.
+    pub fn scaled(self, factor: f32) -> Self {
+        let [r, g, b, a] = self.0;
+        Self([r * factor, g * factor, b * factor, a])
+    }
 }
 
 impl Default for Rgba {

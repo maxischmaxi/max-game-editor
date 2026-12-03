@@ -16,6 +16,7 @@ use thiserror::Error;
 use crate::lod::MgeLod;
 use crate::paths::{resolve, world_root};
 use crate::shader_material::{MgeShaderExt, MgeShaderMaterial, TEXTURE_SLOTS};
+use crate::sky::MapSkyShader;
 
 /// Label of the `StandardMaterial` sub-asset inside a material document.
 pub const STANDARD_MATERIAL_LABEL: &str = "standard";
@@ -40,6 +41,8 @@ pub struct MgeWorld {
 pub struct MgeMap {
     pub def: MapDef,
     pub deps: Deps,
+    /// The shader of the sky, if the map has one of its own.
+    pub sky_shader: Option<MapSkyShader>,
 }
 
 /// A loaded prefab document.
@@ -374,7 +377,23 @@ impl AssetLoader for MgeMapLoader {
         if let Some(terrain) = &def.terrain {
             deps.add_terrain(terrain, &root, ctx);
         }
-        Ok(MgeMap { def, deps })
+        let sky_shader = def
+            .sky
+            .as_ref()
+            .and_then(|sky| sky.shader.as_ref())
+            .map(|custom| MapSkyShader {
+                shader: ctx.load(resolve(&root, &custom.shader)),
+                textures: custom
+                    .textures
+                    .iter()
+                    .map(|slot| ctx.load(resolve(&root, &slot.texture)))
+                    .collect(),
+            });
+        Ok(MgeMap {
+            def,
+            deps,
+            sky_shader,
+        })
     }
 
     fn extensions(&self) -> &[&str] {

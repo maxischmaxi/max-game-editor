@@ -198,8 +198,28 @@ fn island() -> (MapDef, Vec<(AssetRef, TerrainTile)>) {
         },
         entities: vec![sun],
         terrain: Some(terrain),
+        sky: Some(sky(SkyPreset::Aurora, EntityId(1), 16.0)),
     };
     (map, tiles)
+}
+
+/// A sky that moves the sun already in the map, with a short day to see it turn.
+fn sky(preset: SkyPreset, sun: EntityId, start_hour: f32) -> SkyDef {
+    let mut sky = SkyDef::preset(preset);
+    sky.cycle.start_hour = start_hour;
+    sky.cycle.day_minutes = 3.0;
+    if let Some(body) = sky
+        .bodies
+        .iter_mut()
+        .find(|body| body.kind() == SkyBodyKind::Sun)
+    {
+        body.light = BodyLight::Linked {
+            entity: sun,
+            dim: true,
+            tint: true,
+        };
+    }
+    sky
 }
 
 fn car_prefab() -> PrefabDef {
@@ -357,6 +377,10 @@ fn level() -> MapDef {
         },
         entities,
         terrain: None,
+        sky: Some(SkyDef {
+            clouds: Some(CloudsDef::default()),
+            ..sky(SkyPreset::MilkyWay, EntityId(2), 15.0)
+        }),
     }
 }
 
@@ -390,6 +414,7 @@ fn arena() -> MapDef {
     map.entities
         .retain(|entity| ["ground", "sun", "camera"].contains(&entity.name.as_str()));
     map.settings.clear_color = Rgba::rgb(0.25, 0.16, 0.3);
+    map.sky = Some(sky(SkyPreset::Universe, EntityId(2), 21.0));
     map.settings.ambient_brightness = 40.0;
     for index in 0..12 {
         let angle = index as f32 / 12.0 * TAU;
@@ -527,6 +552,7 @@ fn level_2d() -> MapDef {
         },
         entities,
         terrain: None,
+        sky: None,
     }
 }
 

@@ -104,6 +104,7 @@ fn sample_map() -> MapDef {
         settings: MapSettings::default(),
         entities: vec![ground, crate_box, car, sun, tiles],
         terrain: None,
+        sky: None,
     }
 }
 
@@ -243,11 +244,11 @@ fn older_binaries_load_while_their_layout_is_unchanged() {
     let old = with_version(meshes.to_bytes().unwrap(), 2);
     assert_eq!(LodMeshesDef::from_bytes(&old).unwrap(), meshes);
 
-    // Scatter kinds grew a field, so maps of version 2 no longer fit.
-    let old = with_version(sample_map().to_bytes().unwrap(), 2);
+    // Maps grew the sky, so maps of version 3 no longer fit.
+    let old = with_version(sample_map().to_bytes().unwrap(), 3);
     assert!(matches!(
         MapDef::from_bytes(&old),
-        Err(FormatError::Version { found: 2, .. })
+        Err(FormatError::Version { found: 3, .. })
     ));
     let old = with_version(sample_world().to_bytes().unwrap(), 1);
     assert!(matches!(
@@ -309,4 +310,53 @@ fn ron_without_the_new_fields_still_loads() {
     };
     assert_eq!(dof.focal_distance, 3.0);
     assert_eq!(dof.max_blur, 64.0);
+}
+
+#[test]
+fn skies_roundtrip() {
+    for preset in SkyPreset::ALL {
+        let mut map = sample_map();
+        let mut sky = SkyDef::preset(preset);
+        sky.bodies[0].light = BodyLight::Linked {
+            entity: EntityId(2),
+            dim: true,
+            tint: false,
+        };
+        sky.shader = Some(SkyShaderDef {
+            shader: "assets/shaders/sky.wesl".into(),
+            params: vec![ShaderParam {
+                name: "speed".into(),
+                value: Vec4::splat(2.0),
+            }],
+            textures: vec![ShaderTexture {
+                name: "stars".into(),
+                texture: "assets/stars.png".into(),
+            }],
+        });
+        map.sky = Some(sky);
+        roundtrip(&map);
+
+        let refs = map.refs();
+        assert!(refs.contains(&"assets/shaders/sky.wesl".into()));
+        assert!(refs.contains(&"assets/stars.png".into()));
+    }
+}
+
+#[test]
+fn maps_without_a_sky_still_load() {
+    let map = MapDef::from_ron("(version: 3, data: (entities: []))").unwrap();
+    assert_eq!(map.sky, None);
+
+    // A sky that names only a few fields takes the rest from the defaults.
+    let text = r#"(
+        version: 4,
+        data: (sky: Some((cycle: (day_minutes: 5.0), bodies: [(name: "sol")]))),
+    )"#;
+    let sky = MapDef::from_ron(text).unwrap().sky.unwrap();
+    assert_eq!(sky.cycle.day_minutes, 5.0);
+    assert_eq!(sky.cycle.sunrise, CycleDef::default().sunrise);
+    assert_eq!(sky.bodies.len(), 1);
+    assert_eq!(sky.bodies[0].name, "sol");
+    assert_eq!(sky.bodies[0].size, SkyBodyDef::sun().size);
+    assert_eq!(sky.stars, StarsDef::default());
 }

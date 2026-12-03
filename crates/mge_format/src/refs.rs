@@ -120,6 +120,12 @@ impl References for MapDef {
         if let Some(terrain) = &mut self.terrain {
             terrain.visit_refs(visit);
         }
+        if let Some(shader) = self.sky.as_mut().and_then(|sky| sky.shader.as_mut()) {
+            visit(&mut shader.shader);
+            for texture in &mut shader.textures {
+                visit(&mut texture.texture);
+            }
+        }
     }
 }
 

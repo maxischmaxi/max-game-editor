@@ -2,7 +2,7 @@
 
 use bevy::post_process::dof::DepthOfField;
 use bevy::{
-    camera::{CameraOutputMode, ScalingMode, Viewport, visibility::RenderLayers},
+    camera::{CameraOutputMode, Hdr, ScalingMode, Viewport, visibility::RenderLayers},
     dev_tools::infinite_grid::InfiniteGrid,
     gizmos::transform_gizmo::TransformGizmoCamera,
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
@@ -12,10 +12,12 @@ use bevy::{
 };
 use bevy_egui::PrimaryEguiContext;
 use mge_format::MapKind;
-use mge_runtime::DofSettings;
+use mge_runtime::{DofSettings, SkyCamera};
 
 use crate::{preview::LiveIndex, state::Editor, workspace::Workspace};
 
+/// Camera order bevy gives the overlay of the transform gizmo.
+const GIZMO_ORDER: isize = 1;
 /// Radians per pixel at a look sensitivity of one.
 const ORBIT_SPEED: f32 = 0.005;
 const ZOOM_SPEED: f32 = 0.12;
@@ -94,7 +96,7 @@ pub fn plugin(app: &mut App) {
             Update,
             (match_map_kind, fit_viewport, orbit, hold_pointer).chain(),
         )
-        .add_systems(Update, (show_grid, measure, preview_dof))
+        .add_systems(Update, (show_grid, measure, preview_dof, sky_effects))
         .add_systems(Update, keep_map_under_gizmo);
 }
 
@@ -217,6 +219,36 @@ fn preview_dof(
             commands.entity(entity).remove::<DepthOfField>();
         }
         (None, None) => {}
+    }
+}
+
+/// Lets the viewport take fog, hdr and bloom from the sky of the map.
+#[allow(clippy::type_complexity)]
+fn sky_effects(
+    mut commands: Commands,
+    editor: Res<Editor>,
+    viewport: Query<(Entity, Has<SkyCamera>, Has<Hdr>), (With<ViewportCamera>, With<Camera3d>)>,
+    overlays: Query<(Entity, &Camera, Has<Hdr>), (With<Camera3d>, Without<ViewportCamera>)>,
+) {
+    let Ok((entity, follows, hdr)) = viewport.single() else {
+        return;
+    };
+    let wanted = editor.sky_effects && !editor.staging();
+    if wanted && !follows {
+        commands.entity(entity).insert(SkyCamera::default());
+    } else if !wanted && follows {
+        commands.entity(entity).remove::<SkyCamera>();
+    }
+    // the overlay of the transform gizmo shares the picture of the viewport
+    // only while both draw in the same format
+    for (overlay, camera, overlay_hdr) in &overlays {
+        if camera.order != GIZMO_ORDER || overlay_hdr == hdr {
+            continue;
+        }
+        match hdr {
+            true => commands.entity(overlay).insert(Hdr),
+            false => commands.entity(overlay).remove::<Hdr>(),
+        };
     }
 }
 

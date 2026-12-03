@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use bevy::math::IVec2;
 use mge_format::{
     AssetRef, ColliderShape, ComponentDef, EntityDef, EntityId, MapDef, MapSettings, MaterialDef,
-    References, TerrainDef,
+    References, SkyDef, TerrainDef,
 };
 use mge_runtime::terrain::{TerrainField, TerrainPatch};
 
@@ -37,6 +37,11 @@ pub enum Edit {
         before: Option<Box<TerrainDef>>,
         after: Option<Box<TerrainDef>>,
     },
+    /// The sky of the map, `None` is no sky.
+    Sky {
+        before: Option<Box<SkyDef>>,
+        after: Option<Box<SkyDef>>,
+    },
     /// Heights, weights, holes and objects of the touched tiles.
     Terrain(TerrainPatch),
     /// Tiles of a layer as cell, tile before and tile after. A stroke stays this
@@ -61,6 +66,7 @@ impl Edit {
             }
             Edit::Settings { after, .. } => map.settings = *after,
             Edit::TerrainDef { after, .. } => map.terrain = after.as_deref().cloned(),
+            Edit::Sky { after, .. } => map.sky = after.as_deref().cloned(),
             Edit::Terrain(patch) => field.apply(patch),
             Edit::Tiles { entity, cells } => {
                 let cells = cells.iter().map(|(cell, _, after)| (*cell, *after));
@@ -84,6 +90,7 @@ impl Edit {
             }
             Edit::Settings { before, .. } => map.settings = *before,
             Edit::TerrainDef { before, .. } => map.terrain = before.as_deref().cloned(),
+            Edit::Sky { before, .. } => map.sky = before.as_deref().cloned(),
             Edit::Terrain(patch) => field.revert(patch),
             Edit::Tiles { entity, cells } => {
                 let cells = cells.iter().rev().map(|(cell, before, _)| (*cell, *before));
@@ -148,6 +155,15 @@ impl Edit {
         }
     }
 
+    /// True if nothing but the sky changes, the preview swaps it in place.
+    pub fn sky_only(&self) -> bool {
+        match self {
+            Edit::Sky { .. } => true,
+            Edit::Group(edits) => edits.iter().all(Edit::sky_only),
+            _ => false,
+        }
+    }
+
     /// Tiles the edit touches.
     pub fn tiles(&self, found: &mut Vec<IVec2>) {
         match self {
@@ -169,6 +185,18 @@ impl Edit {
             Edit::TerrainDef { before, after } => {
                 for def in [before, after].into_iter().flatten() {
                     def.visit_refs(visit);
+                }
+            }
+            Edit::Sky { before, after } => {
+                for shader in [before, after]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|sky| sky.shader.as_mut())
+                {
+                    visit(&mut shader.shader);
+                    for texture in &mut shader.textures {
+                        visit(&mut texture.texture);
+                    }
                 }
             }
             Edit::Group(edits) => edits.iter_mut().for_each(|edit| edit.visit_refs(visit)),
@@ -265,6 +293,17 @@ impl History {
                     after: last_after, ..
                 }),
             ) => {
+                *last_after = after.clone();
+                true
+            }
+            // adding and removing the sky stay steps of their own
+            (
+                Edit::Sky { after, .. },
+                Some(Edit::Sky {
+                    before: Some(_),
+                    after: last_after @ Some(_),
+                }),
+            ) if after.is_some() => {
                 *last_after = after.clone();
                 true
             }

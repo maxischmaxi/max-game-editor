@@ -90,6 +90,7 @@ fn level() -> MapDef {
         settings: MapSettings::default(),
         entities: vec![ground, lamp, crate_a, crate_b, sign],
         terrain: None,
+        sky: None,
     }
 }
 

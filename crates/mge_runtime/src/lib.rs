@@ -74,6 +74,33 @@
 //!     // dof.enabled = false removes the effect, it then costs nothing
 //! }
 //! ```
+//!
+//! # Sky and time of day
+//!
+//! A 3d map with a sky set up in the editor carries [`MapSky`] on its root. The
+//! runtime draws it, moves suns and moons, drives their lights, the ambient
+//! light and, if the map asks for it, fog, hdr, bloom and tonemapping of the
+//! cameras. [`TimeOfDay`] is the clock, [`SkyStatus`] what the sky looks like
+//! right now:
+//!
+//! ```ignore
+//! fn clock(mut time: ResMut<TimeOfDay>, status: Res<SkyStatus>) {
+//!     time.hour = 21.5; // jump to the evening
+//!     time.speed = 4.0; // four times as fast as the map says
+//!     time.paused = true; // or drive `hour` yourself
+//!     let night = status.state.day_factor < 0.1;
+//! }
+//! ```
+//!
+//! Every part can be taken over. [`SkyConfig`] in [`MgePlugin`] switches the
+//! sky, the clock, the lights or the ambient light off, [`SkyCameraSettings`]
+//! the camera effects. A camera with [`NoSkyCamera`] is never touched, what a
+//! camera already has is never overwritten. Change or insert [`MapSky`] at
+//! runtime to swap the sky, remove it to have none.
+//!
+//! To draw the sky yourself put [`MapSkyShader`] on the root of the map, or
+//! pick a shader in the editor. It replaces only the fragment stage and gets
+//! everything the built in sky gets, start from [`SKY_TEMPLATE_SHADER`].
 
 pub use mge_format as format;
 
@@ -88,6 +115,7 @@ mod physics2d;
 #[cfg(feature = "avian3d")]
 mod physics3d;
 pub mod shader_material;
+mod sky;
 mod spawn;
 pub mod terrain;
 pub mod texture;
@@ -105,6 +133,11 @@ pub use lod::{
     MgeLod, MgeLodMeshes, ModelLod,
 };
 pub use shader_material::{MgeShaderExt, MgeShaderMaterial, TEMPLATE_SHADER};
+pub use sky::{
+    MapSky, MapSkyShader, MgeSkyMaterial, NoSkyCamera, SKY_TEMPLATE_SHADER, SkyBodyUniform,
+    SkyCamera, SkyCameraSettings, SkyConfig, SkyMoon, SkyStatus, SkySun, SkySystems, SkyUniform,
+    TimeOfDay,
+};
 pub use spawn::{MeshCache, patch_entity, shape_mesh, with_overrides};
 
 pub mod prelude {
@@ -113,6 +146,10 @@ pub mod prelude {
     pub use crate::dof::{DofSettings, MgeDepthOfField};
     pub use crate::lod::{
         LodBias, LodCopyOf, LodCrossfade, LodLevel, LodOf, LodOverride, LodSettings, ModelLod,
+    };
+    pub use crate::sky::{
+        MapSky, MapSkyShader, NoSkyCamera, SkyCamera, SkyCameraSettings, SkyConfig, SkyMoon,
+        SkyStatus, SkySun, SkySystems, TimeOfDay,
     };
     pub use crate::terrain::{
         MgeTerrain, MgeTerrainCollider, Terrain, TerrainTileEntity, TerrainTiles,
@@ -149,6 +186,8 @@ pub struct MgePlugin {
     pub lod: LodSettings,
     /// Depth of field of cameras, later changed through the [`DofSettings`] resource.
     pub depth_of_field: DofSettings,
+    /// Sky and day night cycle, later changed through the [`SkyConfig`] resource.
+    pub sky: SkyConfig,
 }
 
 static ANISOTROPY: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(16);
@@ -179,6 +218,7 @@ impl Default for MgePlugin {
             fast_materials: false,
             lod: LodSettings::default(),
             depth_of_field: DofSettings::default(),
+            sky: SkyConfig::default(),
         }
     }
 }
@@ -199,6 +239,7 @@ impl Plugin for MgePlugin {
         // needs the renderer, headless apps only get the asset type
         bevy::asset::embedded_asset!(app, "surface.wesl");
         bevy::asset::embedded_asset!(app, "terrain.wesl");
+        bevy::asset::embedded_asset!(app, "sky/sky.wesl");
         let rendered = app.is_plugin_added::<bevy::pbr::PbrPlugin>();
         if rendered {
             app.add_plugins(MaterialPlugin::<MgeShaderMaterial>::default());
@@ -240,9 +281,11 @@ impl Plugin for MgePlugin {
         lod::plugin(app, self.lod.clone());
         tilemap::plugin(app);
         terrain::sync::plugin(app);
+        sky::plugin(app, self.sky.clone());
         if rendered {
             dof::plugin(app, self.depth_of_field.clone());
             terrain::material::plugin(app);
+            sky::material::plugin(app);
         }
         #[cfg(feature = "avian2d")]
         physics2d::plugin(app);

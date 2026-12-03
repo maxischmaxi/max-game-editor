@@ -160,6 +160,7 @@ fn write_map(
         settings: MapSettings::default(),
         entities,
         terrain: None,
+        sky: None,
     };
     write(&root, "maps/level.map.ron", map.to_ron().unwrap());
 

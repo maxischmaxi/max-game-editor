@@ -105,6 +105,16 @@ fn main() {
                 keep_mesh_data: true,
                 ..default()
             },
+            // the time slider of the viewport sets the hour
+            sky: mge_runtime::SkyConfig {
+                advance_time: false,
+                // only the viewport, not the cameras that bake or draw overlays
+                cameras: mge_runtime::SkyCameraSettings {
+                    all_cameras: false,
+                    ..default()
+                },
+                ..default()
+            },
             ..default()
         },
     ))

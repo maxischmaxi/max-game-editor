@@ -5,8 +5,9 @@ use std::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy_egui::egui;
 use mge_format::{
-    AssetRef, CameraDef, ColliderDef, ComponentDef, DepthOfFieldDef, EntityDef, EntityId, MapKind,
-    MapSettings, MaterialDef, PrefabInstanceDef, TerrainDef, TilemapLayerDef, next_entity_id,
+    AssetRef, BodyLight, CameraDef, ColliderDef, ComponentDef, DepthOfFieldDef, EntityDef,
+    EntityId, MapKind, MapSettings, MaterialDef, PrefabInstanceDef, SkyBodyKind, SkyDef,
+    TerrainDef, TilemapLayerDef, next_entity_id,
 };
 use mge_runtime::terrain::{TerrainField, brush};
 
@@ -54,6 +55,8 @@ pub struct Editor {
     pub show_lod: bool,
     /// Looks through the selected camera's lens: its depth of field and field of view.
     pub preview_dof: bool,
+    /// Fog, hdr and bloom of the sky in the viewport.
+    pub sky_effects: bool,
     /// Tile the brush places, `None` while tiles are not painted.
     pub tile_brush: Option<u16>,
     pub palette: Option<Palette>,
@@ -65,6 +68,14 @@ pub struct Editor {
     pub tile_cells: Vec<(EntityId, IVec2)>,
     /// The terrain of the preview has to be set up again, its tiles stay.
     pub terrain_changed: bool,
+    /// The sky of the preview has to follow the document.
+    pub sky_changed: bool,
+    /// Hour the viewport shows the sky at, not part of the document.
+    pub sky_hour: f32,
+    /// Day the viewport shows the sky at, moves the moons and their phases.
+    pub sky_day: u32,
+    /// The clock of the viewport runs.
+    pub sky_playing: bool,
     pub workspace: Workspace,
     pub terraform: Terraform,
     pub collider: ColliderState,
@@ -297,6 +308,7 @@ impl Editor {
             show_colliders: true,
             show_lod: false,
             preview_dof: false,
+            sky_effects: true,
             tile_brush: None,
             palette: None,
             selection: None,
@@ -304,6 +316,10 @@ impl Editor {
             patched: Vec::new(),
             tile_cells: Vec::new(),
             terrain_changed: false,
+            sky_changed: false,
+            sky_hour: 12.0,
+            sky_day: 0,
+            sky_playing: false,
             status: String::new(),
             messages: Vec::new(),
             show_messages: false,
@@ -650,6 +666,10 @@ impl Editor {
             self.terrain_changed = true;
             return;
         }
+        if edit.sky_only() {
+            self.sky_changed = true;
+            return;
+        }
         if let Edit::Tiles { entity, cells } = edit {
             // the spawned layer gets the same cells, a stroke must not respawn the map
             let cells = cells.iter().map(|(cell, ..)| (*entity, *cell));
@@ -877,6 +897,52 @@ impl Editor {
             };
             self.apply(edit, coalesce);
         }
+    }
+
+    pub fn sky(&self) -> Option<&SkyDef> {
+        self.map().def.sky.as_ref()
+    }
+
+    /// Only maps in 3d have a sky.
+    pub fn sky_allowed(&self) -> bool {
+        self.active_prefab.is_none() && self.map().def.kind == MapKind::D3
+    }
+
+    /// Changes, adds or removes the sky of the map.
+    pub fn set_sky(&mut self, after: Option<SkyDef>, coalesce: bool) {
+        if !self.sky_allowed() || self.sky() == after.as_ref() {
+            return;
+        }
+        let edit = Edit::Sky {
+            before: self.sky().cloned().map(Box::new),
+            after: after.map(Box::new),
+        };
+        self.apply(edit, coalesce);
+    }
+
+    /// Gives the map a sky. A sun that is already placed keeps lighting the
+    /// map, the first sun of the sky moves it from then on.
+    pub fn create_sky(&mut self, mut sky: SkyDef) {
+        let placed = self
+            .map()
+            .def
+            .entities
+            .iter()
+            .find(|entity| mge_format::is_directional(&entity.components))
+            .map(|entity| entity.id);
+        let sun = sky
+            .bodies
+            .iter_mut()
+            .find(|body| body.kind() == SkyBodyKind::Sun);
+        if let (Some(entity), Some(sun)) = (placed, sun) {
+            sun.light = BodyLight::Linked {
+                entity,
+                dim: true,
+                tint: true,
+            };
+        }
+        self.sky_hour = sky.cycle.start_hour.rem_euclid(24.0);
+        self.set_sky(Some(sky), false);
     }
 
     /// Gives the map a terrain with one flat tile around the origin.
@@ -1385,6 +1451,45 @@ mod tests {
         );
         editor.undo();
         assert!(editor.field().is_hole_at(center));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_sky_is_edited_undone_and_saved_without_a_rebuild() {
+        let (root, mut editor) = scratch("sky");
+        assert!(editor.sky_allowed() && editor.sky().is_none());
+        editor.sync = Sync::None;
+
+        editor.create_sky(SkyDef::default());
+        // the sun that came with the map is moved, not doubled
+        let sky = editor.sky().unwrap().clone();
+        assert!(matches!(sky.bodies[0].light, BodyLight::Linked { .. }));
+        assert!(sky.problems(&editor.map().def).is_empty());
+        assert_eq!(editor.sky_hour, sky.cycle.start_hour);
+        assert!(editor.sky_changed && editor.sync == Sync::None);
+
+        // dragging a value is one step
+        for density in [0.6, 0.7, 0.8] {
+            let mut after = editor.sky().unwrap().clone();
+            after.stars.density = density;
+            editor.set_sky(Some(after), true);
+        }
+        assert_eq!(editor.sky().unwrap().stars.density, 0.8);
+        editor.undo();
+        assert_eq!(editor.sky(), Some(&sky));
+        editor.undo();
+        assert!(editor.sky().is_none());
+        editor.redo();
+        editor.redo();
+        assert_eq!(editor.sky().unwrap().stars.density, 0.8);
+        assert_eq!(editor.sync, Sync::None);
+
+        editor.save();
+        let reopened = Project::open(&root).unwrap();
+        assert_eq!(reopened.maps[0].def.sky.as_ref(), editor.sky());
+
+        editor.set_sky(None, false);
+        assert!(editor.sky().is_none());
         let _ = std::fs::remove_dir_all(root);
     }
 
