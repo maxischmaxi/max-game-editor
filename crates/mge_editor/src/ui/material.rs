@@ -230,7 +230,7 @@ fn standard_ui(
             }
             if detail.normal_texture.is_some() {
                 row(ui, "normal strength", |ui| {
-                    ui.add(egui::Slider::new(&mut detail.normal_strength, 0.0..=2.0));
+                    ui.add(theme::Slider::new(&mut detail.normal_strength, 0.0..=2.0));
                 });
             }
             row(ui, "fade distance", |ui| {
@@ -254,7 +254,7 @@ fn standard_ui(
         });
         if variation.stochastic {
             row(ui, "patch size", |ui| {
-                ui.add(egui::Slider::new(&mut variation.patch_size, 0.05..=4.0).logarithmic(true))
+                ui.add(theme::Slider::new(&mut variation.patch_size, 0.05..=4.0).logarithmic(true))
                     .on_hover_text("Size of a patch in tiles");
             });
             row(ui, "blend sharpness", |ui| {
@@ -262,13 +262,15 @@ fn standard_ui(
             });
         }
         row(ui, "macro strength", |ui| {
-            ui.add(egui::Slider::new(&mut variation.macro_strength, 0.0..=1.0))
+            ui.add(theme::Slider::new(&mut variation.macro_strength, 0.0..=1.0))
                 .on_hover_text("Large patches of different brightness, seen from far away");
         });
         if variation.macro_strength > 0.0 {
             row(ui, "macro size", |ui| {
-                ui.add(egui::Slider::new(&mut variation.macro_size, 0.5..=100.0).logarithmic(true))
-                    .on_hover_text("Size of the brightness patches in world units");
+                ui.add(
+                    theme::Slider::new(&mut variation.macro_size, 0.5..=100.0).logarithmic(true),
+                )
+                .on_hover_text("Size of the brightness patches in world units");
             });
         }
     });
@@ -361,5 +363,5 @@ fn custom_ui(ui: &mut egui::Ui, material: &mut CustomMaterialDef, catalog: &Cata
 }
 
 fn unit(ui: &mut egui::Ui, value: &mut f32) {
-    ui.add(egui::Slider::new(value, 0.0..=1.0));
+    ui.add(theme::Slider::new(value, 0.0..=1.0));
 }

@@ -1,7 +1,7 @@
 //! A world project on disk: the manifest plus its map documents.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     time::Instant,
@@ -401,6 +401,8 @@ pub struct Project {
     pub assets: Vec<String>,
     /// The same files by kind, the pickers read them every frame.
     pub kinds: AssetKinds,
+    /// Counts up whenever `assets` changed.
+    pub scans: u32,
     pub world_dirty: bool,
 }
 
@@ -481,6 +483,7 @@ impl Project {
             lods: Vec::new(),
             assets: Vec::new(),
             kinds: AssetKinds::default(),
+            scans: 0,
             world_dirty: false,
         };
         if project.maps.is_empty() {
@@ -513,6 +516,7 @@ impl Project {
             lods: Vec::new(),
             assets: Vec::new(),
             kinds: AssetKinds::default(),
+            scans: 0,
             world_dirty: true,
         };
         project.add_map(MapKind::D3);
@@ -798,6 +802,7 @@ impl Project {
         fs::remove_file(self.root.join(file))?;
         self.assets.retain(|other| other != file);
         self.kinds = AssetKinds::of(&self.assets);
+        self.scans = self.scans.wrapping_add(1);
         Ok(())
     }
 
@@ -995,6 +1000,23 @@ impl Project {
         Ok(())
     }
 
+    /// How often maps, prefabs and materials name each file.
+    pub fn usage(&self) -> HashMap<String, u32> {
+        let mut uses = HashMap::new();
+        let mut count = |refs: Vec<AssetRef>| {
+            for reference in refs {
+                *uses.entry(reference.0).or_insert(0) += 1;
+            }
+        };
+        for doc in self.maps.iter().chain(&self.prefabs) {
+            count(doc.def.refs());
+        }
+        for doc in &self.materials {
+            count(doc.def.refs());
+        }
+        uses
+    }
+
     /// Reads the list of files below `assets` again.
     pub fn scan_assets(&mut self) {
         let mut found = Vec::new();
@@ -1024,6 +1046,7 @@ impl Project {
             .partition(|file| file.ends_with(LOD_EXTENSION));
         self.assets = files;
         self.kinds = AssetKinds::of(&self.assets);
+        self.scans = self.scans.wrapping_add(1);
         for file in colliders {
             if self.colliders.iter().any(|doc| doc.path.as_str() == file) {
                 continue;

@@ -834,13 +834,18 @@ pub fn time_slider(ctx: &egui::Context, viewport: egui::Rect, editor: &mut Edito
                         theme::icon_toggle(ui, &mut editor.sky_playing, symbol, tip);
                         let whole = editor.sky_hour.floor();
                         let minutes = ((editor.sky_hour - whole) * 60.0).floor();
-                        ui.label(theme::strong(format!("{whole:02.0}:{minutes:02.0}")));
+                        // widths that change would move the track under the pointer
+                        steady(ui, 42.0, |ui| {
+                            ui.label(theme::strong(format!("{whole:02.0}:{minutes:02.0}")));
+                        });
                         let text = match (state.day_factor, state.twilight) {
                             (_, twilight) if twilight > 0.25 => "twilight",
                             (day, _) if day > 0.5 => "day",
                             _ => "night",
                         };
-                        ui.label(egui::RichText::new(text).color(theme::TEXT_WEAK));
+                        steady(ui, 56.0, |ui| {
+                            ui.label(egui::RichText::new(text).color(theme::TEXT_WEAK));
+                        });
                         if let Some(picked) = track(ui, &colors, editor.sky_hour) {
                             editor.sky_hour = picked;
                             editor.sky_playing = false;
@@ -886,6 +891,17 @@ fn track_colors(ctx: &egui::Context, sky: &SkyDef) -> std::sync::Arc<[egui::Colo
 }
 
 /// The day laid out in the colors of its sky, returns the hour that was picked.
+/// A place of a fixed width, whatever is shown in it.
+fn steady(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    let size = egui::vec2(width, ui.spacing().interact_size.y);
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.set_min_width(width);
+        ui.set_max_width(width);
+        add(ui);
+    });
+}
+
 fn track(ui: &mut egui::Ui, colors: &[egui::Color32], hour: f32) -> Option<f32> {
     let size = egui::vec2(ui.available_width(), TRACK_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
@@ -917,8 +933,26 @@ fn track(ui: &mut egui::Ui, colors: &[egui::Color32], hour: f32) -> Option<f32> 
         egui::Stroke::new(1.0, theme::BORDER),
         egui::StrokeKind::Inside,
     );
+    // dragged from far away the hour follows the pointer in finer steps
+    let store = egui::Id::new("sky track scrub");
+    if !response.is_pointer_button_down_on() {
+        ui.data_mut(|data| data.remove::<f32>(store));
+        return None;
+    }
     let at = response.interact_pointer_pos()?;
-    let share = ((at.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+    let away = (rect.top() - at.y).max(at.y - rect.bottom()).max(0.0);
+    let factor = theme::scrub_factor(away);
+    let travel = ui.input(|input| input.pointer.delta().x) / rect.width() * factor;
+    let fine = ui.data(|data| data.get_temp::<f32>(store));
+    let share = match fine {
+        Some(share) => share + travel,
+        None if factor < 1.0 => hour / 24.0 + travel,
+        None => (at.x - rect.left()) / rect.width(),
+    }
+    .clamp(0.0, 1.0);
+    if fine.is_some() || factor < 1.0 {
+        ui.data_mut(|data| data.insert_temp(store, share));
+    }
     // 24 would wrap to midnight of the next day
     Some((share * 24.0).min(23.999))
 }

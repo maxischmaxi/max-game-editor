@@ -283,7 +283,11 @@ impl TabViewer for Tabs<'_> {
                     Vec2::new(rect.min.x, rect.min.y),
                     Vec2::new(rect.max.x, rect.max.y),
                 ));
+                self.editor.viewport_scale = ui.ctx().pixels_per_point();
                 self.editor.viewport_hovered = response.contains_pointer();
+                if let Some(path) = response.dnd_release_payload::<assets::Dragged>() {
+                    self.editor.browser.dropped = Some(path.0.clone());
+                }
             }
             Tab::Hierarchy => hierarchy::ui(ui, self.editor),
             Tab::Inspector => inspector::ui(ui, self.editor),
@@ -317,7 +321,8 @@ impl TabViewer for Tabs<'_> {
     }
 
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
-        [*tab != Tab::Viewport; 2]
+        // these scroll their own parts
+        [!matches!(tab, Tab::Viewport | Tab::Assets | Tab::Hierarchy); 2]
     }
 
     fn closeable(&mut self, _tab: &mut Tab) -> bool {
@@ -380,8 +385,8 @@ fn shortcuts(
             (Some('s'), _) => editor.save(),
             _ if editor.staging() => {}
             (Some('v'), _) => editor.paste(),
-            (Some('d'), Some(id)) => editor.duplicate(id),
-            (Some('c'), Some(id)) => editor.copy(id),
+            (Some('d'), Some(_)) => editor.duplicate_all(&editor.chosen()),
+            (Some('c'), Some(_)) => editor.copy_all(&editor.chosen()),
             _ => {}
         }
         return;
@@ -415,10 +420,8 @@ fn shortcuts(
             }
         }
     } else {
-        if keys.just_pressed(KeyCode::Delete)
-            && let Some(id) = editor.selection
-        {
-            editor.delete(id);
+        if keys.just_pressed(KeyCode::Delete) && editor.selection.is_some() {
+            editor.delete_all(&editor.chosen());
         }
         if keys.just_pressed(KeyCode::Escape) {
             editor.sub_selection = None;
@@ -782,6 +785,7 @@ fn confirm_dialog(ctx: &egui::Context, editor: &mut Editor) {
         Doomed::Material(_) => "Meshes and sprites using it fall back to the default material.",
         Doomed::Prefab(_) => "Its file is removed from the project.",
         Doomed::File(_) => "The file is removed from the project folder.",
+        Doomed::Paths(_) => "Their files are removed from the project folder.",
     };
     let response = egui::Modal::new("confirm".into()).show(ctx, |ui| {
         ui.set_width(340.0);

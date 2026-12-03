@@ -23,8 +23,6 @@ use crate::{
 const PALETTE_TILE: f32 = 32.0;
 const PROPERTY_TYPE_WIDTH: f32 = 60.0;
 
-pub(super) use crate::project::is_model;
-
 /// Project files the pickers offer, by kind.
 pub(super) struct Catalog<'a> {
     pub materials: Vec<&'a str>,

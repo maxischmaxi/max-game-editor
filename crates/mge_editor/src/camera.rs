@@ -283,7 +283,7 @@ fn fit_viewport(
     let Some(rect) = editor.viewport else {
         return;
     };
-    let scale = window.scale_factor();
+    let scale = editor.viewport_scale;
     let limit = window.physical_size().as_vec2();
     let min = (rect.min * scale).clamp(Vec2::ZERO, limit);
     let max = (rect.max * scale).clamp(Vec2::ZERO, limit);

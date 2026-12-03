@@ -43,6 +43,12 @@ pub struct Settings {
     pub snap_scale: f32,
     /// Minutes between automatic saves, zero turns them off.
     pub autosave_minutes: u32,
+    /// The asset browser shows tiles instead of rows.
+    pub assets_grid: bool,
+    /// Edge of a tile in the asset browser.
+    pub assets_tile: f32,
+    pub assets_sort: crate::browse::Sort,
+    pub assets_descending: bool,
 }
 
 impl Default for Settings {
@@ -65,6 +71,10 @@ impl Default for Settings {
             snap_rotate: 15.0,
             snap_scale: 0.1,
             autosave_minutes: 0,
+            assets_grid: false,
+            assets_tile: 96.0,
+            assets_sort: crate::browse::Sort::Name,
+            assets_descending: false,
         }
     }
 }
@@ -113,6 +123,7 @@ impl Settings {
             .clamp(128, 1024)
             .next_power_of_two();
         self.snap_translate = self.snap_translate.clamp(0.001, 100.0);
+        self.assets_tile = self.assets_tile.clamp(64.0, 192.0);
         self.snap_rotate = self.snap_rotate.clamp(0.1, 180.0);
         self.snap_scale = self.snap_scale.clamp(0.001, 10.0);
         self.autosave_minutes = self.autosave_minutes.min(120);

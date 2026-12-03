@@ -1,6 +1,7 @@
 //! World editor. Usage: `mge_editor [project folder or world file]`, without
 //! a project the start window with the recent projects opens.
 
+mod browse;
 mod camera;
 mod collider;
 mod export;
@@ -12,11 +13,13 @@ mod launcher;
 mod lod;
 mod preview;
 mod project;
+mod quiet;
 mod recent;
 mod settings;
 mod state;
 mod terraform;
 mod theme;
+mod thumbnails;
 mod ui;
 mod workspace;
 
@@ -87,12 +90,17 @@ fn main() {
         AssetSourceBuilder::platform_default(&root, None),
     );
     app.add_plugins((
-        DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window { title, ..default() }),
-            // closing asks first when there are unsaved changes
-            close_when_requested: false,
-            ..default()
-        }),
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: Some(Window { title, ..default() }),
+                // closing asks first when there are unsaved changes
+                close_when_requested: false,
+                ..default()
+            })
+            .set(bevy::log::LogPlugin {
+                fmt_layer: quiet::layer,
+                ..default()
+            }),
         TransformGizmoPlugin,
         InfiniteGridPlugin,
         EguiPlugin::default(),
@@ -139,6 +147,7 @@ fn main() {
         impostor::plugin,
         export::plugin,
         settings::plugin,
+        thumbnails::plugin,
         ui::plugin,
     ))
     .run();

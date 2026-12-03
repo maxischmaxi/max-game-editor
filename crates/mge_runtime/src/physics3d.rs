@@ -95,6 +95,10 @@ fn add_rigid_body(
         LinearVelocity(def.initial_linear_velocity),
         AngularVelocity(def.initial_angular_velocity),
     ));
+    if !matches!(def.kind, BodyKind::Static) {
+        // physics runs in fixed steps, drawn in between it would stutter
+        entity.insert(TransformInterpolation);
+    }
     if let MassDef::Explicit(mass) = def.mass {
         // without NoAutoMass the collider masses would be added on top
         entity.insert((Mass(mass), NoAutoMass));

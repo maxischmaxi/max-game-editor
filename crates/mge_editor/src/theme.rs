@@ -1,5 +1,8 @@
 //! Look of the editor: colors, fonts and the custom controls built on them.
 
+use std::ops::RangeInclusive;
+
+use bevy_egui::egui::emath::Numeric;
 use bevy_egui::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Margin,
     Response, Sense, Stroke, TextStyle, Ui, Vec2, epaint::text::VariationCoords,
@@ -691,5 +694,171 @@ pub fn menu_item_enabled(ui: &mut Ui, enabled: bool, icon: &str, text: &str) -> 
 pub fn copy_item(ui: &mut Ui, text: &str, value: &str) {
     if menu_item(ui, icon::COPY, text) {
         ui.ctx().copy_text(value.to_owned());
+    }
+}
+
+/// Pointer distance to a slider up to which it follows the pointer one to one.
+const SCRUB_NEAR: f32 = 40.0;
+/// Distance beyond that after which the travel counts half.
+const SCRUB_FALLOFF: f32 = 50.0;
+const SCRUB_FINEST: f32 = 0.02;
+
+/// Share of the pointer travel a slider takes, less the further the pointer is away.
+pub fn scrub_factor(distance: f32) -> f32 {
+    (1.0 / (1.0 + (distance - SCRUB_NEAR).max(0.0) / SCRUB_FALLOFF)).max(SCRUB_FINEST)
+}
+
+/// The slider that is dragged from far away.
+#[derive(Clone, Copy)]
+struct Scrub {
+    owner: egui::Id,
+    /// Where the value is in its range, zero to one.
+    share: f64,
+    /// Height of the slider on screen.
+    line: f32,
+}
+
+/// The slider of egui, getting finer the further the pointer moves away while dragging.
+pub struct Slider<'a, N: Numeric> {
+    value: &'a mut N,
+    range: RangeInclusive<N>,
+    logarithmic: bool,
+    suffix: Option<String>,
+    decimals: Option<usize>,
+}
+
+impl<'a, N: Numeric> Slider<'a, N> {
+    pub fn new(value: &'a mut N, range: RangeInclusive<N>) -> Self {
+        Self {
+            value,
+            range,
+            logarithmic: false,
+            suffix: None,
+            decimals: None,
+        }
+    }
+
+    pub fn logarithmic(mut self, logarithmic: bool) -> Self {
+        self.logarithmic = logarithmic;
+        self
+    }
+
+    pub fn suffix(mut self, suffix: impl ToString) -> Self {
+        self.suffix = Some(suffix.to_string());
+        self
+    }
+
+    pub fn fixed_decimals(mut self, decimals: usize) -> Self {
+        self.decimals = Some(decimals);
+        self
+    }
+}
+
+impl<N: Numeric> egui::Widget for Slider<'_, N> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let key = ui.next_auto_id();
+        let store = egui::Id::new("slider scrub");
+        let (min, max) = (self.range.start().to_f64(), self.range.end().to_f64());
+        // a range from zero has no logarithm, far away it moves evenly
+        let curved = self.logarithmic && min > 0.0 && max > min;
+        let share_of = |value: f64| {
+            if curved {
+                (value / min).ln() / (max / min).ln()
+            } else if max > min {
+                (value - min) / (max - min)
+            } else {
+                0.0
+            }
+        };
+        let width = ui.spacing().slider_width.max(1.0);
+        let down = ui.input(|input| input.pointer.primary_down());
+        let mut scrub = ui
+            .data(|data| data.get_temp::<Scrub>(store))
+            .filter(|scrub| scrub.owner == key);
+        if scrub.is_some() && !down {
+            ui.data_mut(|data| data.remove::<Scrub>(store));
+            scrub = None;
+        }
+
+        let value = self.value;
+        let before = value.to_f64();
+        if let Some(scrub) = &mut scrub {
+            let (travel, at) =
+                ui.input(|input| (input.pointer.delta().x, input.pointer.latest_pos()));
+            let away = at.map_or(0.0, |at| (at.y - scrub.line).abs());
+            let step = f64::from(travel / width * scrub_factor(away));
+            scrub.share = (scrub.share + step).clamp(0.0, 1.0);
+            ui.data_mut(|data| data.insert_temp(store, *scrub));
+            let mut fine = if curved {
+                min * (max / min).powf(scrub.share)
+            } else {
+                min + (max - min) * scrub.share
+            };
+            if N::INTEGRAL {
+                fine = fine.round();
+            }
+            *value = N::from_f64(fine.clamp(min, max));
+        }
+
+        let fine = scrub.is_some();
+        let mut slider = egui::Slider::from_get_set(min..=max, |set| {
+            // far away the pointer of egui is not the one to follow
+            if let Some(set) = set
+                && !fine
+            {
+                *value = N::from_f64(set);
+            }
+            value.to_f64()
+        })
+        .logarithmic(self.logarithmic);
+        if N::INTEGRAL {
+            slider = slider.integer();
+        }
+        if let Some(suffix) = self.suffix {
+            slider = slider.suffix(suffix);
+        }
+        if let Some(decimals) = self.decimals {
+            slider = slider.fixed_decimals(decimals);
+        }
+        let mut response = ui.add(slider);
+
+        if fine {
+            if value.to_f64() != before {
+                response.mark_changed();
+            }
+        } else if down && response.dragged() {
+            let (origin, at) =
+                ui.input(|input| (input.pointer.press_origin(), input.pointer.latest_pos()));
+            // only the rail, the number next to it is dragged on its own
+            if let (Some(origin), Some(at)) = (origin, at)
+                && origin.x <= response.rect.left() + width
+            {
+                let line = response.rect.center().y;
+                if scrub_factor((at.y - line).abs()) < 1.0 {
+                    let share = share_of(value.to_f64()).clamp(0.0, 1.0);
+                    let scrub = Scrub {
+                        owner: key,
+                        share,
+                        line,
+                    };
+                    ui.data_mut(|data| data.insert_temp(store, scrub));
+                }
+            }
+        }
+        response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn far_away_a_slider_moves_less() {
+        assert_eq!(scrub_factor(0.0), 1.0);
+        assert_eq!(scrub_factor(SCRUB_NEAR), 1.0);
+        assert_eq!(scrub_factor(SCRUB_NEAR + SCRUB_FALLOFF), 0.5);
+        assert!(scrub_factor(300.0) < scrub_factor(150.0));
+        assert_eq!(scrub_factor(1.0e6), SCRUB_FINEST);
     }
 }

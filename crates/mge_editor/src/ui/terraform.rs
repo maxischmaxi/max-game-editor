@@ -1,7 +1,7 @@
 //! Panels of the terraform workspace: tools, brush, layers and objects.
 
 use bevy::math::IVec2;
-use bevy_egui::egui::{self, DragValue, Slider};
+use bevy_egui::egui::{self, DragValue};
 use mge_format::{
     AssetRef, LodAssetDef, MAX_TERRAIN_LAYERS, ScatterKindDef, TerrainDef, TerrainLayerDef,
 };
@@ -57,30 +57,33 @@ pub fn tools(ui: &mut egui::Ui, editor: &mut Editor) {
     let state = &mut editor.terraform;
     grid(ui, "brush", |ui| {
         row(ui, "radius", |ui| {
-            ui.add(Slider::new(&mut state.brush.radius, MIN_RADIUS..=MAX_RADIUS).logarithmic(true))
-                .on_hover_text("Ctrl and the mouse wheel, or [ and ]");
+            ui.add(
+                theme::Slider::new(&mut state.brush.radius, MIN_RADIUS..=MAX_RADIUS)
+                    .logarithmic(true),
+            )
+            .on_hover_text("Ctrl and the mouse wheel, or [ and ]");
         });
         row(ui, "strength", |ui| {
-            ui.add(Slider::new(&mut state.brush.strength, 0.01..=1.0))
+            ui.add(theme::Slider::new(&mut state.brush.strength, 0.01..=1.0))
                 .on_hover_text("Shift and the mouse wheel");
         });
         row(ui, "hardness", |ui| {
-            ui.add(Slider::new(&mut state.brush.hardness, 0.0..=1.0))
+            ui.add(theme::Slider::new(&mut state.brush.hardness, 0.0..=1.0))
                 .on_hover_text(
                     "Part of the radius that gets the full strength. Alt and the mouse wheel",
                 );
         });
         match state.tool {
             Tool::Noise => row(ui, "bump size", |ui| {
-                ui.add(Slider::new(&mut state.noise_scale, 1.0..=100.0).logarithmic(true));
+                ui.add(theme::Slider::new(&mut state.noise_scale, 1.0..=100.0).logarithmic(true));
             }),
             Tool::Erode => row(ui, "steepest slope", |ui| {
-                ui.add(Slider::new(&mut state.talus, 5.0..=80.0).suffix("°"))
+                ui.add(theme::Slider::new(&mut state.talus, 5.0..=80.0).suffix("°"))
                     .on_hover_text("Slopes steeper than this slide down");
             }),
             Tool::Scatter => {
                 row(ui, "density", |ui| {
-                    ui.add(Slider::new(&mut state.density, 0.1..=50.0).logarithmic(true))
+                    ui.add(theme::Slider::new(&mut state.density, 0.1..=50.0).logarithmic(true))
                         .on_hover_text("Objects per 100 square units");
                 });
             }
@@ -506,7 +509,7 @@ fn kind_ui(
             ui.checkbox(&mut kind.random_yaw, "");
         });
         row(ui, "follow slope", |ui| {
-            ui.add(Slider::new(&mut kind.align_to_normal, 0.0..=1.0))
+            ui.add(theme::Slider::new(&mut kind.align_to_normal, 0.0..=1.0))
                 .on_hover_text("0 stands upright, 1 leans with the ground");
         });
         row(ui, "visible up to", |ui| {

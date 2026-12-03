@@ -27,6 +27,8 @@ pub enum Edit {
     Add(Vec<EntityDef>),
     /// Removes entities, stored with their index in ascending order.
     Remove(Vec<(usize, EntityDef)>),
+    /// Puts entities at their index, in ascending order.
+    Insert(Vec<(usize, EntityDef)>),
     Settings {
         before: MapSettings,
         after: MapSettings,
@@ -64,6 +66,12 @@ impl Edit {
                     map.entities.remove(*index);
                 }
             }
+            Edit::Insert(entities) => {
+                for (index, entity) in entities {
+                    let index = (*index).min(map.entities.len());
+                    map.entities.insert(index, entity.clone());
+                }
+            }
             Edit::Settings { after, .. } => map.settings = *after,
             Edit::TerrainDef { after, .. } => map.terrain = after.as_deref().cloned(),
             Edit::Sky { after, .. } => map.sky = after.as_deref().cloned(),
@@ -86,6 +94,12 @@ impl Edit {
             Edit::Remove(entities) => {
                 for (index, entity) in entities {
                     map.entities.insert(*index, entity.clone());
+                }
+            }
+            Edit::Insert(entities) => {
+                for (index, _) in entities.iter().rev() {
+                    let index = (*index).min(map.entities.len() - 1);
+                    map.entities.remove(index);
                 }
             }
             Edit::Settings { before, .. } => map.settings = *before,
@@ -181,7 +195,9 @@ impl Edit {
                 after.visit_refs(visit);
             }
             Edit::Add(entities) => entities.iter_mut().for_each(|e| e.visit_refs(visit)),
-            Edit::Remove(entities) => entities.iter_mut().for_each(|(_, e)| e.visit_refs(visit)),
+            Edit::Remove(entities) | Edit::Insert(entities) => {
+                entities.iter_mut().for_each(|(_, e)| e.visit_refs(visit))
+            }
             Edit::TerrainDef { before, after } => {
                 for def in [before, after].into_iter().flatten() {
                     def.visit_refs(visit);

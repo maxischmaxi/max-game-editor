@@ -14,6 +14,8 @@
 //! [`MgeRigidBody`]. With the `avian3d` feature they are also turned into avian
 //! components, add avian's `PhysicsPlugins` yourself.
 //! Colliders without a rigid body stand still, like those with a static one.
+//! Moving bodies get avian's `TransformInterpolation`, so they are drawn
+//! smoothly between physics steps; `NoTransformEasing` turns that off.
 //!
 //! # Level of detail
 //!

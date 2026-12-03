@@ -1,7 +1,7 @@
 //! Panels of the collider workspace.
 
 use bevy::math::Vec3;
-use bevy_egui::egui::{self, DragValue, Slider};
+use bevy_egui::egui::{self, DragValue};
 use mge_format::{
     Algorithm, Axis, BakedGeometry, FitKind, ManualShape, PartRule, ShapeOrigin, VhacdDef,
     VoxelFill,
@@ -609,25 +609,25 @@ fn part_settings(ui: &mut egui::Ui, editor: &mut Editor, index: usize) {
         match &mut rule.algorithm {
             Algorithm::Decomposition(vhacd) => {
                 row(ui, "max hulls", |ui| {
-                    ui.add(Slider::new(&mut vhacd.max_hulls, 1..=64));
+                    ui.add(theme::Slider::new(&mut vhacd.max_hulls, 1..=64));
                 });
                 row(ui, "resolution", |ui| {
-                    ui.add(Slider::new(&mut vhacd.resolution, 8..=256));
+                    ui.add(theme::Slider::new(&mut vhacd.resolution, 8..=256));
                 });
                 row(ui, "concavity", |ui| {
-                    ui.add(Slider::new(&mut vhacd.concavity, 0.0..=0.2).logarithmic(true));
+                    ui.add(theme::Slider::new(&mut vhacd.concavity, 0.0..=0.2).logarithmic(true));
                 });
                 row(ui, "symmetry bias", |ui| {
-                    ui.add(Slider::new(&mut vhacd.alpha, 0.0..=1.0));
+                    ui.add(theme::Slider::new(&mut vhacd.alpha, 0.0..=1.0));
                 });
                 row(ui, "axis bias", |ui| {
-                    ui.add(Slider::new(&mut vhacd.beta, 0.0..=1.0));
+                    ui.add(theme::Slider::new(&mut vhacd.beta, 0.0..=1.0));
                 });
                 row(ui, "plane downsampling", |ui| {
-                    ui.add(Slider::new(&mut vhacd.plane_downsampling, 1..=16));
+                    ui.add(theme::Slider::new(&mut vhacd.plane_downsampling, 1..=16));
                 });
                 row(ui, "hull downsampling", |ui| {
-                    ui.add(Slider::new(&mut vhacd.hull_downsampling, 1..=16));
+                    ui.add(theme::Slider::new(&mut vhacd.hull_downsampling, 1..=16));
                 });
                 row(ui, "fill", |ui| fill_ui(ui, &mut vhacd.fill));
             }

@@ -37,7 +37,7 @@ pub fn window(ctx: &egui::Context, editor: &mut Editor, gizmo: &mut TransformGiz
             grid(ui, "camera", |ui| {
                 ui.label("Fly speed");
                 ui.add(
-                    egui::Slider::new(&mut s.fly_speed, 0.5..=500.0)
+                    theme::Slider::new(&mut s.fly_speed, 0.5..=500.0)
                         .logarithmic(true)
                         .suffix(" /s"),
                 )
@@ -45,7 +45,7 @@ pub fn window(ctx: &egui::Context, editor: &mut Editor, gizmo: &mut TransformGiz
                 ui.end_row();
                 slider(ui, "Shift factor", &mut s.fast_factor, 1.0..=20.0);
                 ui.label("Field of view");
-                ui.add(egui::Slider::new(&mut s.field_of_view, 20.0..=120.0).suffix("°"));
+                ui.add(theme::Slider::new(&mut s.field_of_view, 20.0..=120.0).suffix("°"));
                 ui.end_row();
             });
 
@@ -142,7 +142,7 @@ fn grid(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
 
 fn slider(ui: &mut egui::Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>) {
     ui.label(label);
-    ui.add(egui::Slider::new(value, range).fixed_decimals(2));
+    ui.add(theme::Slider::new(value, range).fixed_decimals(2));
     ui.end_row();
 }
 

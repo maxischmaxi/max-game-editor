@@ -17,6 +17,7 @@ bevy = { workspace = true, features = [
     "mesh_picking",
 ] }
 bevy_egui.workspace = true
+tracing = "0.1"
 egui_dock.workspace = true
 egui-phosphor.workspace = true
 rfd.workspace = true

@@ -1,4 +1,4 @@
-use bevy_egui::egui::{self, Slider};
+use bevy_egui::egui;
 use mge_format::{AssetRef, LodAssetDef, LodLevelDef, LodSource, SimplifyDef};
 
 use super::inspector::{drag, fill, grid, pick_required, readout, row};
@@ -467,8 +467,11 @@ pub fn settings(ui: &mut egui::Ui, editor: &mut Editor) {
                 if def.crossfade.enabled {
                     row(ui, "width", |ui| {
                         let mut percent = def.crossfade.width * 100.0;
-                        fill(ui, Slider::new(&mut percent, 1.0..=50.0).suffix(" %"))
-                            .on_hover_text("Length of the fade, as a share of the switch distance");
+                        fill(
+                            ui,
+                            theme::Slider::new(&mut percent, 1.0..=50.0).suffix(" %"),
+                        )
+                        .on_hover_text("Length of the fade, as a share of the switch distance");
                         def.crossfade.width = percent / 100.0;
                     });
                 }
@@ -554,13 +557,20 @@ fn level_ui(ui: &mut egui::Ui, level: &mut LodLevelDef, model: &AssetRef, models
             LodSource::Auto(rule) => {
                 row(ui, "triangles", |ui| {
                     let mut percent = rule.ratio * 100.0;
-                    fill(ui, Slider::new(&mut percent, 1.0..=100.0).suffix(" %"))
-                        .on_hover_text("Share of the triangles of the original this level keeps");
+                    fill(
+                        ui,
+                        theme::Slider::new(&mut percent, 1.0..=100.0).suffix(" %"),
+                    )
+                    .on_hover_text("Share of the triangles of the original this level keeps");
                     rule.ratio = percent / 100.0;
                 });
                 row(ui, "max error", |ui| {
                     let mut percent = rule.max_error * 100.0;
-                    fill(ui, Slider::new(&mut percent, 0.0..=100.0).suffix(" %")).on_hover_text(
+                    fill(
+                        ui,
+                        theme::Slider::new(&mut percent, 0.0..=100.0).suffix(" %"),
+                    )
+                    .on_hover_text(
                         "How far the surface may move, as a share of the size of the mesh. \
                              Fewer triangles are removed when this is reached first",
                     );
@@ -587,7 +597,7 @@ fn level_ui(ui: &mut egui::Ui, level: &mut LodLevelDef, model: &AssetRef, models
 /// Rows that set how an impostor is baked, they go into a grid.
 pub(super) fn impostor_setup_ui(ui: &mut egui::Ui, setup: &mut crate::impostor::Setup) {
     row(ui, "cards", |ui| {
-        ui.add(egui::Slider::new(
+        ui.add(theme::Slider::new(
             &mut setup.cards,
             1..=mge_lod::impostor::MAX_CARDS,
         ))

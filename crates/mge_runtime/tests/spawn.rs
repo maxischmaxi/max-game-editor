@@ -265,16 +265,21 @@ fn bridges_to_avian() {
     app.world_mut().commands().spawn_map("level");
     run_until(&mut app, |ready| ready.maps == 1);
 
-    // static collider without a rigid body
+    // a collider without a rigid body stands still
     let ground = find(&mut app, "ground")[0];
     assert!(app.world().get::<Collider>(ground).is_some());
-    assert!(app.world().get::<RigidBody>(ground).is_none());
+    assert_eq!(
+        app.world().get::<RigidBody>(ground),
+        Some(&RigidBody::Static)
+    );
+    assert!(app.world().get::<TransformInterpolation>(ground).is_none());
 
     let body = find(&mut app, "body")[0];
     assert_eq!(
         app.world().get::<RigidBody>(body),
         Some(&RigidBody::Dynamic)
     );
+    assert!(app.world().get::<TransformInterpolation>(body).is_some());
     assert_eq!(app.world().get::<Mass>(body).unwrap().0, 12.0);
     assert!(app.world().get::<NoAutoMass>(body).is_some());
     assert!(app.world().get::<Collider>(body).is_some());

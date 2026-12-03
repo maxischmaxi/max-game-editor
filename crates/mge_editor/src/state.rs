@@ -1,6 +1,6 @@
 //! Editor state: the open project, selection and all document mutations.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use bevy::prelude::*;
 use bevy_egui::egui;
@@ -61,6 +61,9 @@ pub struct Editor {
     pub tile_brush: Option<u16>,
     pub palette: Option<Palette>,
     pub selection: Option<EntityId>,
+    /// Entities picked along with the selection, only valid while it is one of them.
+    pub picked: BTreeSet<EntityId>,
+    pub outline: Outline,
     pub sync: Sync,
     /// Entities the preview patches in place on `Sync::Entities`.
     pub patched: Vec<EntityId>,
@@ -97,6 +100,8 @@ pub struct Editor {
     pub rename: Option<Rename>,
     /// Viewport tab in logical window coordinates.
     pub viewport: Option<Rect>,
+    /// Physical pixels in one unit of it, the zoom of the interface included.
+    pub viewport_scale: f32,
     pub viewport_hovered: bool,
     /// Set by the ui to make the camera frame the selection.
     pub focus_requested: bool,
@@ -114,6 +119,9 @@ pub struct Editor {
     pub selected_material: Option<usize>,
     /// Set by the ui to open the file or folder picker of the import.
     pub import_requested: Option<ImportPick>,
+    pub browser: crate::browse::Browser,
+    /// Pictures of image files, loaded as the panels ask for them.
+    pub thumbnails: crate::thumbnails::Thumbnails,
     /// Import waiting for the user to confirm it.
     pub import_plan: Option<Plan>,
     pub export_requested: bool,
@@ -175,6 +183,8 @@ pub enum Doomed {
     Material(usize),
     Prefab(usize),
     File(String),
+    /// Several things at once, named by their path in the project.
+    Paths(Vec<String>),
 }
 
 impl Editor {
@@ -201,6 +211,7 @@ impl Editor {
             Doomed::Material(index) => self.project.materials.get(*index).map(|m| m.name.clone()),
             Doomed::Prefab(index) => self.project.prefabs.get(*index).map(|p| p.name.clone()),
             Doomed::File(file) => Some(file.clone()),
+            Doomed::Paths(paths) => Some(format!("{} items", paths.len())),
         }
     }
 
@@ -210,6 +221,54 @@ impl Editor {
             return;
         };
         let result = match &doomed {
+            Doomed::Paths(paths) => {
+                let mut failed = Vec::new();
+                for path in paths {
+                    // an index only holds until the next one is removed
+                    let Some(one) = self.doomed_at(path) else {
+                        continue;
+                    };
+                    if let Err(error) = self.remove(&one) {
+                        failed.push(format!("{path} ({error})"));
+                    }
+                }
+                if failed.is_empty() {
+                    Ok(())
+                } else {
+                    Err(failed.join(", ").into())
+                }
+            }
+            one => self.remove(one),
+        };
+        self.sync = Sync::Rebuild;
+        self.status = match result {
+            Ok(()) => format!("deleted {name}"),
+            Err(error) => format!("could not delete {name}: {error}"),
+        };
+    }
+
+    /// What lives at `path`: a material, a prefab or a plain file.
+    pub fn doomed_at(&self, path: &str) -> Option<Doomed> {
+        let project = &self.project;
+        if let Some(index) = project
+            .materials
+            .iter()
+            .position(|m| m.path.as_str() == path)
+        {
+            return Some(Doomed::Material(index));
+        }
+        if let Some(index) = project.prefabs.iter().position(|p| p.path.as_str() == path) {
+            return Some(Doomed::Prefab(index));
+        }
+        project
+            .assets
+            .iter()
+            .any(|file| file == path)
+            .then(|| Doomed::File(path.to_owned()))
+    }
+
+    fn remove(&mut self, doomed: &Doomed) -> crate::project::Result<()> {
+        match doomed {
             Doomed::Material(index) => {
                 let result = self.project.remove_material(*index);
                 // indices behind the removed one moved up
@@ -234,12 +293,8 @@ impl Editor {
                 result
             }
             Doomed::File(file) => self.project.remove_asset(file),
-        };
-        self.sync = Sync::Rebuild;
-        self.status = match result {
-            Ok(()) => format!("deleted {name}"),
-            Err(error) => format!("could not delete {name}: {error}"),
-        };
+            Doomed::Paths(_) => Ok(()),
+        }
     }
 
     /// Adds a copy of a material and selects it.
@@ -253,22 +308,27 @@ impl Editor {
 
     /// Remembers an entity with its descendants for `paste`.
     pub fn copy(&mut self, id: EntityId) {
-        let subtree = self.subtree(id);
-        let mut copies: Vec<EntityDef> = self
+        self.copy_all(&[id]);
+    }
+
+    /// Copies entities with everything below them.
+    pub fn copy_all(&mut self, ids: &[EntityId]) {
+        let tops = self.tops(ids);
+        let all = self.subtrees(&tops);
+        self.clipboard = self
             .map()
             .def
             .entities
             .iter()
-            .filter(|entity| subtree.contains(&entity.id))
+            .filter(|entity| all.contains(&entity.id))
             .cloned()
+            .map(|mut copy| {
+                if tops.contains(&copy.id) {
+                    copy.parent = None;
+                }
+                copy
+            })
             .collect();
-        // the copy is pasted at the top level
-        for copy in &mut copies {
-            if copy.id == id {
-                copy.parent = None;
-            }
-        }
-        self.clipboard = copies;
     }
 
     /// Adds the copied entities to the open map or prefab and selects their root.
@@ -312,6 +372,8 @@ impl Editor {
             tile_brush: None,
             palette: None,
             selection: None,
+            picked: BTreeSet::new(),
+            outline: Outline::default(),
             sync: Sync::Rebuild,
             patched: Vec::new(),
             tile_cells: Vec::new(),
@@ -330,6 +392,7 @@ impl Editor {
             confirm: None,
             rename: None,
             viewport: None,
+            viewport_scale: 1.0,
             viewport_hovered: false,
             focus_requested: false,
             keyboard_free: true,
@@ -339,6 +402,8 @@ impl Editor {
             project_history: ProjectHistory::default(),
             selected_material: None,
             import_requested: None,
+            browser: Default::default(),
+            thumbnails: Default::default(),
             import_plan: None,
             export_requested: false,
             leave: None,
@@ -430,6 +495,7 @@ impl Editor {
 
     /// Selects an entity, which also takes the inspector back from a material.
     pub fn select(&mut self, id: Option<EntityId>) {
+        self.picked.clear();
         if self.selection != id {
             self.sub_selection = None;
         }
@@ -1142,53 +1208,171 @@ impl Editor {
 
     /// Removes an entity together with its descendants.
     pub fn delete(&mut self, id: EntityId) {
-        let doomed = self.subtree(id);
+        self.delete_all(&[id]);
+    }
+
+    /// Deletes entities with everything below them.
+    pub fn delete_all(&mut self, ids: &[EntityId]) {
+        let all = self.subtrees(ids);
         let removed: Vec<(usize, EntityDef)> = self
             .map()
             .def
             .entities
             .iter()
             .enumerate()
-            .filter(|(_, e)| doomed.contains(&e.id))
-            .map(|(index, e)| (index, e.clone()))
+            .filter(|(_, entity)| all.contains(&entity.id))
+            .map(|(index, entity)| (index, entity.clone()))
             .collect();
         if removed.is_empty() {
             return;
         }
         self.apply(Edit::Remove(removed), false);
+        self.picked.clear();
         self.drop_stale_selection();
     }
 
     /// Copies an entity together with its descendants and selects the copy.
     pub fn duplicate(&mut self, id: EntityId) {
-        let subtree = self.subtree(id);
+        self.duplicate_all(&[id]);
+    }
+
+    /// Copies entities with everything below them next to the originals.
+    pub fn duplicate_all(&mut self, ids: &[EntityId]) {
+        let tops = self.tops(ids);
+        let all = self.subtrees(&tops);
         let entities = &self.map().def.entities;
         let first = next_entity_id(entities).0;
-        let ids: HashMap<EntityId, EntityId> = entities
+        let sources: Vec<&EntityDef> = entities
             .iter()
-            .filter(|e| subtree.contains(&e.id))
+            .filter(|entity| all.contains(&entity.id))
+            .collect();
+        let new: HashMap<EntityId, EntityId> = sources
+            .iter()
             .zip(first..)
-            .map(|(entity, next)| (entity.id, EntityId(next)))
+            .map(|(entity, id)| (entity.id, EntityId(id)))
             .collect();
-        let mut copies: Vec<EntityDef> = entities
+        let copies: Vec<EntityDef> = sources
             .iter()
-            .filter(|e| subtree.contains(&e.id))
-            .cloned()
+            .map(|source| {
+                let mut copy = (*source).clone();
+                copy.id = new[&source.id];
+                if tops.contains(&source.id) {
+                    copy.name = self.unique_name(&source.name);
+                } else {
+                    copy.parent = source.parent.map(|parent| new[&parent]);
+                }
+                copy
+            })
             .collect();
-        for copy in &mut copies {
-            let is_root = copy.id == id;
-            copy.id = ids[&copy.id];
-            if is_root {
-                copy.name = self.unique_name(&copy.name);
-            } else {
-                copy.parent = copy.parent.map(|parent| ids[&parent]);
+        if copies.is_empty() {
+            return;
+        }
+        let roots: Vec<EntityId> = tops.iter().map(|id| new[id]).collect();
+        self.apply(Edit::Add(copies), false);
+        self.select_all(roots.iter().copied(), roots.first().copied());
+    }
+
+    /// The selection and what is picked along with it, in document order.
+    pub fn chosen(&self) -> Vec<EntityId> {
+        let Some(selection) = self.selection else {
+            return Vec::new();
+        };
+        if !self.picked.contains(&selection) {
+            return vec![selection];
+        }
+        let entities = &self.map().def.entities;
+        entities
+            .iter()
+            .map(|entity| entity.id)
+            .filter(|id| self.picked.contains(id))
+            .collect()
+    }
+
+    /// Picks several entities, `main` is the one the inspector shows.
+    pub fn select_all(&mut self, ids: impl IntoIterator<Item = EntityId>, main: Option<EntityId>) {
+        self.select(main);
+        self.picked = ids.into_iter().collect();
+    }
+
+    /// `ids` without those that sit below another one of them.
+    pub fn tops(&self, ids: &[EntityId]) -> Vec<EntityId> {
+        let entities = &self.map().def.entities;
+        let parents: HashMap<EntityId, Option<EntityId>> = entities
+            .iter()
+            .map(|entity| (entity.id, entity.parent))
+            .collect();
+        let picked: HashSet<EntityId> = ids.iter().copied().collect();
+        entities
+            .iter()
+            .map(|entity| entity.id)
+            .filter(|id| picked.contains(id))
+            .filter(|id| {
+                let mut above = parents[id];
+                // a broken file could hold a loop
+                for _ in 0..entities.len() {
+                    let Some(parent) = above else {
+                        break;
+                    };
+                    if picked.contains(&parent) {
+                        return false;
+                    }
+                    above = parents.get(&parent).copied().flatten();
+                }
+                true
+            })
+            .collect()
+    }
+
+    /// Entities with everything below them.
+    pub fn subtrees(&self, ids: &[EntityId]) -> HashSet<EntityId> {
+        let mut all = HashSet::new();
+        for id in ids {
+            if !all.contains(id) {
+                all.extend(self.subtree(*id));
             }
         }
-        let Some(new_root) = ids.get(&id).copied() else {
+        all
+    }
+
+    /// Hangs entities below `parent` and in front of its child `before`, at
+    /// the end without one. They stay where they are in the map.
+    pub fn move_entities(
+        &mut self,
+        ids: &[EntityId],
+        parent: Option<EntityId>,
+        before: Option<EntityId>,
+    ) {
+        let tops = self.tops(ids);
+        let Some(edit) = arrange(&self.map().def.entities, &tops, parent, before) else {
             return;
         };
-        self.apply(Edit::Add(copies), false);
-        self.selection = Some(new_root);
+        self.apply(edit, false);
+        if let Some(parent) = parent {
+            self.outline.closed.remove(&parent);
+        }
+    }
+
+    /// Puts entities below a new empty one.
+    pub fn group(&mut self, ids: &[EntityId]) {
+        let tops = self.tops(ids);
+        let Some(first) = tops.first().and_then(|id| self.entity(*id)) else {
+            return;
+        };
+        // stays below the parent they share
+        let parent = first.parent.filter(|parent| {
+            tops.iter()
+                .all(|id| self.entity(*id).is_some_and(|e| e.parent == Some(*parent)))
+        });
+        let mut entities = self.map().def.entities.clone();
+        let id = next_entity_id(&entities);
+        let mut group = EntityDef::new(id, self.unique_name("group"));
+        group.parent = parent;
+        entities.push(group.clone());
+        let Some(moved) = arrange(&entities, &tops, Some(id), None) else {
+            return;
+        };
+        self.apply(Edit::Group(vec![Edit::Add(vec![group]), moved]), false);
+        self.select(Some(id));
     }
 
     /// `id` and everything below it.
@@ -1235,9 +1419,159 @@ impl Editor {
     }
 }
 
+/// What the hierarchy tab keeps between frames.
+#[derive(Default)]
+pub struct Outline {
+    pub query: String,
+    /// Entities whose children are folded away.
+    pub closed: HashSet<EntityId>,
+    /// Where a range picked with shift starts.
+    pub anchor: Option<EntityId>,
+    /// Selection the tab showed last, a new one is scrolled to.
+    pub seen: Option<EntityId>,
+    pub focus_search: bool,
+}
+
+/// Where an entity is in the map, from its transform and those above it.
+fn world(entities: &[EntityDef], id: EntityId) -> GlobalTransform {
+    let mut chain = Vec::new();
+    let mut above = Some(id);
+    while let Some(id) = above
+        && chain.len() <= entities.len()
+    {
+        let Some(entity) = entities.iter().find(|entity| entity.id == id) else {
+            break;
+        };
+        chain.push(crate::preview::transform_of(&entity.transform));
+        above = entity.parent;
+    }
+    chain
+        .iter()
+        .rev()
+        .fold(GlobalTransform::IDENTITY, |world, local| {
+            world.mul_transform(*local)
+        })
+}
+
+/// The edit that hangs `ids` below `parent`, in front of `before`. None when
+/// that would put an entity below itself or changes nothing.
+fn arrange(
+    entities: &[EntityDef],
+    ids: &[EntityId],
+    parent: Option<EntityId>,
+    before: Option<EntityId>,
+) -> Option<Edit> {
+    let moving: HashSet<EntityId> = ids.iter().copied().collect();
+    if before.is_some_and(|before| moving.contains(&before)) {
+        return None;
+    }
+    let mut above = parent;
+    for _ in 0..=entities.len() {
+        let Some(id) = above else {
+            break;
+        };
+        if moving.contains(&id) {
+            return None;
+        }
+        above = entities.iter().find(|e| e.id == id).and_then(|e| e.parent);
+    }
+    let removed: Vec<(usize, EntityDef)> = entities
+        .iter()
+        .enumerate()
+        .filter(|(_, entity)| moving.contains(&entity.id))
+        .map(|(index, entity)| (index, entity.clone()))
+        .collect();
+    let rest: Vec<&EntityDef> = entities
+        .iter()
+        .filter(|entity| !moving.contains(&entity.id))
+        .collect();
+    let index = match before {
+        Some(before) => rest.iter().position(|entity| entity.id == before)?,
+        None => rest
+            .iter()
+            .rposition(|entity| entity.parent == parent)
+            .map_or(rest.len(), |last| last + 1),
+    };
+    let base = parent.map_or(GlobalTransform::IDENTITY, |parent| world(entities, parent));
+    let inserted: Vec<(usize, EntityDef)> = removed
+        .iter()
+        .enumerate()
+        .map(|(offset, (_, entity))| {
+            let mut entity = entity.clone();
+            if entity.parent != parent {
+                let local = world(entities, entity.id).reparented_to(&base);
+                entity.transform.translation = local.translation;
+                entity.transform.rotation = local.rotation;
+                entity.transform.scale = local.scale;
+                entity.parent = parent;
+            }
+            (index + offset, entity)
+        })
+        .collect();
+    if removed.is_empty() || removed == inserted {
+        return None;
+    }
+    Some(Edit::Group(vec![
+        Edit::Remove(removed),
+        Edit::Insert(inserted),
+    ]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moved_entity_stays_where_it_is() {
+        let root = std::env::temp_dir().join(format!("mge_editor_move_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        let base = editor.map().def.entities.len();
+        let mut car = EntityDef::new(EntityId(50), "car");
+        car.transform.translation = Vec3::new(10.0, 0.0, 0.0);
+        car.transform.scale = Vec3::splat(2.0);
+        let mut wheel = EntityDef::new(EntityId(51), "wheel");
+        wheel.parent = Some(EntityId(50));
+        let mut light = EntityDef::new(EntityId(52), "light");
+        light.transform.translation = Vec3::new(12.0, 4.0, 0.0);
+        editor.apply(Edit::Add(vec![car, wheel, light]), false);
+
+        // below the car, in front of the wheel
+        editor.move_entities(&[EntityId(52)], Some(EntityId(50)), Some(EntityId(51)));
+        let entities = &editor.map().def.entities;
+        let names: Vec<&str> = entities[base..].iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["car", "light", "wheel"]);
+        let light = editor.entity(EntityId(52)).unwrap();
+        assert_eq!(light.parent, Some(EntityId(50)));
+        assert!(
+            light
+                .transform
+                .translation
+                .abs_diff_eq(Vec3::new(1.0, 2.0, 0.0), 1e-5)
+        );
+        let place = world(&editor.map().def.entities, EntityId(52)).translation();
+        assert!(place.abs_diff_eq(Vec3::new(12.0, 4.0, 0.0), 1e-5));
+
+        // not below itself, and nothing happens when nothing changes
+        let before = editor.map().def.entities.clone();
+        editor.move_entities(&[EntityId(50)], Some(EntityId(52)), None);
+        editor.move_entities(&[EntityId(52)], Some(EntityId(50)), Some(EntityId(51)));
+        assert_eq!(editor.map().def.entities, before);
+
+        // a group takes both and keeps them in place
+        editor.group(&[EntityId(51), EntityId(52)]);
+        let group = editor.selection.unwrap();
+        assert_eq!(editor.entity(group).unwrap().parent, Some(EntityId(50)));
+        assert_eq!(editor.entity(EntityId(51)).unwrap().parent, Some(group));
+        editor.undo();
+        assert_eq!(editor.map().def.entities, before);
+
+        editor.undo();
+        let light = editor.entity(EntityId(52)).unwrap();
+        assert_eq!(light.parent, None);
+        assert_eq!(light.transform.translation, Vec3::new(12.0, 4.0, 0.0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn pillar() -> EntityDef {
         let mut entity = EntityDef::new(EntityId(7), "pillar");
