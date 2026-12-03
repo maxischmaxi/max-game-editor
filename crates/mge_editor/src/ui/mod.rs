@@ -575,6 +575,7 @@ fn settings_item(ui: &mut egui::Ui, editor: &mut Editor) {
     ui.separator();
     if item(ui, true, "Settings…", "") {
         editor.show_settings = true;
+        editor.settings_view.focus_search = true;
     }
 }
 
@@ -979,6 +980,7 @@ fn toolbar(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoSet
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if theme::icon_button(ui, icon::GEAR, "Editor settings").clicked() {
                 editor.show_settings = !editor.show_settings;
+                editor.settings_view.focus_search = editor.show_settings;
             }
             if ui
                 .button(theme::with_icon(icon::EXPORT, "Export", theme::TEXT))

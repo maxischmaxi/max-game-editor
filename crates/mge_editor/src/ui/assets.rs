@@ -681,33 +681,20 @@ fn name_job(
     } else {
         editor.browser.hits(&item.name)
     };
-    let format = |color, size| egui::TextFormat {
-        font_id: egui::FontId::proportional(size),
-        color,
-        valign: egui::Align::Center,
-        ..Default::default()
-    };
     let plain = if selected {
         theme::TEXT_STRONG
     } else {
         theme::TEXT
     };
-    let mut job = egui::text::LayoutJob::default();
-    let mut run = String::new();
-    let mut lit = false;
-    for (at, letter) in item.name.chars().enumerate() {
-        let hit = hits.binary_search(&at).is_ok();
-        if hit != lit && !run.is_empty() {
-            let color = if lit { theme::ACCENT_HOVER } else { plain };
-            job.append(&std::mem::take(&mut run), 0.0, format(color, 13.0));
-        }
-        lit = hit;
-        run.push(letter);
-    }
-    let color = if lit { theme::ACCENT_HOVER } else { plain };
-    job.append(&run, 0.0, format(color, 13.0));
+    let mut job = theme::highlighted(&item.name, &hits, plain, 13.0);
     if folder && !item.folder().is_empty() {
-        job.append(item.folder(), 10.0, format(theme::TEXT_WEAK, 11.5));
+        let format = egui::TextFormat {
+            font_id: egui::FontId::proportional(11.5),
+            color: theme::TEXT_WEAK,
+            valign: egui::Align::Center,
+            ..Default::default()
+        };
+        job.append(item.folder(), 10.0, format);
     }
     job
 }

@@ -697,6 +697,62 @@ pub fn copy_item(ui: &mut Ui, text: &str, value: &str) {
     }
 }
 
+/// Text with the letters at `hits` (ascending char indices) in the accent color.
+pub fn highlighted(text: &str, hits: &[usize], plain: Color32, size: f32) -> egui::text::LayoutJob {
+    let format = |color| egui::TextFormat {
+        font_id: FontId::proportional(size),
+        color,
+        valign: egui::Align::Center,
+        ..Default::default()
+    };
+    let mut job = egui::text::LayoutJob::default();
+    let mut run = String::new();
+    let mut lit = false;
+    for (at, letter) in text.chars().enumerate() {
+        let hit = hits.binary_search(&at).is_ok();
+        if hit != lit && !run.is_empty() {
+            let color = if lit { ACCENT_HOVER } else { plain };
+            job.append(&std::mem::take(&mut run), 0.0, format(color));
+        }
+        lit = hit;
+        run.push(letter);
+    }
+    let color = if lit { ACCENT_HOVER } else { plain };
+    job.append(&run, 0.0, format(color));
+    job
+}
+
+/// On/off switch with a sliding knob.
+pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
+    let size = Vec2::new(34.0, 18.0);
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *on, "")
+    });
+    if ui.is_rect_visible(rect) {
+        let ctx = ui.ctx();
+        let lit = ctx.animate_bool_with_time(response.id.with("on"), *on, FAST);
+        let hover = ctx.animate_bool_with_time(response.id.with("hover"), response.hovered(), FAST);
+        let fill = SURFACE_ACTIVE
+            .lerp_to_gamma(SURFACE_HOVER.lerp_to_gamma(SURFACE_ACTIVE, 0.5), hover)
+            .lerp_to_gamma(ACCENT, lit);
+        let radius = rect.height() / 2.0;
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(radius as u8), fill);
+        let x = egui::lerp(rect.left() + radius..=rect.right() - radius, lit);
+        ui.painter().circle_filled(
+            egui::pos2(x, rect.center().y),
+            radius - 3.0,
+            TEXT_WEAK.lerp_to_gamma(Color32::WHITE, lit.max(hover * 0.5)),
+        );
+    }
+    response
+}
+
 /// Pointer distance to a slider up to which it follows the pointer one to one.
 const SCRUB_NEAR: f32 = 40.0;
 /// Distance beyond that after which the travel counts half.

@@ -91,6 +91,7 @@ pub struct Editor {
     pub show_messages: bool,
     pub settings: Settings,
     pub show_settings: bool,
+    pub settings_view: SettingsView,
     /// The right button is turning the camera.
     pub looking: bool,
     /// Entities copied with their descendants.
@@ -387,6 +388,7 @@ impl Editor {
             show_messages: false,
             settings: Settings::default(),
             show_settings: false,
+            settings_view: SettingsView::default(),
             looking: false,
             clipboard: Vec::new(),
             confirm: None,
@@ -2120,4 +2122,13 @@ impl Editor {
             serial,
         });
     }
+}
+
+/// What the settings window shows.
+#[derive(Default)]
+pub struct SettingsView {
+    pub query: String,
+    /// Index of the category in the sidebar, None shows all.
+    pub category: Option<usize>,
+    pub focus_search: bool,
 }
