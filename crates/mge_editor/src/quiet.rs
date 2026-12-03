@@ -15,8 +15,12 @@ use bevy::{
 };
 use tracing::{Event, Metadata, field::Field};
 
-/// Errors that are none: pasting with nothing on the clipboard.
-const NOISE: &[&str] = &["Failed to get clipboard content via smithay: selection is empty"];
+/// Errors and warnings that are none: pasting with nothing on the clipboard,
+/// late events of a window that was just closed.
+const NOISE: &[&str] = &[
+    "Failed to get clipboard content via smithay: selection is empty",
+    "for unknown winit Window Id",
+];
 
 struct Quiet;
 
@@ -26,7 +30,7 @@ impl<S> Filter<S> for Quiet {
     }
 
     fn event_enabled(&self, event: &Event<'_>, _: &Context<'_, S>) -> bool {
-        if *event.metadata().level() != Level::ERROR {
+        if *event.metadata().level() > Level::WARN {
             return true;
         }
         let mut message = Message(false);
@@ -80,6 +84,7 @@ mod tests {
         tracing::subscriber::with_default(subscriber, || {
             let err = "selection is empty";
             tracing::error!("Failed to get clipboard content via smithay: {err}");
+            tracing::warn!("Skipped event Destroyed for unknown winit Window Id WindowId(1)");
             assert_eq!(seen.load(Ordering::Relaxed), 0);
             tracing::error!("Failed to get clipboard content via smithay: broken pipe");
             tracing::warn!("something else");

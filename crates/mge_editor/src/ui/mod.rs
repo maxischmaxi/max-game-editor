@@ -17,7 +17,7 @@ use bevy::{
     input::keyboard::Key,
     math::{Vec2, Vec3},
     prelude::*,
-    window::WindowCloseRequested,
+    window::{PrimaryWindow, WindowCloseRequested},
 };
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
@@ -93,7 +93,8 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<Dock>()
         .init_resource::<ProjectDialog>()
         .add_systems(Update, leave)
-        .add_systems(EguiPrimaryContextPass, ui);
+        .add_systems(EguiPrimaryContextPass, ui)
+        .add_plugins(settings::plugin);
 }
 
 fn ui(
@@ -103,6 +104,8 @@ fn ui(
     mut gizmo: ResMut<TransformGizmoSettings>,
     keys: Res<ButtonInput<KeyCode>>,
     letters: Res<ButtonInput<Key>>,
+    settings_window: Query<&Window, With<settings::SettingsWindow>>,
+    primary: Query<&Window, With<PrimaryWindow>>,
     mut themed: Local<bool>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
@@ -114,7 +117,9 @@ fn ui(
         return Ok(());
     }
 
-    editor.keyboard_free = !ctx.egui_wants_keyboard_input();
+    // keys typed into the settings window are not shortcuts
+    let typing_elsewhere = settings_window.iter().any(|window| window.focused);
+    editor.keyboard_free = !ctx.egui_wants_keyboard_input() && !typing_elsewhere;
     if editor.keyboard_free {
         shortcuts(editor, &mut gizmo, &keys, &letters);
     }
@@ -154,6 +159,17 @@ fn ui(
         .show_leaf_close_all_buttons(false)
         .show_leaf_collapse_buttons(false)
         .show_inside(&mut root, &mut Tabs { editor });
+    // wheel and clicks over or into the settings window stay out of the view
+    let away = typing_elsewhere
+        || settings_window
+            .iter()
+            .any(|window| window.cursor_position().is_some())
+        || primary
+            .iter()
+            .all(|window| window.cursor_position().is_none());
+    if away {
+        editor.viewport_hovered = false;
+    }
     // a click into the viewport ends typing, so shortcuts work again
     if editor.viewport_hovered && ctx.input(|input| input.pointer.any_pressed()) {
         ctx.memory_mut(|memory| {
@@ -165,7 +181,6 @@ fn ui(
     viewport::overlay(ctx, editor);
     terraform::generate_window(ctx, editor);
     messages_window(ctx, editor);
-    settings::window(ctx, editor, &mut gizmo);
     confirm_dialog(ctx, editor);
     import::dialog(ctx, editor);
     leave_dialog(ctx, editor);
@@ -842,6 +857,7 @@ fn leave(
     mut editor: ResMut<Editor>,
     mut dialog: ResMut<ProjectDialog>,
     mut closed: MessageReader<WindowCloseRequested>,
+    primary: Query<(), With<PrimaryWindow>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     if let Some(pick) = editor.project_requested.take() {
@@ -853,7 +869,8 @@ fn leave(
         Some(Err(error)) => editor.status = error,
         None => {}
     }
-    if closed.read().count() > 0 && editor.leave.is_none() {
+    // other windows like the settings close on their own
+    if closed.read().any(|close| primary.contains(close.window)) && editor.leave.is_none() {
         editor.leave = Some(Leave::Quit);
     }
     if editor.project.is_dirty() && !editor.leave_confirmed {

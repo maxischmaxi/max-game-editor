@@ -59,10 +59,11 @@ pub fn apply(ctx: &egui::Context) {
     let mut strong = vec!["sans-strong".to_owned()];
     strong.extend(fonts.families[&FontFamily::Proportional].iter().cloned());
     fonts.families.insert(strong_family(), strong);
-    // a family of its own, the text font covers the same codepoints
+    // a family of its own, the text font covers the same codepoints; it only
+    // follows so the family has a replacement glyph for missing characters
     fonts.families.insert(
         FontFamily::Name("icons".into()),
-        vec!["phosphor".to_owned()],
+        vec!["phosphor".to_owned(), "sans".to_owned()],
     );
     ctx.set_fonts(fonts);
 
