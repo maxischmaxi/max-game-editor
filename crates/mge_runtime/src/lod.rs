@@ -23,7 +23,7 @@ use bevy::world_serialization::{
 use mge_format::{AssetRef, LodAssetDef, LodMeshesDef, LodPartMesh, LodSource};
 
 use crate::assets::{DepLoader, MgeLoadError, read_document};
-use crate::components::MgeEntity;
+use crate::components::{MgeEntity, MgeSpawned, PrefabInstance, PrefabRoot};
 use crate::paths::resolve;
 use crate::shader_material::MgeShaderMaterial;
 
@@ -165,6 +165,9 @@ pub struct LodSettings {
     pub keep_mesh_data: bool,
     /// Draws the scattered objects of a far away terrain tile as one mesh.
     pub merge_scatter: bool,
+    /// How far away a tile is before scattered objects without detail levels
+    /// are drawn as one mesh, 0 never merges them.
+    pub merge_distance: f32,
 }
 
 impl Default for LodSettings {
@@ -177,6 +180,7 @@ impl Default for LodSettings {
             cull: true,
             keep_mesh_data: false,
             merge_scatter: true,
+            merge_distance: 150.0,
         }
     }
 }
@@ -194,6 +198,9 @@ pub enum LodCrossfade {
 }
 
 /// Detail levels of the model or mesh on this entity.
+///
+/// On a prefab the levels are models that stand in for all of it, like an
+/// impostor. What is in the prefab keeps its own levels up to there.
 #[derive(Component, Debug, Clone)]
 pub struct ModelLod(pub Handle<MgeLod>);
 
@@ -226,6 +233,10 @@ pub enum LodOverride {
     Force(u8),
 }
 
+/// Prefab this model is part of, it is not drawn where a level of the prefab is.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+struct LodUnder(Entity);
+
 /// A model whose levels still have to be put into the world.
 #[derive(Component)]
 #[component(storage = "SparseSet")]
@@ -242,14 +253,93 @@ struct LodAttached {
     broken: bool,
     /// The entity itself when it draws the original, its visibility is not ours.
     own: Option<Entity>,
+    /// The levels stand in for a prefab, the originals are what is in it.
+    group: bool,
+    /// Models in the prefab with levels of their own.
+    under: Vec<Entity>,
+}
+
+impl LodAttached {
+    /// Whether somebody else sets the visibility of this mesh.
+    fn foreign(&self, entity: Entity, first: u8) -> bool {
+        self.own == Some(entity) || (self.group && first == 0)
+    }
 }
 
 /// Inputs the ranges of a model were last computed from.
-#[derive(Component, PartialEq, Clone, Copy)]
+#[derive(Component, Clone, Copy)]
 struct LodApplied {
     factor: f32,
     forced: Option<LodOverride>,
     meshes: usize,
+    /// Where a level of the prefab around the model takes over.
+    cap: Option<(f32, f32)>,
+    /// Cameras and root of the prefab the distance is measured between.
+    eye: Option<Eyes>,
+    /// Where the prefab itself gives way to its first level.
+    own: Option<(f32, f32)>,
+    /// How far the meshes of the prefab are away from its root.
+    reach: f32,
+    /// A mesh has moved, its place may not be known yet.
+    fresh: bool,
+}
+
+/// Most cameras the ranges of a prefab follow at once.
+const MAX_EYES: usize = 4;
+
+/// The cameras that are about as far away from a prefab as its first level is.
+#[derive(Clone, Copy, PartialEq)]
+struct Eyes {
+    at: [Vec3; MAX_EYES],
+    count: usize,
+    origin: Vec3,
+}
+
+impl Eyes {
+    /// The least and the most a mesh at `place` is further away than the root.
+    ///
+    /// No camera may see a gap, so a mesh comes as early as the first camera
+    /// needs it and goes as late as the last one does.
+    fn further(&self, place: Vec3) -> (f32, f32) {
+        let step = |further: f32| (further / SHIFT_STEP).round() * SHIFT_STEP;
+        self.at[..self.count]
+            .iter()
+            .map(|eye| step(eye.distance(place) - eye.distance(self.origin)))
+            .fold((f32::MAX, f32::MIN), |(low, high), further| {
+                (low.min(further), high.max(further))
+            })
+    }
+}
+
+impl LodApplied {
+    /// Whether the ranges made from `self` still hold for the inputs of `now`.
+    fn holds(&self, now: &Self) -> bool {
+        !self.fresh
+            && self.factor == now.factor
+            && self.forced == now.forced
+            && self.meshes == now.meshes
+            && self.cap == now.cap
+            && self.eye == now.eye
+    }
+}
+
+/// A prefab with levels, all of it switches at the distance of its root.
+#[derive(Component)]
+struct LodGroup;
+
+/// Steps the camera and the ranges of a prefab are rounded to, so a camera
+/// that barely moves does not make the renderer take all ranges again.
+const EYE_STEP: f32 = 0.25;
+const SHIFT_STEP: f32 = 0.1;
+
+/// `range` for a mesh that is `shift` further away from the camera than
+/// what the distance is measured from.
+fn shifted(range: &std::ops::Range<f32>, shift: f32) -> std::ops::Range<f32> {
+    // from the camera on and never stay what they are
+    if range.end <= 0.0 || range.start >= FOREVER {
+        return range.clone();
+    }
+    (range.start + shift).max(0.0)..(range.end + shift).max(0.0)
 }
 
 /// Root of a hand made level.
@@ -389,6 +479,24 @@ pub(crate) fn span(levels: &[Shown], first: u8, last: u8) -> Shown {
         return Shown::Always;
     }
     Shown::Within(start.clone(), end.clone())
+}
+
+/// Ends every level where something else takes over at `end`.
+fn cap(levels: &mut [Shown], end: &std::ops::Range<f32>) {
+    for shown in levels {
+        *shown = match shown {
+            Shown::Never => Shown::Never,
+            Shown::Always => Shown::Within(0.0..0.0, end.clone()),
+            Shown::Within(start, _) if start.start >= end.start => Shown::Never,
+            Shown::Within(start, own) => Shown::Within(
+                start.start..start.end.min(end.start),
+                match own.start > end.start {
+                    true => end.clone(),
+                    false => own.clone(),
+                },
+            ),
+        };
+    }
 }
 
 /// Steps per doubling the scale of a model is rounded to. Models of about
@@ -568,8 +676,13 @@ fn release(commands: &mut Commands, attached: &LodAttached) {
             continue;
         };
         commands.try_remove::<(LodLevel, LodOf, VisibilityRange)>();
-        if attached.own != Some(entity) {
+        if !attached.foreign(entity, first) {
             commands.try_insert(Visibility::Inherited);
+        }
+    }
+    for &entity in &attached.under {
+        if let Ok(mut commands) = commands.get_entity(entity) {
+            commands.try_remove::<LodUnder>();
         }
     }
 }
@@ -580,7 +693,7 @@ fn detach(removed: On<Remove<ModelLod>>, attached: Query<&LodAttached>, mut comm
     }
     commands
         .entity(removed.entity)
-        .try_remove::<(LodAttached, LodApplied, LodPending)>();
+        .try_remove::<(LodAttached, LodApplied, LodPending, LodGroup)>();
 }
 
 /// A new or replaced lod is attached by [`attach`].
@@ -664,6 +777,9 @@ type PendingRoot<'a> = (
     Has<WorldAssetRoot>,
     Has<Mesh3d>,
     Option<&'a LodAttached>,
+    Has<PrefabInstance>,
+    Has<PrefabRoot>,
+    Has<MgeSpawned>,
 );
 
 /// Gives every waiting model the meshes of its levels, once all it needs
@@ -680,9 +796,13 @@ fn attach(
     mut cache: ResMut<LodMeshCache>,
     children: Query<&Children>,
     foreign: Query<(), Or<(With<MgeEntity>, With<LodModelRoot>, With<LodCopyOf>)>>,
+    level_parts: Query<(), Or<(With<LodModelRoot>, With<LodCopyOf>)>>,
+    nested: Query<(), With<ModelLod>>,
     primitives: Query<Primitive>,
 ) {
-    for (root, model, instance, scene, own_mesh, attached) in &roots {
+    for (root, model, instance, scene, own_mesh, attached, placed, prefab, spawned) in &roots {
+        // on a prefab the levels stand in for everything in it
+        let group = !scene && !own_mesh && (placed || prefab);
         match instance {
             Some(instance) => {
                 let ready = spawner
@@ -694,6 +814,9 @@ fn attach(
             }
             // the scene is not in the world yet
             None if scene => continue,
+            // the prefab is not in the world yet
+            None if group && prefab && !spawned => continue,
+            None if group => {}
             None if !own_mesh => {
                 commands.entity(root).remove::<LodPending>();
                 continue;
@@ -719,8 +842,17 @@ fn attach(
         let mut open: Vec<Entity> = children
             .get(root)
             .map_or_else(|_| Vec::new(), |c| c.to_vec());
+        let mut under = Vec::new();
         while let Some(entity) = open.pop() {
-            if foreign.contains(entity) {
+            let skip = match group {
+                true if nested.contains(entity) => {
+                    under.push(entity);
+                    true
+                }
+                true => level_parts.contains(entity),
+                false => foreign.contains(entity),
+            };
+            if skip {
                 continue;
             }
             if primitives.contains(entity) {
@@ -749,12 +881,20 @@ fn attach(
             spawned: Vec::new(),
             broken: false,
             own: own_mesh.then_some(root),
+            group,
+            under,
         };
+        for &entity in &state.under {
+            commands.entity(entity).try_insert(LodUnder(root));
+        }
         let finish = |commands: &mut Commands, state: LodAttached| {
-            commands
-                .entity(root)
-                .insert(state)
-                .remove::<(LodApplied, LodPending)>();
+            let group = state.group;
+            let mut entity = commands.entity(root);
+            entity.insert(state).remove::<(LodApplied, LodPending)>();
+            match group {
+                true => entity.insert(LodGroup),
+                false => entity.remove::<LodGroup>(),
+            };
         };
         if matches!(generated, Generated::OutOfDate) {
             warn!(
@@ -936,6 +1076,7 @@ fn tag_model_level(
     models: Query<(), With<ModelLod>>,
     children: Query<&Children>,
     with_mesh: Query<(), With<Mesh3d>>,
+    parents: Query<&ChildOf>,
     mut attached: Query<&mut LodAttached>,
     mut commands: Commands,
 ) {
@@ -944,6 +1085,21 @@ fn tag_model_level(
         return;
     }
     let Ok(level_root) = level_roots.get(ready.entity) else {
+        // a model without levels in a prefab that has some is part of its original
+        let group = parents
+            .iter_ancestors(ready.entity)
+            .find(|&above| models.contains(above) || level_roots.contains(above));
+        if let Some(group) = group
+            && let Ok(mut attached) = attached.get_mut(group)
+            && attached.group
+        {
+            for entity in children.iter_descendants(ready.entity) {
+                if with_mesh.contains(entity) {
+                    commands.entity(entity).insert((LodLevel(0), LodOf(group)));
+                    attached.meshes.push((entity, 0, 0));
+                }
+            }
+        }
         return;
     };
     let Ok(mut attached) = attached.get_mut(level_root.root) else {
@@ -988,6 +1144,7 @@ type AppliedRoot<'a> = (
     Option<&'a LodBias>,
     Option<&'a LodOverride>,
     Option<&'a LodApplied>,
+    Option<&'a LodUnder>,
 );
 
 type Touched = (
@@ -997,6 +1154,7 @@ type Touched = (
         Changed<LodAttached>,
         Changed<LodBias>,
         Changed<LodOverride>,
+        Changed<LodUnder>,
     )>,
 );
 
@@ -1009,89 +1167,243 @@ fn apply(
     touched: Query<Entity, Touched>,
     mut lost_bias: RemovedComponents<LodBias>,
     mut lost_override: RemovedComponents<LodOverride>,
+    mut lost_under: RemovedComponents<LodUnder>,
+    nested: Query<(Entity, &LodUnder)>,
     current: Query<(Option<&VisibilityRange>, Option<&Visibility>)>,
+    groups: Query<(Entity, &GlobalTransform, &LodApplied), With<LodGroup>>,
+    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    places: Query<Ref<GlobalTransform>>,
     mut commands: Commands,
 ) {
     let all = settings.is_changed();
-    let mut one = |(root, model, attached, transform, bias, forced, applied): AppliedRoot| {
+    // prefabs a camera is about as far away from as their first level is.
+    // Ranges are measured per mesh, so the ones of a prefab are moved by
+    // what a mesh is further away than the root.
+    let mut eyes: HashMap<Entity, Eyes> = HashMap::default();
+    let mut near: Vec<(f32, Vec3)> = Vec::new();
+    let mut moved = Vec::new();
+    for (entity, transform, applied) in &groups {
+        let origin = transform.translation();
+        let eye = applied.own.and_then(|(start, end)| {
+            let margin = applied.reach + 1.0;
+            near.clear();
+            near.extend(
+                cameras
+                    .iter()
+                    .map(|camera| camera.translation())
+                    .map(|eye| (eye.distance(origin), eye))
+                    .filter(|(distance, _)| {
+                        *distance >= start - margin && *distance <= end + margin
+                    }),
+            );
+            // with more cameras than fit the nearest ones count
+            near.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut eyes = Eyes {
+                at: [Vec3::ZERO; MAX_EYES],
+                count: near.len().min(MAX_EYES),
+                origin,
+            };
+            for (slot, (_, eye)) in eyes.at.iter_mut().zip(&near) {
+                *slot = (*eye / EYE_STEP).round() * EYE_STEP;
+            }
+            (eyes.count > 0).then_some(eyes)
+        });
+        if let Some(eye) = eye {
+            eyes.insert(entity, eye);
+        }
+        if applied.fresh || applied.eye != eye {
+            moved.push(entity);
+        }
+    }
+    // factor and override the levels of a model are planned with
+    let inputs = |attached: &LodAttached,
+                  transform: &GlobalTransform,
+                  bias: Option<&LodBias>,
+                  forced: Option<&LodOverride>,
+                  applied: Option<&LodApplied>| {
         let bias = settings.bias * bias.map_or(1.0, |bias| bias.0);
         let factor = quantize(
             largest_scale(transform) * bias,
             applied.map(|applied| applied.factor),
         );
-        let now = LodApplied {
-            factor,
-            forced: match attached.broken {
-                true => Some(LodOverride::Off),
-                false => forced.copied(),
-            },
-            meshes: attached.meshes.len(),
+        let forced = match attached.broken {
+            true => Some(LodOverride::Off),
+            false => forced.copied(),
         };
-        if !all && applied == Some(&now) {
-            return;
-        }
-        let Some(lod) = lods.get(&model.0) else {
-            return;
-        };
-        let levels = plan(&lod.def, &settings, factor, now.forced);
-        for &(entity, first, last) in &attached.meshes {
-            let Ok((range, visibility)) = current.get(entity) else {
-                continue;
-            };
-            let (range_wanted, visibility_wanted) = match span(&levels, first, last) {
-                Shown::Within(start, end) => (
-                    Some(VisibilityRange {
-                        start_margin: start,
-                        end_margin: end,
-                        use_aabb: false,
-                    }),
-                    Visibility::Inherited,
-                ),
-                Shown::Always => (None, Visibility::Inherited),
-                Shown::Never if attached.own == Some(entity) => {
-                    (Some(NEVER), Visibility::Inherited)
-                }
-                Shown::Never => (None, Visibility::Hidden),
-            };
-            let Ok(mut entity_commands) = commands.get_entity(entity) else {
-                continue;
-            };
-            // every changed range makes the renderer take all of them again
-            let same = match (range, &range_wanted) {
-                (None, None) => true,
-                (Some(have), Some(want)) => {
-                    have.start_margin == want.start_margin && have.end_margin == want.end_margin
-                }
-                _ => false,
-            };
-            if !same {
-                match range_wanted {
-                    Some(range) => entity_commands.try_insert(range),
-                    None => entity_commands.try_remove::<VisibilityRange>(),
-                };
-            }
-            if attached.own != Some(entity) && visibility != Some(&visibility_wanted) {
-                entity_commands.try_insert(visibility_wanted);
-            }
-        }
-        commands.entity(root).try_insert(now);
+        (factor, forced)
     };
+    // where the nearest level of the prefabs around a model takes over
+    let ceiling = |under: Option<&LodUnder>| {
+        let mut under = under.map(|under| under.0);
+        let mut end: Option<((f32, f32), Entity)> = None;
+        for _ in 0..8 {
+            let Some(outer) = under else {
+                break;
+            };
+            let Ok((_, model, attached, transform, bias, forced, applied, above)) =
+                roots.get(outer)
+            else {
+                break;
+            };
+            under = above.map(|above| above.0);
+            let Some(lod) = lods.get(&model.0) else {
+                continue;
+            };
+            let (factor, forced) = inputs(attached, transform, bias, forced, applied);
+            let own = match plan(&lod.def, &settings, factor, forced).first() {
+                Some(Shown::Within(_, own)) => (own.start, own.end),
+                Some(Shown::Never) => (0.0, 0.0),
+                _ => continue,
+            };
+            if end.is_none_or(|(end, _)| own.0 < end.0) {
+                end = Some((own, outer));
+            }
+        }
+        end
+    };
+    let mut one =
+        |(root, model, attached, transform, bias, forced, applied, under): AppliedRoot| {
+            let (factor, forced) = inputs(attached, transform, bias, forced, applied);
+            let above = ceiling(under);
+            let mut now = LodApplied {
+                factor,
+                forced,
+                meshes: attached.meshes.len(),
+                cap: above.map(|(cap, _)| cap),
+                eye: match attached.group {
+                    true => eyes.get(&root).copied(),
+                    false => above.and_then(|(_, outer)| eyes.get(&outer).copied()),
+                },
+                own: None,
+                reach: 0.0,
+                fresh: false,
+            };
+            if !all && applied.is_some_and(|applied| applied.holds(&now)) {
+                return;
+            }
+            let Some(lod) = lods.get(&model.0) else {
+                return;
+            };
+            let plain = plan(&lod.def, &settings, factor, now.forced);
+            let mut levels = plain.clone();
+            if let Some((start, end)) = now.cap {
+                cap(&mut levels, &(start..end));
+            }
+            if attached.group
+                && let Some(Shown::Within(_, end)) = levels.first()
+            {
+                now.own = Some((end.start, end.end));
+            }
+            let origin = transform.translation();
+            for &(entity, first, last) in &attached.meshes {
+                let Ok((range, visibility)) = current.get(entity) else {
+                    continue;
+                };
+                // how much further away than the root of the prefab the mesh is
+                let mut shift = (0.0, 0.0);
+                if let Ok(place) = places.get(entity) {
+                    if attached.group && first == 0 {
+                        now.reach = now.reach.max(place.translation().distance(origin));
+                    }
+                    if attached.group || now.eye.is_some() {
+                        now.fresh |= place.is_changed();
+                    }
+                    if let Some(eyes) = &now.eye {
+                        shift = eyes.further(place.translation());
+                    }
+                }
+                let shown = match (shift != (0.0, 0.0), attached.group, now.cap) {
+                    (false, ..) => span(&levels, first, last),
+                    (true, true, _) => match span(&levels, first, last) {
+                        Shown::Within(start, end) => {
+                            Shown::Within(shifted(&start, shift.0), shifted(&end, shift.1))
+                        }
+                        shown => shown,
+                    },
+                    (true, false, Some((start, end))) => {
+                        let mut levels = plain.clone();
+                        cap(&mut levels, &shifted(&(start..end), shift.1));
+                        span(&levels, first, last)
+                    }
+                    (true, false, None) => span(&levels, first, last),
+                };
+                let (range_wanted, visibility_wanted) = match shown {
+                    Shown::Within(start, end) => (
+                        Some(VisibilityRange {
+                            start_margin: start,
+                            end_margin: end,
+                            use_aabb: false,
+                        }),
+                        Visibility::Inherited,
+                    ),
+                    Shown::Always => (None, Visibility::Inherited),
+                    Shown::Never if attached.foreign(entity, first) => {
+                        (Some(NEVER), Visibility::Inherited)
+                    }
+                    Shown::Never => (None, Visibility::Hidden),
+                };
+                let Ok(mut entity_commands) = commands.get_entity(entity) else {
+                    continue;
+                };
+                // every changed range makes the renderer take all of them again
+                let same = match (range, &range_wanted) {
+                    (None, None) => true,
+                    (Some(have), Some(want)) => {
+                        have.start_margin == want.start_margin && have.end_margin == want.end_margin
+                    }
+                    _ => false,
+                };
+                if !same {
+                    match range_wanted {
+                        Some(range) => entity_commands.try_insert(range),
+                        None => entity_commands.try_remove::<VisibilityRange>(),
+                    };
+                }
+                if !attached.foreign(entity, first) && visibility != Some(&visibility_wanted) {
+                    entity_commands.try_insert(visibility_wanted);
+                }
+            }
+            commands.entity(root).try_insert(now);
+        };
     if all {
         lost_bias.clear();
         lost_override.clear();
+        lost_under.clear();
         roots.iter().for_each(&mut one);
         return;
     }
     let mut seen = HashSet::new();
     for entity in touched
         .iter()
+        .chain(moved)
         .chain(lost_bias.read())
         .chain(lost_override.read())
+        .chain(lost_under.read())
     {
         if seen.insert(entity)
             && let Ok(root) = roots.get(entity)
         {
             one(root);
+        }
+    }
+    if seen.is_empty() {
+        return;
+    }
+    // what is in a prefab follows the levels of the prefab
+    for (entity, under) in &nested {
+        let mut above = Some(under.0);
+        let mut depth = 0;
+        while let Some(outer) = above.filter(|_| depth < 8) {
+            if seen.contains(&outer) {
+                if seen.insert(entity)
+                    && let Ok(root) = roots.get(entity)
+                {
+                    one(root);
+                }
+                break;
+            }
+            above = nested.get(outer).ok().map(|(_, under)| under.0);
+            depth += 1;
         }
     }
 }

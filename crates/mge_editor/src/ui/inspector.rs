@@ -37,6 +37,9 @@ pub(super) struct Catalog<'a> {
     pub model: Option<(AssetRef, u32)>,
     /// File the detail levels of the inspected entity are made from, a model or a mesh.
     pub lod_model: Option<(AssetRef, u32)>,
+    /// Prefab the inspected entity places, with the distance its picture takes
+    /// over at, whether one is baked right now and how it is baked.
+    pub lod_prefab: Option<(AssetRef, Option<f32>, bool, crate::impostor::Setup)>,
     /// Component index of the collider the gizmo moves.
     pub grabbed: Option<usize>,
     /// Tiles placed on the inspected layer, the widgets work on a copy without them.
@@ -51,6 +54,12 @@ pub(super) enum Wish {
     Edit(AssetRef),
     /// Open this detail level file in its workspace.
     EditLod(AssetRef),
+    /// Bake the picture of this prefab.
+    BakeLod(AssetRef),
+    /// Change how the picture of this prefab is baked.
+    LodSetup(AssetRef, crate::impostor::Setup),
+    /// Move where the picture in this detail level file takes over.
+    LodDistance(AssetRef, f32),
     /// Remove every tile of the layer.
     ClearTiles,
 }
@@ -67,6 +76,7 @@ impl<'a> Catalog<'a> {
             colliders: project.colliders.iter().map(|c| c.path.as_str()).collect(),
             model: None,
             lod_model: None,
+            lod_prefab: None,
             grabbed: None,
             tiles: 0,
             wish: Cell::new(None),
@@ -104,9 +114,26 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                 _ => None,
             })
     });
+    let baking = crate::impostor::busy(editor);
     let mut catalog = Catalog::new(&editor.project);
     catalog.model = model.clone();
     catalog.lod_model = lod_model.clone();
+    // a placed prefab has a picture of all of it as its only level
+    let lod_prefab = before
+        .components
+        .iter()
+        .find_map(|component| match component {
+            ComponentDef::PrefabInstance(instance) if lod_model.is_none() => {
+                Some(instance.prefab.clone())
+            }
+            _ => None,
+        });
+    catalog.lod_prefab = lod_prefab.clone().map(|prefab| {
+        let lod = LodAssetDef::path_for(&prefab);
+        let stand_in = crate::impostor::stand_in(&editor.project, &lod);
+        let setup = crate::impostor::setup(&mut editor.lod, &editor.project, &prefab);
+        (prefab, stand_in, baking, setup)
+    });
     catalog.grabbed = editor.sub_selection;
     catalog.tiles = editor.selected_layer().map_or(0, |layer| {
         let tiles = layer.chunks.iter().flat_map(|chunk| &chunk.tiles);
@@ -132,6 +159,16 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                 && !lod.asset.as_str().is_empty()
             {
                 editor.project.lod(&lod.asset, model, *scene);
+            }
+        }
+    } else if let Some(prefab) = &lod_prefab {
+        for component in &after.components {
+            if let ComponentDef::Lod(lod) = component
+                && !lod.asset.as_str().is_empty()
+            {
+                let index = editor.project.lod(&lod.asset, prefab, 0);
+                // its levels are pictures, there is nothing to generate
+                editor.project.lods[index].seed = false;
             }
         }
     }
@@ -167,7 +204,17 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                 editor.open_lod(&path, &model, scene);
             }
         }
+        Some(Wish::BakeLod(prefab)) => crate::impostor::request(editor, prefab),
+        Some(Wish::LodSetup(prefab, setup)) => crate::impostor::set_setup(editor, &prefab, setup),
+        Some(Wish::LodDistance(lod, distance)) => {
+            crate::impostor::set_distance(editor, &lod, distance)
+        }
         Some(Wish::ClearTiles) | None => {}
+    }
+    if lod_prefab.is_some()
+        && let Some(error) = &editor.lod.impostor_error
+    {
+        ui.colored_label(theme::DANGER, error);
     }
     tile_palette(ui, editor);
 }
@@ -924,9 +971,12 @@ fn lod_ui(ui: &mut egui::Ui, lod: &mut LodDef, catalog: &Catalog) {
         .as_ref()
         .filter(|(model, _)| !model.as_str().is_empty())
     else {
-        row(ui, "file", |ui| {
-            ui.weak("needs a model or a mesh from a file on this node");
-        });
+        match &catalog.lod_prefab {
+            Some(prefab) => prefab_lod_ui(ui, lod, prefab, catalog),
+            None => row(ui, "file", |ui| {
+                ui.weak("needs a model, a mesh from a file or a prefab on this node");
+            }),
+        }
         return;
     };
     if lod.asset.as_str().is_empty() {
@@ -941,6 +991,56 @@ fn lod_ui(ui: &mut egui::Ui, lod: &mut LodDef, catalog: &Catalog) {
             catalog.wish.set(Some(Wish::EditLod(lod.asset.clone())));
         }
     });
+}
+
+/// From afar a placed prefab is drawn as a picture of all of it, the models in
+/// it keep their own levels up to there.
+fn prefab_lod_ui(
+    ui: &mut egui::Ui,
+    lod: &mut LodDef,
+    (prefab, stand_in, baking, setup): &(AssetRef, Option<f32>, bool, crate::impostor::Setup),
+    catalog: &Catalog,
+) {
+    if lod.asset.as_str().is_empty() {
+        lod.asset = LodAssetDef::path_for(prefab);
+    }
+    row(ui, "file", |ui| readout(ui, lod.asset.as_str()));
+    row(ui, "impostor", |ui| {
+        if let Some(mut distance) = *stand_in {
+            let dragged = ui
+                .add(
+                    DragValue::new(&mut distance)
+                        .speed(1.0)
+                        .range(1.0..=f32::MAX)
+                        .prefix("from ")
+                        .suffix(" m"),
+                )
+                .on_hover_text("Distance the picture takes over at");
+            if dragged.changed() {
+                catalog
+                    .wish
+                    .set(Some(Wish::LodDistance(lod.asset.clone(), distance)));
+            }
+        }
+        let label = match (*baking, stand_in) {
+            (true, _) => "Baking…",
+            (false, Some(_)) => "Bake Again",
+            (false, None) => "Bake",
+        };
+        let button = ui
+            .add_enabled(!*baking, egui::Button::new(label))
+            .on_hover_text("Takes pictures of the prefab it is drawn with from afar");
+        if button.clicked() {
+            catalog.wish.set(Some(Wish::BakeLod(prefab.clone())));
+        }
+    });
+    let mut wanted = *setup;
+    super::lod::impostor_setup_ui(ui, &mut wanted);
+    if wanted != *setup {
+        catalog
+            .wish
+            .set(Some(Wish::LodSetup(prefab.clone(), wanted)));
+    }
 }
 
 fn dof_ui(ui: &mut egui::Ui, dof: &mut DepthOfFieldDef) {

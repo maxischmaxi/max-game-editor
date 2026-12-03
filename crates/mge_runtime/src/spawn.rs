@@ -336,6 +336,11 @@ impl Spawner<'_, '_> {
     }
 }
 
+/// The mesh of a shape that is built, shapes taken from a file have none.
+pub fn shape_mesh(shape: &MeshShape) -> Option<Mesh> {
+    (!matches!(shape, MeshShape::Asset { .. })).then(|| build_mesh(shape))
+}
+
 fn build_mesh(shape: &MeshShape) -> Mesh {
     let mut mesh: Mesh = match *shape {
         MeshShape::Cuboid { size } => Cuboid::from_size(size).into(),
@@ -436,7 +441,7 @@ pub(crate) fn transform_of(def: &TransformDef) -> Transform {
 }
 
 /// Entities of a prefab with the overrides of one instance applied.
-fn with_overrides<'a>(
+pub fn with_overrides<'a>(
     entities: &'a [EntityDef],
     instance: &PrefabInstanceDef,
 ) -> Cow<'a, [EntityDef]> {

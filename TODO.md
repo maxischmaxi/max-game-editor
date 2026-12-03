@@ -1,5 +1,5 @@
 # TODO
 
-- Draw the scattered objects of far tiles as impostors (one textured quad per object) where even the merged coarse meshes are too many triangles.
-- Merge far tiles of scattered objects that have no lod, which needs a distance to decide by.
-- Level of detail for scattered prefabs that cannot be flattened (lights, skinned models, own components).
+- With several cameras around a prefab its models and its impostor overlap for a moment where the cameras disagree. Exact switching needs ranges per view.
+- A custom shader that moves vertices is baked without that in the normals of an impostor.
+- Nothing of the impostor bake has run on a GPU yet: check colours, normals, the card that lies flat and custom shaders in the editor.

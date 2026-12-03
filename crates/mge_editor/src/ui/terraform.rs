@@ -351,9 +351,18 @@ pub fn layers(ui: &mut egui::Ui, editor: &mut Editor) {
             });
         });
     }
-    let mut edit_lod = None;
+    let mut act = None;
     if let Some(selected) = def.scatter.get_mut(kind) {
-        edit_lod = kind_ui(ui, selected, &sources);
+        // where the picture of a prefab takes over
+        let stand_in = selected
+            .lod
+            .as_ref()
+            .and_then(|lod| crate::impostor::stand_in(&editor.project, lod));
+        let baking = crate::impostor::busy(editor);
+        let prefab = selected.source.clone().filter(crate::impostor::is_prefab);
+        let setup =
+            prefab.map(|prefab| crate::impostor::setup(&mut editor.lod, &editor.project, &prefab));
+        act = kind_ui(ui, selected, &sources, stand_in, baking, setup);
     }
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -387,8 +396,17 @@ pub fn layers(ui: &mut egui::Ui, editor: &mut Editor) {
         }
     }
     editor.set_terrain(def, true);
-    if let Some((lod, source)) = edit_lod {
-        editor.open_lod(&lod, &source, 0);
+    match act {
+        Some(KindAct::Edit(lod, source)) => editor.open_lod(&lod, &source, 0),
+        Some(KindAct::Bake(source)) => crate::impostor::request(editor, source),
+        Some(KindAct::Setup(source, setup)) => crate::impostor::set_setup(editor, &source, setup),
+        Some(KindAct::Distance(lod, distance)) => {
+            crate::impostor::set_distance(editor, &lod, distance)
+        }
+        None => {}
+    }
+    if let Some(error) = &editor.lod.impostor_error {
+        ui.colored_label(theme::DANGER, error);
     }
     editor.rename = rename;
     if let Some(keep) = renamed {
@@ -430,20 +448,37 @@ fn layer_ui(ui: &mut egui::Ui, layer: &mut TerrainLayerDef, catalog: &Catalog) {
     });
 }
 
-/// Returns the detail level file and its model once the user wants to edit it.
+/// What the user wants done with the detail levels of a scattered object.
+enum KindAct {
+    /// The detail level file and its model, to edit in the tab of their own.
+    Edit(AssetRef, AssetRef),
+    /// Takes the pictures of this prefab.
+    Bake(AssetRef),
+    /// Changes how the pictures of this prefab are taken.
+    Setup(AssetRef, crate::impostor::Setup),
+    /// Moves the distance the picture of a prefab takes over at.
+    Distance(AssetRef, f32),
+}
+
+/// `stand_in` is the distance the picture of a prefab takes over at, once it is baked.
 fn kind_ui(
     ui: &mut egui::Ui,
     kind: &mut ScatterKindDef,
     sources: &[&str],
-) -> Option<(AssetRef, AssetRef)> {
-    let mut edit = None;
-    // detail levels are made from a model file, a prefab has none of its own
-    let model = kind
+    stand_in: Option<f32>,
+    baking: bool,
+    setup: Option<crate::impostor::Setup>,
+) -> Option<KindAct> {
+    let mut act = None;
+    let source = kind
         .source
         .clone()
-        .filter(|source| !source.as_str().is_empty() && !source.is_document());
-    match &model {
-        Some(model) if kind.lod.is_some() => kind.lod = Some(LodAssetDef::path_for(model)),
+        .filter(|source| !source.as_str().is_empty());
+    // detail levels are made from a model file, a prefab has a picture of itself
+    let prefab = source.clone().filter(crate::impostor::is_prefab);
+    let model = source.filter(|source| !source.is_document());
+    match model.as_ref().or(prefab.as_ref()) {
+        Some(source) if kind.lod.is_some() => kind.lod = Some(LodAssetDef::path_for(source)),
         Some(_) => {}
         None => kind.lod = None,
     }
@@ -483,7 +518,65 @@ fn kind_ui(
             )
             .on_hover_text("Distance in world units, 0 shows it at any distance");
         });
+        if let Some(prefab) = &prefab {
+            row(ui, "impostor", |ui| {
+                ui.horizontal(|ui| {
+                    let mut on = kind.lod.is_some();
+                    ui.checkbox(&mut on, "").on_hover_text(
+                        "Draws the whole prefab as a few flat pictures from afar. \
+                         Models in the prefab keep their own detail levels up to there.",
+                    );
+                    if on != kind.lod.is_some() {
+                        kind.lod = on.then(|| LodAssetDef::path_for(prefab));
+                        // the first pictures are taken right away
+                        if on && stand_in.is_none() && !baking {
+                            act = Some(KindAct::Bake(prefab.clone()));
+                        }
+                    }
+                    let Some(lod) = &kind.lod else {
+                        return;
+                    };
+                    if let Some(mut distance) = stand_in {
+                        let drag = ui
+                            .add(
+                                DragValue::new(&mut distance)
+                                    .speed(1.0)
+                                    .range(1.0..=100_000.0)
+                                    .prefix("from "),
+                            )
+                            .on_hover_text("Distance the pictures take over at");
+                        if drag.changed() {
+                            act = Some(KindAct::Distance(lod.clone(), distance));
+                        }
+                    }
+                    let label = match (baking, stand_in) {
+                        (true, _) => "Baking…",
+                        (false, Some(_)) => "Bake Again",
+                        (false, None) => "Bake",
+                    };
+                    if ui.add_enabled(!baking, egui::Button::new(label)).clicked() {
+                        act = Some(KindAct::Bake(prefab.clone()));
+                    }
+                    if let Some(mut wanted) = setup {
+                        ui.menu_button("Setup", |ui| {
+                            grid(ui, "kind impostor", |ui| {
+                                super::lod::impostor_setup_ui(ui, &mut wanted)
+                            });
+                        })
+                        .response
+                        .on_hover_text("How the pictures are taken, used by the next bake");
+                        if Some(wanted) != setup {
+                            act = Some(KindAct::Setup(prefab.clone(), wanted));
+                        }
+                    }
+                });
+            });
+        }
         row(ui, "level of detail", |ui| {
+            if prefab.is_some() {
+                ui.weak("taken from the models in the prefab");
+                return;
+            }
             let Some(model) = &model else {
                 ui.weak("needs a model as source");
                 return;
@@ -500,13 +593,13 @@ fn kind_ui(
                 if let Some(lod) = &kind.lod
                     && ui.button("Edit in LOD tab").clicked()
                 {
-                    edit = Some((lod.clone(), model.clone()));
+                    act = Some(KindAct::Edit(lod.clone(), model.clone()));
                 }
             });
         });
     });
     kind.scale_max = kind.scale_max.max(kind.scale_min);
-    edit
+    act
 }
 
 const LANDSCAPES: [(&str, Landscape); 4] = [

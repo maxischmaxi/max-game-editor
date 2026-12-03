@@ -64,6 +64,13 @@ pub struct LodState {
     pub simulated: Option<f32>,
     pub auto_generate: bool,
     pub generate_requested: bool,
+    /// How the impostor of a model or prefab is baked, as far as it was looked at.
+    pub impostor_setups: HashMap<AssetRef, crate::impostor::Setup>,
+    pub impostor_requested: bool,
+    /// Impostors that wait to be baked.
+    pub impostor_queue: Vec<crate::impostor::Job>,
+    pub impostor_baking: bool,
+    pub impostor_error: Option<String>,
     pub load_failed: bool,
     /// Triangles of the model as it was imported.
     pub triangles: usize,
@@ -84,6 +91,11 @@ impl Default for LodState {
             simulated: None,
             auto_generate: true,
             generate_requested: false,
+            impostor_setups: HashMap::default(),
+            impostor_requested: false,
+            impostor_queue: Vec::new(),
+            impostor_baking: false,
+            impostor_error: None,
             load_failed: false,
             triangles: 0,
             radius: 0.0,

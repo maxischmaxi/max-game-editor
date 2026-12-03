@@ -21,7 +21,17 @@
 //! That holds for model and mesh components, skinned and morphed models and
 //! objects scattered on a terrain, all from the one file next to the model.
 //! A scattered prefab uses the lods of the models in it. Nothing has to be
-//! set up for that.
+//! set up for that. The last level can be an impostor baked in the editor, a
+//! few crossed cards with pictures of the model and of the directions its
+//! surfaces face, so it is lit like the model. A scattered prefab can have an
+//! impostor of all of it, its models switch their own levels up to there.
+//! The same holds for a prefab placed in a map: a lod component next to its
+//! prefab instance makes everything below give way to the impostor, lights
+//! and other components stay as they are. An impostor can have a card that
+//! lies flat, for games that look down on the world.
+//! A prefab switches as a whole, at the distance of its root to the camera.
+//! With several cameras none of them sees a gap, a camera may see the prefab
+//! and its impostor on top of each other for a moment instead.
 //!
 //! It is built to cost nothing while nothing changes: levels are only worked
 //! out when a model spawns, moves in scale or the settings change, models of
@@ -29,7 +39,8 @@
 //! levels the camera can see there. Most tiles hold one mesh per object, a
 //! level the camera just left is kept hidden for its way back, and the objects
 //! of a tile far away are drawn as one mesh per material
-//! ([`LodSettings::merge_scatter`]). [`LodSettings`] tunes it for the whole game,
+//! ([`LodSettings::merge_scatter`]), objects without levels from
+//! [`LodSettings::merge_distance`] on. [`LodSettings`] tunes it for the whole game,
 //! as the start value in [`MgePlugin::lod`] or as a resource while it runs:
 //!
 //! ```ignore
@@ -94,7 +105,7 @@ pub use lod::{
     MgeLod, MgeLodMeshes, ModelLod,
 };
 pub use shader_material::{MgeShaderExt, MgeShaderMaterial, TEMPLATE_SHADER};
-pub use spawn::{MeshCache, patch_entity};
+pub use spawn::{MeshCache, patch_entity, shape_mesh, with_overrides};
 
 pub mod prelude {
     pub use crate::assets::{MgeCollider, MgeMap, MgeMaterial, MgePrefab, MgeWorld};

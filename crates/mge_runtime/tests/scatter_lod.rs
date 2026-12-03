@@ -19,6 +19,9 @@ const TILE_SIZE: f32 = 16.0;
 /// Where the scattered quads switch to their coarse level.
 const SWITCH: f32 = 100.0;
 const PREFAB: &str = "prefabs/quad.prefab.ron";
+const PREFAB_LOD: &str = "prefabs/quad.prefab.lod.ron";
+/// Where a scattered prefab switches to the picture of itself.
+const PICTURE: f32 = 300.0;
 
 fn write(root: &Path, file: &str, bytes: impl AsRef<[u8]>) {
     let path = root.join(file);
@@ -69,8 +72,30 @@ fn write_quad(root: &Path) {
     write(root, MODEL, gltf);
 }
 
-/// A world with two scattered quads, placed through a prefab or as the model itself.
-fn write_world(name: &str, prefab: bool) -> PathBuf {
+/// What the scattered quads are placed through.
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    Model,
+    /// The model without detail levels.
+    PlainModel,
+    Prefab,
+    /// A prefab that is drawn as a picture of itself from afar.
+    PicturedPrefab,
+    /// A prefab that has to be spawned as it is.
+    TaggedPrefab,
+    /// The same with a picture of itself from afar.
+    TaggedPicturedPrefab,
+}
+
+/// A world with two scattered quads.
+fn write_world(name: &str, source: Source) -> PathBuf {
+    let prefab = matches!(
+        source,
+        Source::Prefab
+            | Source::PicturedPrefab
+            | Source::TaggedPrefab
+            | Source::TaggedPicturedPrefab
+    );
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&root);
 
@@ -117,10 +142,23 @@ fn write_world(name: &str, prefab: bool) -> PathBuf {
         }),
         ComponentDef::Lod(LodDef { asset: LOD.into() }),
     ];
+    if matches!(source, Source::TaggedPrefab | Source::TaggedPicturedPrefab) {
+        quad.tags = vec!["tree".into()];
+    }
     let prefab_def = PrefabDef {
         entities: vec![quad],
     };
     write(&root, PREFAB, prefab_def.to_ron().unwrap());
+    // the quad stands in for the picture, it has a vertex more than the coarse level
+    let mut pictures = LodAssetDef::new(PREFAB.into(), 0);
+    pictures.levels = vec![LodLevelDef {
+        distance: PICTURE,
+        source: LodSource::Model {
+            source: MODEL.into(),
+            scene: 0,
+        },
+    }];
+    write(&root, PREFAB_LOD, pictures.to_ron().unwrap());
 
     let map = MapDef {
         kind: MapKind::D3,
@@ -139,7 +177,13 @@ fn write_world(name: &str, prefab: bool) -> PathBuf {
                     true => PREFAB.into(),
                     false => MODEL.into(),
                 }),
-                lod: (!prefab).then(|| LOD.into()),
+                lod: match source {
+                    Source::Model => Some(LOD.into()),
+                    Source::PicturedPrefab | Source::TaggedPicturedPrefab => {
+                        Some(PREFAB_LOD.into())
+                    }
+                    _ => None,
+                },
                 cull_distance: 0.0,
                 ..Default::default()
             }],
@@ -231,11 +275,11 @@ fn run_until(app: &mut App, mut done: impl FnMut(&mut App) -> bool) {
 
 /// Spawns the map with a camera `distance` away from the scattered tile.
 fn spawn(name: &str, distance: f32) -> (App, Entity, Vec3) {
-    spawn_world(name, distance, false)
+    spawn_world(name, distance, Source::Model)
 }
 
-fn spawn_world(name: &str, distance: f32, prefab: bool) -> (App, Entity, Vec3) {
-    let root = write_world(name, prefab);
+fn spawn_world(name: &str, distance: f32, source: Source) -> (App, Entity, Vec3) {
+    let root = write_world(name, source);
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -251,7 +295,9 @@ fn spawn_world(name: &str, distance: f32, prefab: bool) -> (App, Entity, Vec3) {
     .init_asset::<Mesh>()
     .init_asset::<Image>()
     .init_asset::<StandardMaterial>()
-    .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
+    .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+    // spawned scenes carry the materials the handler above put on them
+    .register_type::<MeshMaterial3d<StandardMaterial>>();
     app.finish();
     app.cleanup();
     app.world_mut()
@@ -284,7 +330,10 @@ fn spawn_world(name: &str, distance: f32, prefab: bool) -> (App, Entity, Vec3) {
             Transform::from_translation(holder + Vec3::X * distance),
         ))
         .id();
-    run_until(&mut app, |app| !drawn(app).is_empty());
+    // a prefab that is spawned as it is has its meshes further down
+    if !matches!(source, Source::TaggedPrefab | Source::TaggedPicturedPrefab) {
+        run_until(&mut app, |app| !drawn(app).is_empty());
+    }
     for _ in 0..3 {
         app.update();
     }
@@ -336,7 +385,7 @@ fn a_level_out_of_reach_waits_for_the_camera_to_come_back() {
 
 #[test]
 fn a_scattered_prefab_uses_the_lod_of_its_model() {
-    let (mut app, camera, holder) = spawn_world("scatter_lod_prefab", SWITCH, true);
+    let (mut app, camera, holder) = spawn_world("scatter_lod_prefab", SWITCH, Source::Prefab);
     assert_eq!(
         shape(&mut app),
         [(3, true), (3, true), (4, true), (4, true)]
@@ -401,5 +450,119 @@ fn switched_off_every_object_keeps_full_detail() {
     for _ in 0..4 {
         app.update();
     }
+    // far away the objects are merged, with all of their vertices
+    assert_eq!(shape(&mut app), [(8, false)]);
+    app.world_mut().resource_mut::<LodSettings>().merge_scatter = false;
+    for _ in 0..4 {
+        app.update();
+    }
     assert_eq!(shape(&mut app), [(4, false), (4, false)]);
+}
+
+#[test]
+fn a_scattered_prefab_that_is_spawned_as_it_is_keeps_its_lod() {
+    let (mut app, ..) = spawn_world("scatter_lod_whole", SWITCH, Source::TaggedPrefab);
+    run_until(&mut app, |app| {
+        let world = app.world_mut();
+        world.query::<&LodLevel>().iter(world).count() >= 4
+    });
+    let world = app.world_mut();
+    assert_eq!(world.query::<&ModelLod>().iter(world).count(), 2);
+    let mut levels: Vec<u8> = world
+        .query::<&LodLevel>()
+        .iter(world)
+        .map(|level| level.0)
+        .collect();
+    levels.sort();
+    assert_eq!(levels, [0, 0, 1, 1]);
+}
+
+#[test]
+fn objects_without_levels_are_one_mesh_from_a_distance_on() {
+    let (mut app, camera, holder) = spawn_world("scatter_lod_plain", 0.0, Source::PlainModel);
+    assert_eq!(shape(&mut app), [(4, false), (4, false)]);
+    move_to(&mut app, camera, holder + Vec3::X * 500.0);
+    assert_eq!(shape(&mut app), [(8, false)]);
+    move_to(&mut app, camera, holder);
+    assert_eq!(shape(&mut app), [(4, false), (4, false)]);
+
+    app.world_mut().resource_mut::<LodSettings>().merge_distance = 0.0;
+    move_to(&mut app, camera, holder + Vec3::X * 500.0);
+    assert_eq!(shape(&mut app), [(4, false), (4, false)]);
+}
+
+#[test]
+fn a_scattered_prefab_is_a_picture_of_itself_from_afar() {
+    let (mut app, camera, holder) = spawn_world("scatter_lod_picture", 0.0, Source::PicturedPrefab);
+    app.world_mut().resource_mut::<LodSettings>().merge_scatter = false;
+    assert_eq!(shape(&mut app), [(4, false), (4, false)]);
+    // up to the picture the model in the prefab switches its own levels
+    move_to(&mut app, camera, holder + Vec3::X * SWITCH);
+    assert_eq!(
+        shape(&mut app),
+        [(3, true), (3, true), (4, true), (4, true)]
+    );
+    move_to(&mut app, camera, holder + Vec3::X * 200.0);
+    assert_eq!(shape(&mut app), [(3, false), (3, false)]);
+    move_to(&mut app, camera, holder + Vec3::X * 1000.0);
+    assert_eq!(shape(&mut app), [(4, false), (4, false)]);
+
+    app.world_mut().resource_mut::<LodSettings>().merge_scatter = true;
+    move_to(&mut app, camera, holder + Vec3::X * 1001.0);
+    assert_eq!(shape(&mut app), [(8, false)]);
+}
+
+/// Vertices of every mesh with the distances it starts and stops to be drawn at.
+fn ranges(app: &mut App) -> Vec<(usize, i32, i32)> {
+    let world = app.world_mut();
+    let found: Vec<(Handle<Mesh>, VisibilityRange)> = world
+        .query::<(&Mesh3d, &VisibilityRange)>()
+        .iter(world)
+        .map(|(mesh, range)| (mesh.0.clone(), range.clone()))
+        .collect();
+    let meshes = world.resource::<Assets<Mesh>>();
+    let round = |distance: f32| distance.min(9999.0).round() as i32;
+    let mut ranges: Vec<_> = found
+        .into_iter()
+        .map(|(mesh, range)| {
+            let vertices = meshes.get(&mesh).map_or(0, Mesh::count_vertices);
+            (
+                vertices,
+                round(range.start_margin.start),
+                round(range.end_margin.end),
+            )
+        })
+        .collect();
+    ranges.sort();
+    ranges
+}
+
+#[test]
+fn a_prefab_that_is_spawned_as_it_is_gives_way_to_its_picture() {
+    let (mut app, ..) = spawn_world(
+        "scatter_lod_whole_picture",
+        SWITCH,
+        Source::TaggedPicturedPrefab,
+    );
+    run_until(&mut app, |app| ranges(app).len() >= 6);
+    for _ in 0..4 {
+        app.update();
+    }
+    // the terrain has ranges of its own
+    let objects: Vec<_> = ranges(&mut app)
+        .into_iter()
+        .filter(|(vertices, ..)| *vertices <= 4)
+        .collect();
+    // the model keeps its levels up to where the picture of the prefab takes over
+    assert_eq!(
+        objects,
+        [
+            (3, 100, 330),
+            (3, 100, 330),
+            (4, 0, 110),
+            (4, 0, 110),
+            (4, 300, 9999),
+            (4, 300, 9999)
+        ]
+    );
 }

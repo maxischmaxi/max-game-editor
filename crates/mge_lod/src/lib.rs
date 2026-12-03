@@ -3,6 +3,8 @@
 //! A level only picks vertices of the original and connects them anew, so
 //! normals, uvs and every other attribute stay what they were.
 
+pub mod impostor;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use meshopt::{SimplifyOptions, VertexDataAdapter, typed_to_bytes};

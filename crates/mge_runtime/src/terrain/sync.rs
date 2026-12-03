@@ -1,5 +1,7 @@
 //! Keeps the tile entities of a spawned terrain in line with its tile assets.
 
+use std::sync::Arc;
+
 use bevy::asset::{AssetId, LoadState, RenderAssetUsages, UntypedAssetId};
 use bevy::camera::visibility::VisibilityRange;
 use bevy::ecs::system::SystemParam;
@@ -9,7 +11,9 @@ use bevy::mesh::{Indices, MeshVertexAttributeId, PrimitiveTopology};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::world_serialization::{WorldAsset, WorldAssetRoot};
-use mge_format::{ComponentDef, LodAssetDef, ScatterInstance, TerrainDef, TerrainTile};
+use mge_format::{
+    ComponentDef, LodAssetDef, LodLevelDef, ScatterInstance, TerrainDef, TerrainTile,
+};
 
 use super::field::march;
 use super::material::TerrainLook;
@@ -334,7 +338,7 @@ const MERGE_VERTICES: usize = 65_536;
 /// Objects a frame may give other ranges.
 const TUNE_BUDGET: usize = 2048;
 
-type Plans = HashMap<(AssetId<MgeLod>, u32), Vec<Shown>>;
+type Plans = HashMap<(PlanKey, u32), Vec<Shown>>;
 
 /// What [`stream_scatter`] remembers between frames.
 #[derive(Default)]
@@ -392,7 +396,7 @@ fn stream_scatter(
         state.known.clear();
         state.data.clear();
     }
-    if reloaded || retuned {
+    if reloaded || retuned || sources.changed() {
         state.plans.clear();
     }
     // the distance a model is hidden at does not count for scattered objects
@@ -405,6 +409,7 @@ fn stream_scatter(
     let mut budget = SCATTER_BUDGET;
     let mut tunes = TUNE_BUDGET;
     let mut merges = MERGE_BUDGET;
+    let by_distance = seen && tuning.merge_scatter && tuning.merge_distance > 0.0;
     for (holder, mut scatter, transform) in &mut holders {
         // what happens here is no change others have to follow
         let scatter = scatter.bypass_change_detection();
@@ -414,11 +419,15 @@ fn stream_scatter(
             scatter.flat = None;
             scatter.unmergeable = false;
         }
-        if retuned && leveled {
+        // what is drawn depends on how far away the cameras are
+        let banded = leveled || (by_distance && matches!(scatter.flat, Some(Flat::Groups(_))));
+        if retuned && banded {
             scatter.done = false;
+            // the merged mesh may be made of another level now
+            scatter.merged_stale = !scatter.merged.is_empty();
         }
         let culled = scatter.cull_distance > 0.0 && seen;
-        if scatter.done && !culled && !leveled {
+        if scatter.done && !culled && !banded {
             continue;
         }
         // a new holder has no place in the world yet
@@ -481,6 +490,10 @@ fn stream_scatter(
                     match &*source {
                         ScatterSource::Prefab(prefab) => {
                             object.insert(PrefabRoot(prefab.clone()));
+                            // the pictures of the prefab take over from afar
+                            if let Some(lod) = &*follows {
+                                object.insert(ModelLod(lod.clone()));
+                            }
                         }
                         ScatterSource::Model(model) => {
                             object.insert(WorldAssetRoot(model.clone()));
@@ -510,16 +523,19 @@ fn stream_scatter(
             continue;
         }
         if !settled {
+            // objects that never get simpler are merged from a fixed distance on
+            let beyond = (by_distance && nearest - *reach - slack > tuning.merge_distance)
+                || (seen && groups.iter().any(|group| group.lod.is_some()));
             spawned.resize_with(groups.len(), Spawned::default);
             for (group, spawned) in groups.iter().zip(spawned.iter_mut()) {
                 let lod = group
                     .lod
                     .as_ref()
                     .filter(|_| seen)
-                    .and_then(|handle| Some((handle.id(), sources.lods.get(handle)?)));
+                    .and_then(|lod| lod.def(&sources.lods));
                 let (band, keep, far) = match lod {
                     // without a camera everything keeps full detail
-                    None => (1, 1, seen),
+                    None => (1, 1, beyond),
                     Some((id, lod)) => {
                         let factors =
                             [small, large].map(|scale| quantize(size * group.scale * scale, None));
@@ -527,7 +543,7 @@ fn stream_scatter(
                             state
                                 .plans
                                 .entry((id, factor.to_bits()))
-                                .or_insert_with(|| plan(&lod.def, &tuning, factor, None));
+                                .or_insert_with(|| plan(lod, &tuning, factor, None));
                         }
                         let small = &state.plans[&(id, factors[0].to_bits())];
                         let large = &state.plans[&(id, factors[1].to_bits())];
@@ -548,7 +564,10 @@ fn stream_scatter(
                                 )
                             })
                             .unwrap_or(0);
-                        (band, keep, last > 0 && keep == 1 << last)
+                        match last {
+                            0 => (band, keep, beyond),
+                            _ => (band, keep, keep == 1 << last),
+                        }
                     }
                 };
                 let ranged = band.count_ones() > 1;
@@ -568,8 +587,7 @@ fn stream_scatter(
         let merge = tuning.merge_scatter
             && seen
             && !*unmergeable
-            && spawned.iter().all(|spawned| spawned.far)
-            && groups.iter().any(|group| group.lod.is_some());
+            && spawned.iter().all(|spawned| spawned.far);
         if merge {
             let finish = |commands: &mut Commands, spawned: &mut Vec<Spawned>| {
                 let crowds = spawned.iter_mut().flat_map(|group| group.crowds.drain(..));
@@ -619,7 +637,7 @@ fn stream_scatter(
                 .lod
                 .as_ref()
                 .filter(|_| spawned.ranged)
-                .and_then(|handle| Some((handle.id(), &sources.lods.get(handle)?.def)));
+                .and_then(|lod| lod.def(&sources.lods));
             let scale = size * group.scale;
             spawned.crowds.resize(group.levels.len(), None);
             let covered = !merged.is_empty()
@@ -743,7 +761,7 @@ fn stream_scatter(
 fn range_of(
     plans: &mut Plans,
     tuning: &LodSettings,
-    lod: Option<(AssetId<MgeLod>, &LodAssetDef)>,
+    lod: Option<(PlanKey, &LodAssetDef)>,
     size: f32,
     level: usize,
 ) -> Option<VisibilityRange> {
@@ -788,6 +806,9 @@ fn tune(
     crowd.tuned += count;
 }
 
+/// Levels a group can have, one bit each in the bands.
+const MAX_LEVELS: usize = 16;
+
 /// Share of the reach of a holder its distance may change by before its levels are picked again.
 const BAND_SLACK: f32 = 0.2;
 
@@ -816,8 +837,33 @@ fn band_mask(small: &[Shown], large: &[Shown], nearest: f32, furthest: f32) -> u
     mask.max(1)
 }
 
-/// The meshes of a model, its lod and its scale below the object.
-type FlatModel = (Vec<FlatPart>, Option<Handle<MgeLod>>, f32);
+/// The meshes of a model, its lod and its place below the object.
+type FlatModel = (Vec<FlatPart>, Option<Handle<MgeLod>>, Transform);
+
+/// Names the levels a plan was made for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum PlanKey {
+    Asset(AssetId<MgeLod>),
+    /// Address of the levels of a prefab, they live as long as its groups are known.
+    Own(usize),
+}
+
+/// The distances the levels of a group switch at.
+#[derive(Debug, Clone)]
+enum GroupLod {
+    Asset(Handle<MgeLod>),
+    /// Levels of several models put together, a prefab has no file for them.
+    Own(Arc<LodAssetDef>),
+}
+
+impl GroupLod {
+    fn def<'a>(&'a self, lods: &'a Assets<MgeLod>) -> Option<(PlanKey, &'a LodAssetDef)> {
+        match self {
+            Self::Asset(handle) => Some((PlanKey::Asset(handle.id()), &lods.get(handle)?.def)),
+            Self::Own(def) => Some((PlanKey::Own(Arc::as_ptr(def) as usize), def)),
+        }
+    }
+}
 
 /// A mesh of a scatter source with its place below the object.
 type FlatPart = (Handle<Mesh>, Handle<StandardMaterial>, Transform);
@@ -828,7 +874,7 @@ struct FlatGroup {
     /// Meshes of every detail level, the original first.
     levels: Vec<Vec<FlatPart>>,
     /// Picks the level, none with a single one.
-    lod: Option<Handle<MgeLod>>,
+    lod: Option<GroupLod>,
     /// Scale of the model below its object.
     scale: f32,
 }
@@ -898,23 +944,30 @@ impl FlatSources<'_> {
             ScatterSource::Missing => None,
             ScatterSource::Model(model) => self
                 .model(model)?
-                .map(|parts| vec![(parts, lod.cloned(), 1.0)]),
+                .map(|parts| vec![(parts, lod.cloned(), Transform::IDENTITY)]),
             ScatterSource::Prefab(prefab) => self.prefab(prefab)?,
         };
         let flat = match models {
             None => Flat::Whole,
             Some(models) => {
                 let mut groups = Vec::with_capacity(models.len());
-                for (parts, lod, scale) in models {
+                let prefab = matches!(source, ScatterSource::Prefab(_));
+                for (parts, lod, place) in models {
+                    // the levels of a prefab are its pictures, its models bring their own
                     let levels = match &lod {
-                        Some(lod) => self.levels(parts, lod)?,
+                        Some(lod) => self.levels(parts, lod, place)?,
                         None => vec![parts],
                     };
                     groups.push(FlatGroup {
-                        lod: lod.filter(|_| levels.len() > 1),
+                        lod: lod.filter(|_| levels.len() > 1).map(GroupLod::Asset),
                         levels,
-                        scale,
+                        scale: place.scale.max_element(),
                     });
+                }
+                if let (true, Some(lod)) = (prefab, lod)
+                    && let Some(group) = self.stand_in(&groups, lod)?
+                {
+                    groups = vec![group];
                 }
                 Flat::Groups(groups)
             }
@@ -924,10 +977,13 @@ impl FlatSources<'_> {
     }
 
     /// The meshes of every detail level, none while one of them is still loading.
+    ///
+    /// `place` is where the model stands below its object.
     fn levels(
         &mut self,
         parts: Vec<FlatPart>,
         handle: &Handle<MgeLod>,
+        place: Transform,
     ) -> Option<Vec<Vec<FlatPart>>> {
         let Some(lod) = self.lods.get(handle) else {
             let loading = matches!(
@@ -969,7 +1025,9 @@ impl FlatSources<'_> {
                         );
                         return Some(vec![parts]);
                     };
-                    flat
+                    flat.into_iter()
+                        .map(|(mesh, material, local)| (mesh, material, place * local))
+                        .collect()
                 }
                 (LodSource::Auto(_), Some(generated)) => {
                     let Some(meshes) = &mut self.meshes else {
@@ -1005,6 +1063,104 @@ impl FlatSources<'_> {
         }
         levels.insert(0, parts);
         Some(levels)
+    }
+
+    /// The groups of a prefab as one, with the pictures of the whole prefab as
+    /// its last levels. Up to the first picture every model switches its own
+    /// levels where it would on its own.
+    ///
+    /// Outer none: not loaded yet. Inner none: the prefab has no pictures.
+    fn stand_in(
+        &mut self,
+        groups: &[FlatGroup],
+        handle: &Handle<MgeLod>,
+    ) -> Option<Option<FlatGroup>> {
+        let Some(lod) = self.lods.get(handle) else {
+            let loading = matches!(
+                self.server.get_load_state(handle.id()),
+                Some(LoadState::Loading)
+            );
+            return (!loading).then_some(None);
+        };
+        let mut pictures = Vec::new();
+        for (index, level) in lod.def.levels.iter().enumerate() {
+            if !matches!(level.source, LodSource::Model { .. }) {
+                continue;
+            }
+            let parts = match lod.model(index) {
+                Some(model) => self.model(model)?,
+                None => None,
+            };
+            if let Some(parts) = parts {
+                pictures.push((level.clone(), parts));
+            }
+        }
+        pictures.sort_by(|a, b| a.0.distance.total_cmp(&b.0.distance));
+        pictures.truncate(MAX_LEVELS - 1);
+        let Some(first) = pictures.first().map(|(level, _)| level.distance) else {
+            return Some(None);
+        };
+
+        // distances the levels of every model start at
+        let steps: Vec<Vec<f32>> = groups
+            .iter()
+            .map(|group| {
+                let def = group.lod.as_ref().and_then(|lod| lod.def(&self.lods));
+                let Some((_, def)) = def else {
+                    return Vec::new();
+                };
+                let mut reached = 0.0f32;
+                def.levels
+                    .iter()
+                    .take(group.levels.len().saturating_sub(1))
+                    .map(|level| {
+                        reached = reached.max(level.distance * group.scale);
+                        reached
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut cuts: Vec<f32> = steps
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|step| *step < first * 0.999)
+            .collect();
+        cuts.sort_by(f32::total_cmp);
+        cuts.dedup_by(|a, b| (*a - *b).abs() <= b.abs() * 1.0e-3);
+        cuts.truncate(MAX_LEVELS - 1 - pictures.len());
+
+        let mut levels = Vec::with_capacity(1 + cuts.len() + pictures.len());
+        for start in std::iter::once(0.0).chain(cuts.iter().copied()) {
+            let mut parts = Vec::new();
+            for (group, steps) in groups.iter().zip(&steps) {
+                let level = steps
+                    .iter()
+                    .filter(|step| **step <= start * 1.001)
+                    .count()
+                    .min(group.levels.len().saturating_sub(1));
+                parts.extend(group.levels.get(level).into_iter().flatten().cloned());
+            }
+            levels.push(parts);
+        }
+        let mut def = lod.def.clone();
+        def.cull_distance = 0.0;
+        def.levels = cuts
+            .iter()
+            .map(|&distance| LodLevelDef {
+                distance,
+                source: pictures[0].0.source.clone(),
+            })
+            .collect();
+        for (level, parts) in pictures {
+            def.levels.push(level);
+            levels.push(parts);
+        }
+        Some(Some(FlatGroup {
+            levels,
+            lod: Some(GroupLod::Own(Arc::new(def))),
+            scale: 1.0,
+        }))
     }
 
     /// Outer none: not loaded yet. Inner none: cannot be flattened.
@@ -1064,7 +1220,7 @@ impl FlatSources<'_> {
                     .into_iter()
                     .map(|(mesh, material, local)| (mesh, material, place * local))
                     .collect();
-                models.push((parts, lod.clone(), place.scale.max_element()));
+                models.push((parts, lod.clone(), place));
             }
         }
         Some((!models.is_empty()).then_some(models))

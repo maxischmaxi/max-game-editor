@@ -7,6 +7,7 @@ mod export;
 mod history;
 mod import;
 mod import_plan;
+mod impostor;
 mod launcher;
 mod lod;
 mod preview;
@@ -125,6 +126,7 @@ fn main() {
         terraform::plugin,
         collider::plugin,
         lod::plugin,
+        impostor::plugin,
         export::plugin,
         settings::plugin,
         ui::plugin,

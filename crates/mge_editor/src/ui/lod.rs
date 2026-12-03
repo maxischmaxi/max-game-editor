@@ -207,11 +207,16 @@ pub fn levels(ui: &mut egui::Ui, editor: &mut Editor) {
     let mut act = None;
 
     theme::section(ui, "Models");
-    if editor.project.lods.is_empty() {
+    // the pictures of a prefab are set where the prefab is scattered
+    let listed: Vec<usize> = (0..editor.project.lods.len())
+        .filter(|&index| !crate::impostor::is_prefab(&editor.project.lods[index].def.source))
+        .collect();
+    if listed.is_empty() {
         ui.weak("Add a \"level of detail\" component to a node with a model and choose \"Edit in LOD tab\".");
         return;
     }
-    theme::rows(ui, editor.project.lods.len(), |ui, index| {
+    theme::rows(ui, listed.len(), |ui, at| {
+        let index = listed[at];
         let doc = &editor.project.lods[index];
         let detail = match doc.def.levels.len() {
             1 => "1 level".to_owned(),
@@ -487,6 +492,14 @@ pub fn settings(ui: &mut egui::Ui, editor: &mut Editor) {
         },
     );
 
+    theme::fold(
+        ui,
+        "lod impostor",
+        "Impostor",
+        |_| {},
+        |ui| impostor_ui(ui, editor),
+    );
+
     let picked = editor
         .lod
         .picked
@@ -569,4 +582,61 @@ fn level_ui(ui: &mut egui::Ui, level: &mut LodLevelDef, model: &AssetRef, models
             }
         }
     });
+}
+
+/// Rows that set how an impostor is baked, they go into a grid.
+pub(super) fn impostor_setup_ui(ui: &mut egui::Ui, setup: &mut crate::impostor::Setup) {
+    row(ui, "cards", |ui| {
+        ui.add(egui::Slider::new(
+            &mut setup.cards,
+            1..=mge_lod::impostor::MAX_CARDS,
+        ))
+        .on_hover_text("Pictures taken around it, each one is two triangles");
+    });
+    row(ui, "resolution", |ui| {
+        egui::ComboBox::from_id_salt("impostor size")
+            .selected_text(format!("{} px", setup.size))
+            .show_ui(ui, |ui| {
+                for size in [128, 256, 512, 1024] {
+                    ui.selectable_value(&mut setup.size, size, format!("{size} px"));
+                }
+            });
+    });
+    row(ui, "lit", |ui| {
+        ui.checkbox(&mut setup.normals, "").on_hover_text(
+            "Bakes the directions the surfaces face as well, \
+             so lights in the game shade the pictures",
+        );
+    });
+    row(ui, "from above", |ui| {
+        ui.checkbox(&mut setup.top, "")
+            .on_hover_text("Adds a card that lies flat, for games that look down on it");
+    });
+}
+
+/// Pictures of the model on a few crossed cards, as the level furthest away.
+fn impostor_ui(ui: &mut egui::Ui, editor: &mut Editor) {
+    if let Some(source) = editor.lod_doc().map(|doc| doc.def.source.clone()) {
+        let mut setup = crate::impostor::setup(&mut editor.lod, &editor.project, &source);
+        grid(ui, "lod impostor", |ui| impostor_setup_ui(ui, &mut setup));
+        crate::impostor::set_setup(editor, &source, setup);
+    }
+    let state = &mut editor.lod;
+    ui.add_space(4.0);
+    ui.weak("Baked again on its own when the model changes, as long as levels are generated automatically.");
+    ui.add_space(4.0);
+    let ready = state.loaded() && !state.impostor_baking;
+    let bake = ui
+        .add_enabled(ready, egui::Button::new("Bake Impostor"))
+        .on_hover_text("Writes the pictures next to the model and adds them as the last level");
+    if bake.clicked() {
+        state.impostor_requested = true;
+        state.impostor_error = None;
+    }
+    if state.impostor_baking {
+        ui.weak("Baking…");
+    }
+    if let Some(error) = &state.impostor_error {
+        ui.colored_label(theme::DANGER, error);
+    }
 }

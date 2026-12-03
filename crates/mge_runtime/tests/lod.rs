@@ -434,3 +434,174 @@ fn a_model_that_only_moves_keeps_its_ranges() {
     app.update();
     assert_eq!(range(&app, original).unwrap().1, 40.0..44.0);
 }
+
+#[test]
+fn a_placed_prefab_gives_way_to_its_picture() {
+    const PREFAB: &str = "prefabs/grove.prefab.ron";
+    const PREFAB_LOD: &str = "prefabs/grove.prefab.lod.ron";
+    let mut grove = EntityDef::new(EntityId(1), "grove");
+    grove.components = vec![
+        ComponentDef::PrefabInstance(PrefabInstanceDef {
+            prefab: PREFAB.into(),
+            overrides: Vec::new(),
+        }),
+        ComponentDef::Lod(LodDef {
+            asset: PREFAB_LOD.into(),
+        }),
+    ];
+    let root = write_map("lod_prefab", vec![grove], &lod(), &meshes(4), false);
+    // one model with levels of its own and one without
+    let mut plain = EntityDef::new(EntityId(3), "plain");
+    plain.components = vec![ComponentDef::Model(ModelDef {
+        source: MODEL.into(),
+        scene: 0,
+    })];
+    let prefab = PrefabDef {
+        entities: vec![tree(2, 1.0), plain],
+    };
+    write(&root, PREFAB, prefab.to_ron().unwrap());
+    let mut pictures = LodAssetDef::new(PREFAB.into(), 0);
+    pictures.levels = vec![LodLevelDef {
+        distance: 50.0,
+        source: LodSource::Model {
+            source: MODEL.into(),
+            scene: 0,
+        },
+    }];
+    write(&root, PREFAB_LOD, pictures.to_ron().unwrap());
+
+    let mut app = app(root);
+    // the tree with two levels, the plain model and the picture
+    run_until(&mut app, |app| {
+        let world = app.world_mut();
+        world.query::<&VisibilityRange>().iter(world).count() >= 4
+    });
+    for _ in 0..3 {
+        app.update();
+    }
+    let world = app.world_mut();
+    let found: Vec<(Handle<Mesh>, VisibilityRange)> = world
+        .query::<(&Mesh3d, &VisibilityRange)>()
+        .iter(world)
+        .map(|(mesh, range)| (mesh.0.clone(), range.clone()))
+        .collect();
+    let meshes = world.resource::<Assets<Mesh>>();
+    let mut ranges: Vec<_> = found
+        .into_iter()
+        .map(|(mesh, range)| {
+            (
+                meshes.get(&mesh).map_or(0, Mesh::count_vertices),
+                range.start_margin.start.round() as i32,
+                range.end_margin.end.min(9999.0).round() as i32,
+            )
+        })
+        .collect();
+    ranges.sort();
+    // coarse tree, tree, plain model and the picture that takes over from all of them
+    assert_eq!(ranges, [(3, 10, 55), (4, 0, 11), (4, 0, 55), (4, 50, 9999)]);
+}
+
+#[test]
+fn a_placed_prefab_switches_where_its_root_is() {
+    const PREFAB: &str = "prefabs/row.prefab.ron";
+    const PREFAB_LOD: &str = "prefabs/row.prefab.lod.ron";
+    let mut row = EntityDef::new(EntityId(1), "row");
+    row.components = vec![
+        ComponentDef::PrefabInstance(PrefabInstanceDef {
+            prefab: PREFAB.into(),
+            overrides: Vec::new(),
+        }),
+        ComponentDef::Lod(LodDef {
+            asset: PREFAB_LOD.into(),
+        }),
+    ];
+    let root = write_map("lod_prefab_root", vec![row], &lod(), &meshes(4), false);
+    // a model far away from the root of its prefab
+    let mut plain = EntityDef::new(EntityId(3), "plain");
+    plain.transform.translation = Vec3::new(30.0, 0.0, 0.0);
+    plain.components = vec![ComponentDef::Model(ModelDef {
+        source: MODEL.into(),
+        scene: 0,
+    })];
+    // and one with levels of its own on the other side
+    let mut leveled = tree(2, 1.0);
+    leveled.transform.translation = Vec3::new(-30.0, 0.0, 0.0);
+    let prefab = PrefabDef {
+        entities: vec![plain, leveled],
+    };
+    write(&root, PREFAB, prefab.to_ron().unwrap());
+    let mut pictures = LodAssetDef::new(PREFAB.into(), 0);
+    pictures.levels = vec![LodLevelDef {
+        distance: 50.0,
+        source: LodSource::Model {
+            source: MODEL.into(),
+            scene: 0,
+        },
+    }];
+    write(&root, PREFAB_LOD, pictures.to_ron().unwrap());
+
+    let mut app = app(root);
+    run_until(&mut app, |app| {
+        let world = app.world_mut();
+        world.query::<&VisibilityRange>().iter(world).count() >= 4
+    });
+    // where the model at 30 and the picture at the root stop and start
+    let ends = |app: &mut App| {
+        for _ in 0..4 {
+            app.update();
+        }
+        let world = app.world_mut();
+        let mut ends: Vec<(i32, i32, i32)> = world
+            .query::<(&GlobalTransform, &VisibilityRange)>()
+            .iter(world)
+            .map(|(place, range)| {
+                (
+                    place.translation().x.round() as i32,
+                    range.start_margin.start.round() as i32,
+                    range.end_margin.end.min(9999.0).round() as i32,
+                )
+            })
+            .collect();
+        ends.sort();
+        ends
+    };
+    let rest = [(-30, 0, 11), (-30, 10, 55), (0, 50, 9999), (30, 0, 55)];
+    assert_eq!(ends(&mut app), rest);
+
+    // 70 away from the root the picture is drawn, the model is only 40 away
+    let camera = app
+        .world_mut()
+        .spawn((Camera3d::default(), Transform::from_xyz(70.0, 0.0, 0.0)))
+        .id();
+    assert_eq!(
+        ends(&mut app),
+        [(-30, 0, 11), (-30, 10, 85), (0, 50, 9999), (30, 0, 25)]
+    );
+
+    // from the other side the model is further away than the root
+    app.world_mut()
+        .entity_mut(camera)
+        .insert(Transform::from_xyz(-40.0, 0.0, 0.0));
+    assert_eq!(
+        ends(&mut app),
+        [(-30, 0, 11), (-30, 10, 25), (0, 50, 9999), (30, 0, 85)]
+    );
+
+    // a second camera on the side of the model needs it for longer, and no
+    // camera may be left with a gap
+    let other = app
+        .world_mut()
+        .spawn((Camera3d::default(), Transform::from_xyz(70.0, 0.0, 0.0)))
+        .id();
+    assert_eq!(
+        ends(&mut app),
+        [(-30, 0, 11), (-30, 10, 85), (0, 50, 9999), (30, 0, 85)]
+    );
+    app.world_mut().entity_mut(other).despawn();
+
+    // far away nothing has to be moved
+    app.world_mut()
+        .entity_mut(camera)
+        .insert(Transform::from_xyz(500.0, 0.0, 0.0));
+    assert_eq!(ends(&mut app), rest);
+}
