@@ -40,6 +40,10 @@ struct Sky {
     night_tint_b: vec4<f32>,
     // x intensity, y scale, z detail, w seed
     night: vec4<f32>,
+    // xyz how far the far gas of the night drifted, w phase of its turbulence
+    night_drift_a: vec4<f32>,
+    // xyz how far the near gas drifted
+    night_drift_b: vec4<f32>,
     // x density, y size, z size variation, w brightness
     stars_a: vec4<f32>,
     // x twinkle, y color variation, z seed
@@ -48,14 +52,16 @@ struct Sky {
     clouds_a: vec4<f32>,
     // rgb color
     clouds_b: vec4<f32>,
-    // xy drift
+    // xy drift, z phase of the changing shapes
     clouds_c: vec4<f32>,
     // rgb lower color, w intensity, 0 is off
     aurora_a: vec4<f32>,
     // rgb upper color, w height
     aurora_b: vec4<f32>,
-    // x speed, y scale
+    // x phase of the waves, y scale, z shimmer, w pulse
     aurora_c: vec4<f32>,
+    // xy drift
+    aurora_d: vec4<f32>,
     // x per minute, 0 is off, y length, z speed, w brightness
     meteors: vec4<f32>,
     // world to the turning star sphere

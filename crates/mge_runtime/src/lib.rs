@@ -13,6 +13,7 @@
 //! Colliders and rigid bodies are spawned as the neutral [`MgeColliders`] and
 //! [`MgeRigidBody`]. With the `avian3d` feature they are also turned into avian
 //! components, add avian's `PhysicsPlugins` yourself.
+//! Colliders without a rigid body stand still, like those with a static one.
 //!
 //! # Level of detail
 //!
@@ -135,8 +136,8 @@ pub use lod::{
 pub use shader_material::{MgeShaderExt, MgeShaderMaterial, TEMPLATE_SHADER};
 pub use sky::{
     MapSky, MapSkyShader, MgeSkyMaterial, NoSkyCamera, SKY_TEMPLATE_SHADER, SkyBodyUniform,
-    SkyCamera, SkyCameraSettings, SkyConfig, SkyMoon, SkyStatus, SkySun, SkySystems, SkyUniform,
-    TimeOfDay,
+    SkyCamera, SkyCameraSettings, SkyConfig, SkyMoon, SkyMotion, SkyStatus, SkySun, SkySystems,
+    SkyUniform, TimeOfDay,
 };
 pub use spawn::{MeshCache, patch_entity, shape_mesh, with_overrides};
 

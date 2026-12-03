@@ -195,6 +195,7 @@ fn sync_preview(
     index: Res<LiveIndex>,
     mut transforms: Query<&mut Transform>,
     mut layers: Query<&mut MgeTilemapLayer>,
+    sky_shaders: Query<&MapSkyShader>,
     mut rebuilt: Local<Option<Instant>>,
 ) {
     let editor = editor.bypass_change_detection();
@@ -256,10 +257,14 @@ fn sync_preview(
         match editor.sky() {
             Some(sky) => {
                 root.insert(MapSky(sky.clone()));
-                match sky_shader(Some(sky), &server) {
-                    Some(shader) => root.insert(shader),
-                    None => root.remove::<MapSkyShader>(),
-                };
+                // dragging a value of the sky leaves its shader alone
+                let shader = sky_shader(Some(sky), &server);
+                if shader.as_ref() != sky_shaders.get(preview.root).ok() {
+                    match shader {
+                        Some(shader) => root.insert(shader),
+                        None => root.remove::<MapSkyShader>(),
+                    };
+                }
             }
             None => {
                 root.remove::<(MapSky, MapSkyShader)>();

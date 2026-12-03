@@ -39,6 +39,10 @@ struct Sky {
     night_tint_b: vec4<f32>,
     // x intensity, y scale, z detail, w seed
     night: vec4<f32>,
+    // xyz how far the far gas of the night drifted, w phase of its turbulence
+    night_drift_a: vec4<f32>,
+    // xyz how far the near gas drifted
+    night_drift_b: vec4<f32>,
     // x density, y size, z size variation, w brightness
     stars_a: vec4<f32>,
     // x twinkle, y color variation, z seed
@@ -47,14 +51,16 @@ struct Sky {
     clouds_a: vec4<f32>,
     // rgb color
     clouds_b: vec4<f32>,
-    // xy drift
+    // xy drift, z phase of the changing shapes
     clouds_c: vec4<f32>,
     // rgb lower color, w intensity, 0 is off
     aurora_a: vec4<f32>,
     // rgb upper color, w height
     aurora_b: vec4<f32>,
-    // x speed, y scale
+    // x phase of the waves, y scale, z shimmer, w pulse
     aurora_c: vec4<f32>,
+    // xy drift
+    aurora_d: vec4<f32>,
     // x per minute, 0 is off, y length, z speed, w brightness
     meteors: vec4<f32>,
     // world to the turning star sphere
@@ -111,23 +117,86 @@ fn hash33(p: vec3<f32>) -> vec3<f32> {
     return vec3(unit(a), unit(b), unit(pcg(b)));
 }
 
+// the hashes of the corners share their inner rounds
 fn noise3(p: vec3<f32>) -> f32 {
-    let cell = floor(p);
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
+    let q = vec3<u32>(vec3<i32>(floor(p)));
+    let z0 = pcg(q.z);
+    let z1 = pcg(q.z + 1u);
+    let a = pcg(q.y + z0);
+    let b = pcg(q.y + 1u + z0);
+    let c = pcg(q.y + z1);
+    let d = pcg(q.y + 1u + z1);
     return mix(
         mix(
-            mix(hash31(cell), hash31(cell + vec3(1.0, 0.0, 0.0)), u.x),
-            mix(hash31(cell + vec3(0.0, 1.0, 0.0)), hash31(cell + vec3(1.0, 1.0, 0.0)), u.x),
+            mix(unit(pcg(q.x + a)), unit(pcg(q.x + 1u + a)), u.x),
+            mix(unit(pcg(q.x + b)), unit(pcg(q.x + 1u + b)), u.x),
             u.y,
         ),
         mix(
-            mix(hash31(cell + vec3(0.0, 0.0, 1.0)), hash31(cell + vec3(1.0, 0.0, 1.0)), u.x),
-            mix(hash31(cell + vec3(0.0, 1.0, 1.0)), hash31(cell + vec3(1.0, 1.0, 1.0)), u.x),
+            mix(unit(pcg(q.x + c)), unit(pcg(q.x + 1u + c)), u.x),
+            mix(unit(pcg(q.x + d)), unit(pcg(q.x + 1u + d)), u.x),
             u.y,
         ),
         u.z,
     );
+}
+
+fn noise2(p: vec2<f32>) -> f32 {
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let q = vec2<u32>(vec2<i32>(floor(p)));
+    let a = pcg(q.y);
+    let b = pcg(q.y + 1u);
+    return mix(
+        mix(unit(pcg(q.x + a)), unit(pcg(q.x + 1u + a)), u.x),
+        mix(unit(pcg(q.x + b)), unit(pcg(q.x + 1u + b)), u.x),
+        u.y,
+    );
+}
+
+// three values out of the bits of one hash
+fn triple(h: u32) -> vec3<f32> {
+    return vec3(f32(h & 2047u), f32((h >> 11u) & 2047u), f32(h >> 22u)) / vec3(2047.0, 2047.0, 1023.0);
+}
+
+// three noises for the price of one
+fn noise33(p: vec3<f32>) -> vec3<f32> {
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let q = vec3<u32>(vec3<i32>(floor(p)));
+    let z0 = pcg(q.z);
+    let z1 = pcg(q.z + 1u);
+    let a = pcg(q.y + z0);
+    let b = pcg(q.y + 1u + z0);
+    let c = pcg(q.y + z1);
+    let d = pcg(q.y + 1u + z1);
+    return mix(
+        mix(
+            mix(triple(pcg(q.x + a)), triple(pcg(q.x + 1u + a)), u.x),
+            mix(triple(pcg(q.x + b)), triple(pcg(q.x + 1u + b)), u.x),
+            u.y,
+        ),
+        mix(
+            mix(triple(pcg(q.x + c)), triple(pcg(q.x + 1u + c)), u.x),
+            mix(triple(pcg(q.x + d)), triple(pcg(q.x + 1u + d)), u.x),
+            u.y,
+        ),
+        u.z,
+    );
+}
+
+fn fbm33(p: vec3<f32>, octaves: i32) -> vec3<f32> {
+    var sum = vec3(0.0);
+    var weight = 0.5;
+    var at = p;
+    for (var i = 0; i < octaves; i++) {
+        sum += noise33(at) * weight;
+        at = at * 2.03 + vec3(17.1, 5.3, 11.7);
+        weight *= 0.5;
+    }
+    return sum;
 }
 
 fn fbm(p: vec3<f32>, octaves: i32) -> f32 {
@@ -151,8 +220,11 @@ fn star_layer(ray: vec3<f32>, cells: f32, share: f32, radius: f32, pixel: f32, g
     if random.x > share {
         return vec3(0.0);
     }
+    // fades in, the crowd of a drifting nebula would pop it in otherwise
+    let shown = smoothstep(share, share * 0.85, random.x);
     // kept away from the walls of the cell so no star is cut
-    let towards = normalize(cell + 0.15 + 0.7 * hash33(seed + 7.3));
+    let margin = 0.15 + 0.15 * glint;
+    let towards = normalize(cell + margin + (1.0 - 2.0 * margin) * hash33(seed + 7.3));
     let other = hash33(seed + 19.1);
     // most stars are faint, a few stand out
     let rank = pow(random.y, 5.0);
@@ -167,7 +239,9 @@ fn star_layer(ray: vec3<f32>, cells: f32, share: f32, radius: f32, pixel: f32, g
     light += exp(-apart / (size * 1.6)) * rank * 0.2 * dim;
     // nothing reaches over the walls of the cell
     let inside = min(fract(p), 1.0 - fract(p));
-    let window = smoothstep(0.0, 0.1, min(inside.x, min(inside.y, inside.z)));
+    // and the glow ends in a circle before it gets there
+    let window = smoothstep(0.0, 0.1, min(inside.x, min(inside.y, inside.z)))
+        * (1.0 - smoothstep(0.5 * margin, margin, apart * cells));
     if glint > 0.0 {
         // a cross through the star
         let side = normalize(cross(towards, vec3(0.0, 1.0, 0.001)));
@@ -181,7 +255,7 @@ fn star_layer(ray: vec3<f32>, cells: f32, share: f32, radius: f32, pixel: f32, g
     let warm = vec3(1.0, 0.6, 0.38);
     let cold = vec3(0.55, 0.72, 1.0);
     let tint = mix(vec3(1.0), mix(warm, cold, random.z), sky.stars_b.y);
-    return tint * light * window * twinkle * (0.12 + 3.0 * rank);
+    return tint * light * window * shown * twinkle * (0.12 + 3.0 * rank);
 }
 
 // turns a layer so the grids of the layers never line up
@@ -220,32 +294,39 @@ fn deep_sky(ray: vec3<f32>) -> Deep {
     let scale = max(sky.night.y, 0.05);
     let seed = vec3(sky.night.w * 3.17);
     let octaves = 2 + i32(clamp(sky.night.z, 0.0, 1.0) * 4.0);
+    // the gas drifts in layers, the near ones faster
+    let far = ray - sky.night_drift_a.xyz;
+    let near = ray - sky.night_drift_b.xyz;
+    let between = mix(far, near, 0.5);
+    let churn = vec3(0.37, 1.0, 0.61) * sky.night_drift_a.w;
     var deep = Deep(vec3(0.0), 1.0);
     if style == 1.0 {
         // a band around the star sphere, split by dark dust
         let band = exp(-pow(ray.y * 3.2 / scale, 2.0));
         let wide = exp(-pow(ray.y * 1.4 / scale, 2.0));
-        let gas = fbm(ray * 3.0 * scale + seed, octaves);
-        let dust = smoothstep(0.35, 0.65, fbm(ray * vec3(5.0, 9.0, 5.0) * scale + seed + 4.0, octaves));
-        let core = 0.6 + 0.4 * dot(ray.xz, vec2(0.8, 0.6));
-        let color = mix(sky.night_tint_b.rgb, sky.night_tint_a.rgb, gas * 1.6);
-        deep.glow = color * (band * (0.35 + gas) * (1.0 - dust * 0.85) + wide * 0.06) * core * 0.5;
-        deep.crowd = 1.0 + band * 2.5 * (1.0 - dust * 0.7);
+        if wide > 0.002 {
+            let warp = (noise33(far * 1.3 * scale + seed + churn) - 0.5) * 0.5;
+            let gas = fbm(far * 3.0 * scale + seed + warp, octaves);
+            let dust = smoothstep(0.35, 0.65, fbm(near * vec3(5.0, 9.0, 5.0) * scale + seed + 4.0 + warp, octaves));
+            let core = 0.6 + 0.4 * dot(ray.xz, vec2(0.8, 0.6));
+            let color = mix(sky.night_tint_b.rgb, sky.night_tint_a.rgb, gas * 1.6);
+            deep.glow = color * (band * (0.35 + gas) * (1.0 - dust * 0.85) + wide * 0.06) * core * 0.5;
+            deep.crowd = 1.0 + band * 2.5 * (1.0 - dust * 0.7);
+        }
     } else if style == 2.0 {
-        // warped clouds of gas in two colors
-        let warp = vec3(
-            fbm(ray * 1.7 * scale + seed, 3),
-            fbm(ray * 1.7 * scale + seed + 9.2, 3),
-            fbm(ray * 1.7 * scale + seed + 21.5, 3),
-        );
-        let at = ray * 2.2 * scale + warp * 1.8;
-        let first = fbm(at + seed, octaves);
-        let second = fbm(at * 1.3 + seed + 31.0, octaves);
+        // warped clouds of gas in two colors, the warp slowly changes them
+        let warp = fbm33(far * 1.7 * scale + seed + churn, 3) * 1.8;
+        let back = far * 2.2 * scale + warp;
+        let middle = between * 2.2 * scale + warp;
+        let front = near * 2.2 * scale + warp;
+        let first = fbm(back + seed, octaves);
+        let second = fbm(middle * 1.3 + seed + 31.0, octaves);
         let a = smoothstep(0.42, 0.78, first);
         let b = smoothstep(0.45, 0.8, second);
-        let veins = pow(1.0 - abs(fbm(at * 2.6 + seed, octaves) * 2.0 - 1.0), 6.0);
-        let grain = 0.55 + 0.9 * fbm(at * 6.0 + seed + 3.0, octaves);
-        let lanes = smoothstep(0.38, 0.6, fbm(at * 1.9 + seed + 47.0, octaves));
+        let veins = pow(1.0 - abs(fbm(middle * 2.6 + seed, octaves) * 2.0 - 1.0), 6.0);
+        let grain = 0.55 + 0.9 * fbm(back * 6.0 + seed + 3.0, octaves);
+        // dark dust in front of it all
+        let lanes = smoothstep(0.38, 0.6, fbm(front * 1.9 + seed + 47.0, octaves));
         deep.glow = sky.night_tint_a.rgb * a * a * 1.3
             + sky.night_tint_b.rgb * b * b * 1.3
             + mix(sky.night_tint_a.rgb, sky.night_tint_b.rgb, 0.5) * veins * (a + b) * 0.5
@@ -265,7 +346,9 @@ fn day_sky(ray: vec3<f32>) -> vec3<f32> {
     let sunward = max(dot(ray, sun), 0.0) * sky.sun.w;
     var t = pow(up, mix(0.75, 0.3, haze));
     if style == 2.0 {
-        t = floor(t * 5.0 + 0.5) / 5.0;
+        // soft terraces instead of a plain ramp
+        let x = t * 5.0;
+        t = (floor(x) + smoothstep(0.15, 0.85, fract(x))) / 5.0;
     }
     var color = mix(sky.day_horizon.rgb, sky.day_zenith.rgb, t);
     if style == 1.0 {
@@ -304,26 +387,42 @@ fn aurora(ray: vec3<f32>) -> vec3<f32> {
         return vec3(0.0);
     }
     let height = max(sky.aurora_b.w, 0.1);
+    let reach = smoothstep(0.05, 0.28, ray.y) * (1.0 - smoothstep(0.55, 0.95, ray.y / height));
+    if reach <= 0.0 {
+        return vec3(0.0);
+    }
     let scale = max(sky.aurora_c.y, 0.05);
-    let time = sky.time.x * sky.aurora_c.x;
+    let wave = sky.aurora_c.x;
+    let shimmer = sky.aurora_c.z;
+    let plane = ray.xz / ray.y;
     var light = vec3(0.0);
     // curtains stacked upwards
     // every pixel starts at another height, hides the steps between the layers
-    let grain = fract(sin(dot(ray.xz / ray.y, vec2(12.9898, 78.233))) * 43758.5453);
+    let grain = fract(sin(dot(plane, vec2(12.9898, 78.233))) * 43758.5453);
     for (var i = 0; i < 12; i++) {
         let level = (f32(i) + grain) / 12.0;
-        let at = ray.xz / ray.y * (1.0 + level * 0.35 * height) * scale;
-        let bend = noise3(vec3(at * 0.35, time * 0.03)) * 5.0;
-        let fold = abs(fract(at.x * 0.22 + bend * 0.3 + noise3(vec3(at.yx * 0.5, time * 0.05))) * 2.0 - 1.0);
+        let at = plane * (1.0 + level * 0.35 * height) * scale - sky.aurora_d.xy;
+        let bend = noise3(vec3(at * 0.35, wave * 0.06)) * 5.0;
+        let ripple = noise2(at.yx * 0.5 + vec2(wave * 0.15, 0.0));
+        let fold = abs(fract(at.x * 0.22 + bend * 0.3 + ripple) * 2.0 - 1.0);
         let curtain = pow(1.0 - fold, 9.0);
-        let rays = 0.55 + 0.45 * noise3(vec3(at.x * 7.0, at.y * 0.6, time * 0.4));
+        if curtain < 0.003 {
+            continue;
+        }
+        // the flicker runs up the rays
+        let flicker = noise2(vec2(at.x * 7.0, at.y * 0.6 + level * 1.5 - wave * 0.5));
+        let rays = 1.0 - (0.35 + 0.5 * shimmer) * (1.0 - flicker);
         let fade = (1.0 - level) * (1.0 - level);
-        let color = mix(sky.aurora_a.rgb, sky.aurora_b.rgb, level);
+        // a bright hem at the lower edge
+        let hem = exp(-level * 14.0);
+        let color = mix(sky.aurora_a.rgb, sky.aurora_b.rgb, level) + vec3(0.8, 1.0, 0.9) * hem * 0.5;
         light += color * curtain * rays * mix(fade, 1.0, 0.25);
     }
-    let reach = smoothstep(0.05, 0.28, ray.y) * (1.0 - smoothstep(0.55, 0.95, ray.y / height));
-    let far = exp(-length(ray.xz / ray.y) * 0.12);
-    return light * reach * far * sky.aurora_a.w * 0.19;
+    // waves of light running through all of it
+    let swell = smoothstep(0.2, 0.8, noise2(plane * scale * 0.25 - sky.aurora_d.xy * 0.25 + vec2(-wave * 0.2, wave * 0.07)));
+    let pulse = mix(1.0, swell * 1.8, sky.aurora_c.w);
+    let distant = exp(-length(plane) * 0.12);
+    return light * reach * distant * pulse * sky.aurora_a.w * 0.19;
 }
 
 fn meteors(ray: vec3<f32>) -> vec3<f32> {
@@ -367,7 +466,7 @@ struct Drawn {
     cover: f32,
 }
 
-fn sun_body(body: Body, ray: vec3<f32>) -> Drawn {
+fn sun_body(body: Body, ray: vec3<f32>, pixel: f32) -> Drawn {
     let style = body.shape.x;
     let towards = body.direction.xyz;
     let radius = body.direction.w;
@@ -390,11 +489,22 @@ fn sun_body(body: Body, ray: vec3<f32>) -> Drawn {
     let offset = ray - towards;
     let across = vec2(dot(offset, side), dot(offset, up)) / radius;
     if style == 2.0 {
-        let turn = atan2(across.y, across.x) + sky.time.x * 0.05;
-        let rays = pow(abs(cos(turn * 6.0)), 10.0) * exp(-max(d - 1.0, 0.0) * 0.7);
-        drawn.light = color * step(d, 1.0) + color * rays * glow * 0.35 * step(1.0, d);
-        drawn.light += color * glow * exp(-d * 0.6) * 0.05;
-        drawn.cover = step(d, 1.0);
+        // a soft disc with a hot middle, wide rays, long and short in turns
+        let soft = max(pixel / radius, 0.01);
+        let disc = 1.0 - smoothstep(1.0 - soft, 1.0 + soft, d);
+        let out = max(d - 1.0, 0.0);
+        let turn = atan2(across.y, across.x) + sky.time.x * 0.02;
+        let fan = pow(0.5 + 0.5 * cos(turn * 8.0), 3.0);
+        let reach = mix(0.7, 1.5, 0.5 + 0.5 * cos(turn * 4.0)) * (1.0 + 0.06 * sin(sky.time.x * 0.6));
+        let rays = fan * exp(-out / reach) * 0.3;
+        let halo = exp(-out * 1.4) * 0.4 + exp(-d * 0.3) * 0.07;
+        // painted, not blinding: the color survives whatever the intensity is
+        let peak = max(color.r, max(color.g, color.b));
+        let paint = color * min(1.0, 1.3 / max(peak, 0.001));
+        let rim = paint * mix(vec3(1.0), vec3(1.0, 0.82, 0.6), smoothstep(0.35, 1.0, d));
+        let middle = mix(rim, vec3(1.2), 0.3 * (1.0 - smoothstep(0.0, 0.7, d)));
+        drawn.light = middle * disc + paint * glow * (rays + halo) * (1.0 - disc);
+        drawn.cover = disc;
         return drawn;
     }
     let limb = sqrt(max(1.0 - d * d, 0.0));
@@ -432,7 +542,7 @@ fn craters(at: vec3<f32>, cells: f32) -> f32 {
     return smoothstep(1.0, 0.7, d) * -0.35 + smoothstep(0.25, 0.0, abs(d - 1.0)) * 0.3;
 }
 
-fn moon_body(body: Body, ray: vec3<f32>) -> Drawn {
+fn moon_body(body: Body, ray: vec3<f32>, pixel: f32) -> Drawn {
     let style = body.shape.x;
     let towards = body.direction.xyz;
     let radius = body.direction.w;
@@ -451,9 +561,10 @@ fn moon_body(body: Body, ray: vec3<f32>) -> Drawn {
 
     if style == 10.0 {
         // a flat crescent, the shadow is a second disc
+        let soft = max(pixel / radius, 0.01);
         let shift = lit_share * 2.2 * sign(sin(phase) + 0.0001);
-        let shade = step(length(across - vec2(shift, 0.0)), 1.0);
-        let disc = step(d, 1.0);
+        let shade = 1.0 - smoothstep(1.0 - soft, 1.0 + soft, length(across - vec2(shift, 0.0)));
+        let disc = 1.0 - smoothstep(1.0 - soft, 1.0 + soft, d);
         drawn.light = color * disc * (1.0 - shade) + halo * (1.0 - disc);
         drawn.cover = disc * (1.0 - shade);
         return drawn;
@@ -519,8 +630,8 @@ fn clouds(ray: vec3<f32>, night: f32) -> Clouds {
         return Clouds(vec3(0.0), 0.0);
     }
     let scale = max(sky.clouds_a.z, 0.05);
-    let at = ray.xz / (ray.y + 0.12) * 0.7 * scale + sky.clouds_c.xy;
-    let morph = sky.time.x * 0.004;
+    let at = ray.xz / (ray.y + 0.12) * 0.7 * scale - sky.clouds_c.xy;
+    let morph = sky.clouds_c.z;
     let shape = fbm(vec3(at, morph), 5);
     let need = 1.0 - clamp(sky.clouds_a.x, 0.0, 1.0);
     let soft = max(sky.clouds_a.y, 0.01) * 0.5;
@@ -556,12 +667,15 @@ fn sky_color(ray: vec3<f32>, pixel: f32) -> vec3<f32> {
 
     let overcast = clouds(ray, night);
     let above = smoothstep(-0.02, 0.06, ray.y);
-    if night > 0.01 && above > 0.0 {
-        let turned = (sky.celestial * vec4(ray, 0.0)).xyz;
-        let deep = deep_sky(turned);
+    // nothing of the night shows through thick clouds
+    if night > 0.01 && above > 0.0 && overcast.cover < 0.995 {
         // the haze at the horizon swallows the faint light
         let clear = smoothstep(0.55, 1.0, night) * above * smoothstep(0.0, 0.3, ray.y + 0.08);
-        color += (deep.glow + stars(turned, pixel, deep.crowd)) * clear;
+        if clear > 0.0 {
+            let turned = (sky.celestial * vec4(ray, 0.0)).xyz;
+            let deep = deep_sky(turned);
+            color += (deep.glow + stars(turned, pixel, deep.crowd)) * clear;
+        }
         if sky.aurora_a.w > 0.0 {
             color += aurora(ray) * night;
         }
@@ -576,9 +690,9 @@ fn sky_color(ray: vec3<f32>, pixel: f32) -> vec3<f32> {
         }
         var drawn: Drawn;
         if body.shape.x < 5.0 {
-            drawn = sun_body(body, ray);
+            drawn = sun_body(body, ray, pixel);
         } else {
-            drawn = moon_body(body, ray);
+            drawn = moon_body(body, ray, pixel);
             // the dark side takes the color of the day sky
             drawn.cover *= mix(1.0, clamp(length(drawn.light) * 4.0, 0.0, 1.0), day);
         }

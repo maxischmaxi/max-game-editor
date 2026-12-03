@@ -4,14 +4,15 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 use mge_format::{BodyKind, ColliderDef, ColliderShape, MapKind, MassDef, RigidBodyDef};
 
-use crate::MgeSettings;
 use crate::components::{MapInfo, MapReady, MgeColliders, MgeRigidBody};
 use crate::spawn::transform_of;
+use crate::{MgeSettings, MgeSystems};
 
 pub(crate) fn plugin(app: &mut App) {
     app.add_observer(add_rigid_body)
         .add_observer(add_colliders)
-        .add_observer(apply_gravity);
+        .add_observer(apply_gravity)
+        .add_systems(PreUpdate, rest_colliders.after(MgeSystems::Spawn));
 }
 
 fn add_rigid_body(
@@ -47,6 +48,30 @@ fn add_rigid_body(
     }
     if def.ccd {
         entity.insert(SweptCcd::new());
+    }
+}
+
+/// Colliders without a body of their own, or of an entity above them, stand
+/// still: avian only lets things collide with colliders that have a body.
+fn rest_colliders(
+    added: Query<(Entity, &MgeColliders), (Added<MgeColliders>, Without<MgeRigidBody>)>,
+    parents: Query<&ChildOf>,
+    bodies: Query<(), Or<(With<MgeRigidBody>, With<RigidBody>)>>,
+    mut commands: Commands,
+) {
+    for (entity, colliders) in &added {
+        // with both physics features only 2d colliders belong to avian2d
+        if cfg!(feature = "avian3d") && !colliders.is_2d() {
+            continue;
+        }
+        if bodies.contains(entity)
+            || parents
+                .iter_ancestors(entity)
+                .any(|above| bodies.contains(above))
+        {
+            continue;
+        }
+        commands.entity(entity).insert(RigidBody::Static);
     }
 }
 

@@ -179,6 +179,14 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                             row(ui, "scale", |ui| drag(ui, &mut night.scale, 0.01, 0.05));
                             row(ui, "detail", |ui| unit(ui, &mut night.detail));
                             row(ui, "seed", |ui| seed(ui, &mut night.seed));
+                            row(ui, "drift", |ui| drag(ui, &mut night.speed, 0.01, 0.0));
+                            row(ui, "direction", |ui| degrees(ui, &mut night.direction));
+                            row(ui, "parallax", |ui| {
+                                drag(ui, &mut night.parallax, 0.01, 0.0)
+                            });
+                            row(ui, "turbulence", |ui| {
+                                drag(ui, &mut night.turbulence, 0.01, 0.0)
+                            });
                         }
                     });
                 },
@@ -222,6 +230,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                         row(ui, "scale", |ui| drag(ui, &mut clouds.scale, 0.01, 0.05));
                         row(ui, "speed", |ui| drag(ui, &mut clouds.speed, 0.01, 0.0));
                         row(ui, "direction", |ui| degrees(ui, &mut clouds.direction));
+                        row(ui, "morph", |ui| drag(ui, &mut clouds.morph, 0.01, 0.0));
                         row(ui, "color", |ui| color(ui, &mut clouds.color));
                     });
                 },
@@ -240,6 +249,10 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                         row(ui, "height", |ui| drag(ui, &mut aurora.height, 0.01, 0.1));
                         row(ui, "speed", |ui| drag(ui, &mut aurora.speed, 0.01, 0.0));
                         row(ui, "scale", |ui| drag(ui, &mut aurora.scale, 0.01, 0.05));
+                        row(ui, "drift", |ui| drag(ui, &mut aurora.drift, 0.01, 0.0));
+                        row(ui, "direction", |ui| degrees(ui, &mut aurora.direction));
+                        row(ui, "shimmer", |ui| unit(ui, &mut aurora.shimmer));
+                        row(ui, "pulse", |ui| unit(ui, &mut aurora.pulse));
                     });
                 },
             );
@@ -791,13 +804,15 @@ fn tonemapping_name(mapping: SkyTonemapping) -> &'static str {
 
 /// Slider at the top of the viewport that moves the map through its day.
 pub fn time_slider(ctx: &egui::Context, viewport: egui::Rect, editor: &mut Editor) {
-    let Some(sky) = editor.sky().cloned() else {
-        return;
-    };
     let width = (viewport.width() - 2.0 * SLIDER_MARGIN).min(SLIDER_WIDTH);
     if width < 200.0 {
         return;
     }
+    let Some(sky) = editor.sky() else {
+        return;
+    };
+    let state = sky.sample(editor.sky_hour, editor.sky_day as f32);
+    let colors = track_colors(ctx, sky);
     let area = egui::Area::new(egui::Id::new("sky time"))
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::CENTER_TOP)
@@ -820,14 +835,13 @@ pub fn time_slider(ctx: &egui::Context, viewport: egui::Rect, editor: &mut Edito
                         let whole = editor.sky_hour.floor();
                         let minutes = ((editor.sky_hour - whole) * 60.0).floor();
                         ui.label(theme::strong(format!("{whole:02.0}:{minutes:02.0}")));
-                        let state = sky.sample(editor.sky_hour, editor.sky_day as f32);
                         let text = match (state.day_factor, state.twilight) {
                             (_, twilight) if twilight > 0.25 => "twilight",
                             (day, _) if day > 0.5 => "day",
                             _ => "night",
                         };
                         ui.label(egui::RichText::new(text).color(theme::TEXT_WEAK));
-                        if let Some(picked) = track(ui, &sky, editor.sky_hour) {
+                        if let Some(picked) = track(ui, &colors, editor.sky_hour) {
                             editor.sky_hour = picked;
                             editor.sky_playing = false;
                         }
@@ -840,22 +854,44 @@ pub fn time_slider(ctx: &egui::Context, viewport: egui::Rect, editor: &mut Edito
     }
 }
 
+/// Colors of the track and the sky they were made for.
+#[derive(Clone, Default)]
+struct TrackColors {
+    sky: Option<SkyDef>,
+    colors: std::sync::Arc<[egui::Color32]>,
+}
+
+/// The colors of the day of `sky`, only worked out again when the sky changed.
+fn track_colors(ctx: &egui::Context, sky: &SkyDef) -> std::sync::Arc<[egui::Color32]> {
+    ctx.data_mut(|data| {
+        let cache = data.get_temp_mut_or_default::<TrackColors>(egui::Id::new("sky track"));
+        if cache.sky.as_ref() != Some(sky) {
+            let shade = |color: mge_format::Rgba| {
+                let [r, g, b, _] = color.0;
+                egui::Color32::from(egui::Rgba::from_rgb(r, g, b))
+            };
+            let night = egui::Color32::from_rgb(16, 20, 44);
+            cache.colors = (0..TRACK_STEPS)
+                .map(|index| {
+                    let at = (index as f32 + 0.5) / TRACK_STEPS as f32 * 24.0;
+                    let state = sky.sample(at, 0.0);
+                    let day = night.lerp_to_gamma(shade(sky.day.horizon), state.day_factor);
+                    day.lerp_to_gamma(shade(sky.day.sunset_tint), state.twilight * 0.8)
+                })
+                .collect();
+            cache.sky = Some(sky.clone());
+        }
+        cache.colors.clone()
+    })
+}
+
 /// The day laid out in the colors of its sky, returns the hour that was picked.
-fn track(ui: &mut egui::Ui, sky: &SkyDef, hour: f32) -> Option<f32> {
+fn track(ui: &mut egui::Ui, colors: &[egui::Color32], hour: f32) -> Option<f32> {
     let size = egui::vec2(ui.available_width(), TRACK_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
     let painter = ui.painter().with_clip_rect(rect);
-    let shade = |color: mge_format::Rgba| {
-        let [r, g, b, _] = color.0;
-        egui::Color32::from(egui::Rgba::from_rgb(r, g, b))
-    };
-    let night = egui::Color32::from_rgb(16, 20, 44);
-    let step = rect.width() / TRACK_STEPS as f32;
-    for index in 0..TRACK_STEPS {
-        let at = (index as f32 + 0.5) / TRACK_STEPS as f32 * 24.0;
-        let state = sky.sample(at, 0.0);
-        let day = night.lerp_to_gamma(shade(sky.day.horizon), state.day_factor);
-        let fill = day.lerp_to_gamma(shade(sky.day.sunset_tint), state.twilight * 0.8);
+    let step = rect.width() / colors.len().max(1) as f32;
+    for (index, &fill) in colors.iter().enumerate() {
         let left = rect.left() + index as f32 * step;
         let piece = egui::Rect::from_min_max(
             egui::pos2(left, rect.top()),

@@ -4,7 +4,7 @@ use bevy::post_process::dof::DepthOfField;
 use bevy::{
     camera::{CameraOutputMode, Hdr, ScalingMode, Viewport, visibility::RenderLayers},
     dev_tools::infinite_grid::InfiniteGrid,
-    gizmos::transform_gizmo::TransformGizmoCamera,
+    gizmos::transform_gizmo::{TransformGizmoCamera, TransformGizmoFocus},
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     prelude::*,
     render::render_resource::BlendState,
@@ -97,7 +97,8 @@ pub fn plugin(app: &mut App) {
             (match_map_kind, fit_viewport, orbit, hold_pointer).chain(),
         )
         .add_systems(Update, (show_grid, measure, preview_dof, sky_effects))
-        .add_systems(Update, keep_map_under_gizmo);
+        .add_systems(Update, keep_map_under_gizmo)
+        .add_systems(PostUpdate, rest_gizmo_camera);
 }
 
 fn setup(mut commands: Commands) {
@@ -453,16 +454,19 @@ fn orbit(
     if editor.camera_position != target.translation {
         editor.camera_position = target.translation;
     }
-    if let Projection::Perspective(perspective) = &mut **projection {
+    // only a projection that changed is worked out again
+    let mut changed = false;
+    if let Projection::Perspective(perspective) = projection.bypass_change_detection() {
         // the preview looks through the lens of the selected camera
         let lens = editor.selected_lens().filter(|_| editor.preview_dof);
         let fov = lens.map_or(settings.field_of_view.to_radians(), |(fov, _)| fov);
         if perspective.fov != fov {
             perspective.fov = fov;
+            changed = true;
         }
     }
     if orbit.flat
-        && let Projection::Orthographic(orthographic) = &mut **projection
+        && let Projection::Orthographic(orthographic) = projection.bypass_change_detection()
     {
         let scaling_mode = ScalingMode::FixedVertical {
             viewport_height: orbit.distance,
@@ -470,7 +474,11 @@ fn orbit(
         if !matches!(orthographic.scaling_mode, ScalingMode::FixedVertical { viewport_height } if viewport_height == orbit.distance)
         {
             orthographic.scaling_mode = scaling_mode;
+            changed = true;
         }
+    }
+    if changed {
+        projection.set_changed();
     }
 }
 
@@ -480,6 +488,20 @@ fn keep_map_under_gizmo(
 ) {
     for mut camera in &mut overlays {
         camera.clear_color = ClearColorConfig::None;
+    }
+}
+
+/// The overlay camera of the transform gizmo is a whole view of its own,
+/// only worth drawing while there is a gizmo in it.
+fn rest_gizmo_camera(
+    focused: Query<(), With<TransformGizmoFocus>>,
+    mut overlays: Query<&mut Camera, (With<Camera3d>, Without<ViewportCamera>)>,
+) {
+    let shown = !focused.is_empty();
+    for mut camera in &mut overlays {
+        if camera.order == GIZMO_ORDER && camera.is_active != shown {
+            camera.is_active = shown;
+        }
     }
 }
 

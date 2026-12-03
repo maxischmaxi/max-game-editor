@@ -32,9 +32,11 @@ pub(crate) struct SkyLightBase {
     illuminance: f32,
     color: Color,
     rotation: Quat,
+    shadows: bool,
     applied_illuminance: f32,
     applied_color: Color,
     applied_rotation: Quat,
+    applied_shadows: bool,
 }
 
 type LightQuery<'w, 's> = Query<
@@ -83,6 +85,7 @@ fn release(commands: &mut Commands, lights: &mut LightQuery, slot: &mut Slot) {
             if let Ok((mut light, mut transform, _, Some(base))) = lights.get_mut(entity) {
                 light.illuminance = base.illuminance;
                 light.color = base.color;
+                light.shadow_maps_enabled = base.shadows;
                 transform.rotation = base.rotation;
             }
             if let Ok(mut entity) = commands.get_entity(entity) {
@@ -216,9 +219,11 @@ impl Drive<'_> {
                         illuminance: light.illuminance,
                         color: light.color,
                         rotation: transform.rotation,
+                        shadows: light.shadow_maps_enabled,
                         applied_illuminance: light.illuminance,
                         applied_color: light.color,
                         applied_rotation: transform.rotation,
+                        applied_shadows: light.shadow_maps_enabled,
                     });
                     // values set from outside are the new ones to start from
                     if light.illuminance != base.applied_illuminance {
@@ -229,6 +234,9 @@ impl Drive<'_> {
                     }
                     if transform.rotation != base.applied_rotation {
                         base.rotation = transform.rotation;
+                    }
+                    if light.shadow_maps_enabled != base.applied_shadows {
+                        base.shadows = light.shadow_maps_enabled;
                     }
                     base.applied_illuminance = if dim {
                         base.illuminance * at.light_factor
@@ -241,11 +249,15 @@ impl Drive<'_> {
                         base.color
                     };
                     base.applied_rotation = rotation;
+                    // a light that is dark has no shadows worth their views
+                    base.applied_shadows = base.shadows && base.applied_illuminance > 0.0;
                     if light.illuminance != base.applied_illuminance
                         || light.color != base.applied_color
+                        || light.shadow_maps_enabled != base.applied_shadows
                     {
                         light.illuminance = base.applied_illuminance;
                         light.color = base.applied_color;
+                        light.shadow_maps_enabled = base.applied_shadows;
                     }
                     if transform.rotation != rotation {
                         transform.rotation = rotation;

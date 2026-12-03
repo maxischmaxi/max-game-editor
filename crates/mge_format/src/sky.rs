@@ -166,6 +166,14 @@ pub struct NightSkyDef {
     pub scale: f32,
     pub detail: f32,
     pub seed: u32,
+    /// How fast the gas of the band or the nebulae drifts, 0 keeps it in place.
+    pub speed: f32,
+    /// Heading of the drift in radians.
+    pub direction: f32,
+    /// How much faster the near gas drifts than the far, 0 to 1.
+    pub parallax: f32,
+    /// How fast the gas changes its shape, 0 keeps it rigid.
+    pub turbulence: f32,
 }
 
 impl Default for NightSkyDef {
@@ -180,6 +188,10 @@ impl Default for NightSkyDef {
             scale: 1.0,
             detail: 0.6,
             seed: 1,
+            speed: 1.0,
+            direction: 0.0,
+            parallax: 0.5,
+            turbulence: 1.0,
         }
     }
 }
@@ -223,6 +235,8 @@ pub struct CloudsDef {
     pub direction: f32,
     pub scale: f32,
     pub color: Rgba,
+    /// How fast the clouds change their shape, 0 keeps them rigid.
+    pub morph: f32,
 }
 
 impl Default for CloudsDef {
@@ -234,6 +248,7 @@ impl Default for CloudsDef {
             direction: 0.6,
             scale: 1.0,
             color: Rgba::WHITE,
+            morph: 1.0,
         }
     }
 }
@@ -247,8 +262,17 @@ pub struct AuroraDef {
     pub color_b: Rgba,
     pub intensity: f32,
     pub height: f32,
+    /// How fast the curtains wave.
     pub speed: f32,
     pub scale: f32,
+    /// How fast the curtains travel over the sky, 0 keeps them in place.
+    pub drift: f32,
+    /// Heading of the travel in radians.
+    pub direction: f32,
+    /// Flicker running along the rays, 0 to 1.
+    pub shimmer: f32,
+    /// Waves of light running through the curtains, 0 to 1.
+    pub pulse: f32,
 }
 
 impl Default for AuroraDef {
@@ -260,6 +284,10 @@ impl Default for AuroraDef {
             height: 1.0,
             speed: 1.0,
             scale: 1.0,
+            drift: 1.0,
+            direction: 0.0,
+            shimmer: 0.5,
+            pulse: 0.5,
         }
     }
 }
@@ -1053,6 +1081,7 @@ mod presets {
                         scale: 1.0,
                         detail: 0.85,
                         seed: 7,
+                        ..base.night
                     },
                     stars: StarsDef {
                         density: 0.85,

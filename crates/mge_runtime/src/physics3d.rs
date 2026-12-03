@@ -7,18 +7,19 @@ use mge_format::{
     BakedGeometry, BakedShape, BodyKind, ColliderDef, ColliderShape, MapKind, MassDef, RigidBodyDef,
 };
 
-use crate::MgeSettings;
 use crate::assets::{MgeCollider, MgeTerrainTile};
 use crate::components::{
     ColliderAssets, ColliderMeshes, MapInfo, MapReady, MgeColliders, MgeRigidBody,
 };
 use crate::spawn::transform_of;
 use crate::terrain::MgeTerrainCollider;
+use crate::{MgeSettings, MgeSystems};
 
 pub(crate) fn plugin(app: &mut App) {
     app.add_observer(add_rigid_body)
         .add_observer(add_colliders)
         .add_observer(apply_gravity)
+        .add_systems(PreUpdate, rest_colliders.after(MgeSystems::Spawn))
         .add_systems(PostUpdate, build_terrain_colliders);
 }
 
@@ -100,6 +101,30 @@ fn add_rigid_body(
     }
     if def.ccd {
         entity.insert(SweptCcd::new());
+    }
+}
+
+/// Colliders without a body of their own, or of an entity above them, stand
+/// still: avian only lets things collide with colliders that have a body.
+fn rest_colliders(
+    added: Query<(Entity, &MgeColliders), (Added<MgeColliders>, Without<MgeRigidBody>)>,
+    parents: Query<&ChildOf>,
+    bodies: Query<(), Or<(With<MgeRigidBody>, With<RigidBody>)>>,
+    mut commands: Commands,
+) {
+    for (entity, colliders) in &added {
+        // with both physics features 2d colliders belong to avian2d
+        if cfg!(feature = "avian2d") && colliders.is_2d() {
+            continue;
+        }
+        if bodies.contains(entity)
+            || parents
+                .iter_ancestors(entity)
+                .any(|above| bodies.contains(above))
+        {
+            continue;
+        }
+        commands.entity(entity).insert(RigidBody::Static);
     }
 }
 
@@ -350,5 +375,47 @@ fn apply_gravity(
     };
     if settings.apply_map_settings && map.kind == MapKind::D3 {
         commands.insert_resource(Gravity(map.settings.gravity));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.add_systems(PreUpdate, rest_colliders);
+        app
+    }
+
+    fn colliders() -> MgeColliders {
+        MgeColliders(vec![ColliderDef::new(mge_format::ColliderShape::Sphere {
+            radius: 1.0,
+        })])
+    }
+
+    #[test]
+    fn a_collider_without_a_body_stands_still() {
+        let mut app = app();
+        let alone = app.world_mut().spawn(colliders()).id();
+        app.update();
+        assert_eq!(
+            app.world().get::<RigidBody>(alone),
+            Some(&RigidBody::Static)
+        );
+    }
+
+    #[test]
+    fn a_collider_of_a_body_is_left_alone() {
+        let mut app = app();
+        let own = app
+            .world_mut()
+            .spawn((colliders(), MgeRigidBody(RigidBodyDef::dynamic())))
+            .id();
+        let body = app.world_mut().spawn(RigidBody::Dynamic).id();
+        let below = app.world_mut().spawn((colliders(), ChildOf(body))).id();
+        app.update();
+        assert!(app.world().get::<RigidBody>(own).is_none());
+        assert!(app.world().get::<RigidBody>(below).is_none());
     }
 }

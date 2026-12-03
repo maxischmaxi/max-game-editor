@@ -6,6 +6,7 @@ use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::NoFrustumCulling,
     light::{NotShadowCaster, NotShadowReceiver},
+    math::{DVec2, DVec3},
     mesh::{MeshVertexBufferLayoutRef, PrimitiveTopology},
     pbr::{Material, MaterialPipeline, MaterialPipelineKey, MaterialPlugin},
     platform::collections::HashMap,
@@ -56,6 +57,8 @@ pub struct SkyUniform {
     pub night_tint_a: Vec4,
     pub night_tint_b: Vec4,
     pub night: Vec4,
+    pub night_drift_a: Vec4,
+    pub night_drift_b: Vec4,
     pub stars_a: Vec4,
     pub stars_b: Vec4,
     pub clouds_a: Vec4,
@@ -64,6 +67,7 @@ pub struct SkyUniform {
     pub aurora_a: Vec4,
     pub aurora_b: Vec4,
     pub aurora_c: Vec4,
+    pub aurora_d: Vec4,
     pub meteors: Vec4,
     pub celestial: Mat4,
     pub bodies: [SkyBodyUniform; MAX_SKY_BODIES],
@@ -86,9 +90,63 @@ fn body_style(style: BodyStyle) -> f32 {
     }
 }
 
+/// How far everything that moves on its own has come.
+///
+/// Summed up step by step, so a changed speed never makes anything jump.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SkyMotion {
+    pub seconds: f64,
+    pub clouds: DVec2,
+    pub clouds_morph: f64,
+    pub gas_far: DVec3,
+    pub gas_near: DVec3,
+    pub gas_churn: f64,
+    pub aurora: DVec2,
+    pub aurora_wave: f64,
+}
+
+/// Drift of the far gas of the night in rays per second.
+const GAS_DRIFT: f64 = 0.002;
+const GAS_CHURN: f64 = 0.004;
+const CLOUD_MORPH: f64 = 0.012;
+const AURORA_DRIFT: f64 = 0.05;
+/// Where the sums start over, long before the precision of the shader shows.
+const PHASE_WRAP: f64 = 36_000.0;
+const DRIFT_WRAP: f64 = 4096.0;
+
+fn heading(direction: f32) -> DVec2 {
+    let (sin, cos) = f64::from(direction).sin_cos();
+    DVec2::new(cos, sin)
+}
+
+impl SkyMotion {
+    pub fn advance(&mut self, sky: &SkyDef, step: f32) {
+        let step = f64::from(step);
+        self.seconds = (self.seconds + step) % PHASE_WRAP;
+        if let Some(clouds) = sky.clouds {
+            let by = heading(clouds.direction) * f64::from(clouds.speed) * step / 60.0;
+            self.clouds = (self.clouds + by) % DRIFT_WRAP;
+            self.clouds_morph =
+                (self.clouds_morph + f64::from(clouds.morph) * CLOUD_MORPH * step) % PHASE_WRAP;
+        }
+        let night = &sky.night;
+        let towards = heading(night.direction);
+        let by = DVec3::new(towards.x, 0.0, towards.y) * f64::from(night.speed) * GAS_DRIFT * step;
+        let parallax = f64::from(night.parallax.clamp(0.0, 1.0));
+        self.gas_far = (self.gas_far + by) % DRIFT_WRAP;
+        self.gas_near = (self.gas_near + by * (1.0 + 2.0 * parallax)) % DRIFT_WRAP;
+        self.gas_churn =
+            (self.gas_churn + f64::from(night.turbulence) * GAS_CHURN * step) % PHASE_WRAP;
+        if let Some(aurora) = sky.aurora {
+            let by = heading(aurora.direction) * f64::from(aurora.drift) * AURORA_DRIFT * step;
+            self.aurora = (self.aurora + by) % DRIFT_WRAP;
+            self.aurora_wave = (self.aurora_wave + f64::from(aurora.speed) * step) % PHASE_WRAP;
+        }
+    }
+}
+
 impl SkyUniform {
-    /// `seconds` drives what moves on its own, `drift` is how far the clouds went.
-    pub fn new(sky: &SkyDef, state: &SkyState, seconds: f32, drift: Vec2) -> Self {
+    pub fn new(sky: &SkyDef, state: &SkyState, motion: &SkyMotion) -> Self {
         let rgb = |color: mge_format::Rgba, w: f32| {
             let color = linear_of(color);
             Vec4::new(color.red, color.green, color.blue, w)
@@ -130,7 +188,12 @@ impl SkyUniform {
         let aurora = sky.aurora.unwrap_or_default();
         let meteors = sky.meteors.unwrap_or_default();
         Self {
-            time: Vec4::new(seconds, state.hour, state.day_factor, state.twilight),
+            time: Vec4::new(
+                motion.seconds as f32,
+                state.hour,
+                state.day_factor,
+                state.twilight,
+            ),
             sun,
             styles: Vec4::new(day_style, night_style, count as f32, sky.day.brightness),
             day_zenith: rgb(sky.day.zenith, sky.day.haze),
@@ -147,6 +210,8 @@ impl SkyUniform {
                 sky.night.detail,
                 (sky.night.seed % 1024) as f32,
             ),
+            night_drift_a: motion.gas_far.as_vec3().extend(motion.gas_churn as f32),
+            night_drift_b: motion.gas_near.as_vec3().extend(0.0),
             stars_a: Vec4::new(
                 sky.stars.density,
                 sky.stars.size,
@@ -166,7 +231,11 @@ impl SkyUniform {
                 if sky.clouds.is_some() { 1.0 } else { 0.0 },
             ),
             clouds_b: rgb(clouds.color, 0.0),
-            clouds_c: drift.extend(0.0).extend(0.0),
+            clouds_c: motion
+                .clouds
+                .as_vec2()
+                .extend(motion.clouds_morph as f32)
+                .extend(0.0),
             aurora_a: rgb(
                 aurora.color_a,
                 if sky.aurora.is_some() {
@@ -176,7 +245,13 @@ impl SkyUniform {
                 },
             ),
             aurora_b: rgb(aurora.color_b, aurora.height),
-            aurora_c: Vec4::new(aurora.speed, aurora.scale, 0.0, 0.0),
+            aurora_c: Vec4::new(
+                motion.aurora_wave as f32,
+                aurora.scale,
+                aurora.shimmer.clamp(0.0, 1.0),
+                aurora.pulse.clamp(0.0, 1.0),
+            ),
+            aurora_d: motion.aurora.as_vec2().extend(0.0).extend(0.0),
             meteors: Vec4::new(
                 if sky.meteors.is_some() {
                     meteors.rate.max(0.0)
@@ -196,10 +271,16 @@ impl SkyUniform {
 
 /// True if the sky changes without the clock moving.
 fn animated(sky: &SkyDef, state: &SkyState) -> bool {
+    let gas = matches!(sky.night.style, NightStyle::MilkyWay | NightStyle::Universe)
+        && (sky.night.speed != 0.0 || sky.night.turbulence != 0.0);
     sky.shader.is_some()
-        || sky.clouds.is_some()
+        || sky
+            .clouds
+            .is_some_and(|clouds| clouds.speed != 0.0 || clouds.morph != 0.0)
         || (state.day_factor < 1.0
             && (sky.aurora.is_some() || sky.meteors.is_some() || sky.stars.twinkle > 0.0))
+        // the gas only shows deep in the night
+        || (gas && state.day_factor < 0.45)
         || sky.bodies.iter().any(|body| {
             matches!(
                 body.style,
@@ -260,6 +341,11 @@ impl Material for MgeSkyMaterial {
         SHADER.into()
     }
 
+    // drawn after everything solid, so what is hidden is never shaded
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Mask(0.5)
+    }
+
     fn enable_prepass() -> bool {
         false
     }
@@ -300,8 +386,7 @@ struct SkyDraw {
     mesh: Handle<Mesh>,
     material: Handle<MgeSkyMaterial>,
     entity: Option<Entity>,
-    seconds: f64,
-    drift: Vec2,
+    motion: SkyMotion,
 }
 
 #[derive(Component)]
@@ -360,13 +445,7 @@ fn draw(
         return;
     };
 
-    let step = time.delta_secs();
-    // wraps long before the precision of the shader gets visible
-    draw.seconds = (draw.seconds + f64::from(step)) % 36_000.0;
-    if let Some(clouds) = sky.0.clouds {
-        let heading = Vec2::new(clouds.direction.cos(), clouds.direction.sin());
-        draw.drift += heading * clouds.speed * step / 60.0;
-    }
+    draw.motion.advance(&sky.0, time.delta_secs());
 
     let alive = draw
         .entity
@@ -406,7 +485,7 @@ fn draw(
     let Some(mut material) = materials.get_mut(&draw.material) else {
         return;
     };
-    material.sky = SkyUniform::new(&sky.0, &status.state, draw.seconds as f32, draw.drift);
+    material.sky = SkyUniform::new(&sky.0, &status.state, &draw.motion);
     if shader_changed {
         material.set_shader(shader.as_deref());
     }
@@ -414,7 +493,7 @@ fn draw(
 
 #[cfg(test)]
 mod tests {
-    use mge_format::{CloudsDef, SkyBodyDef};
+    use mge_format::{AuroraDef, CloudsDef, SkyBodyDef};
 
     use super::*;
 
@@ -423,7 +502,11 @@ mod tests {
         let mut sky = SkyDef::default();
         sky.bodies.push(SkyBodyDef::moon());
         let state = sky.sample(12.0, 0.0);
-        let uniform = SkyUniform::new(&sky, &state, 3.0, Vec2::ZERO);
+        let mut motion = SkyMotion {
+            seconds: 3.0,
+            ..default()
+        };
+        let uniform = SkyUniform::new(&sky, &state, &motion);
         assert_eq!(uniform.time, Vec4::new(3.0, 12.0, 1.0, state.twilight));
         assert_eq!(uniform.styles.z, 3.0);
         // the first sun stands high at noon
@@ -440,9 +523,11 @@ mod tests {
         assert_eq!(uniform.meteors.x, 0.0);
 
         sky.clouds = Some(CloudsDef::default());
-        let uniform = SkyUniform::new(&sky, &state, 3.0, Vec2::new(1.0, 2.0));
+        motion.clouds = DVec2::new(1.0, 2.0);
+        motion.clouds_morph = 0.5;
+        let uniform = SkyUniform::new(&sky, &state, &motion);
         assert_eq!(uniform.clouds_a.w, 1.0);
-        assert_eq!(uniform.clouds_c.truncate().truncate(), Vec2::new(1.0, 2.0));
+        assert_eq!(uniform.clouds_c, Vec4::new(1.0, 2.0, 0.5, 0.0));
     }
 
     #[test]
@@ -452,7 +537,7 @@ mod tests {
             ..default()
         };
         let state = sky.sample(12.0, 0.0);
-        let uniform = SkyUniform::new(&sky, &state, 0.0, Vec2::ZERO);
+        let uniform = SkyUniform::new(&sky, &state, &SkyMotion::default());
         assert_eq!(uniform.styles.z, MAX_SKY_BODIES as f32);
     }
 
@@ -466,5 +551,45 @@ mod tests {
         assert!(animated(&sky, &sky.sample(0.0, 0.0)));
         sky.clouds = Some(CloudsDef::default());
         assert!(animated(&sky, &sky.sample(12.0, 0.0)));
+        // clouds that stand still need nothing
+        sky.clouds = Some(CloudsDef {
+            speed: 0.0,
+            morph: 0.0,
+            ..default()
+        });
+        assert!(!animated(&sky, &sky.sample(12.0, 0.0)));
+    }
+
+    #[test]
+    fn things_move_towards_their_heading() {
+        let mut sky = SkyDef {
+            clouds: Some(CloudsDef {
+                direction: 0.0,
+                ..default()
+            }),
+            aurora: Some(AuroraDef {
+                direction: std::f32::consts::FRAC_PI_2,
+                ..default()
+            }),
+            ..default()
+        };
+        sky.night.parallax = 0.5;
+        let mut motion = SkyMotion::default();
+        motion.advance(&sky, 10.0);
+        assert!(motion.clouds.x > 0.0 && motion.clouds.y.abs() < 1e-9);
+        assert!(motion.aurora.y > 0.0 && motion.aurora.x.abs() < 1e-6);
+        // the near gas is ahead of the far
+        assert!(motion.gas_far.x > 0.0);
+        assert!((motion.gas_near.x - motion.gas_far.x * 2.0).abs() < 1e-9);
+        assert!(motion.gas_churn > 0.0 && motion.clouds_morph > 0.0);
+        assert_eq!(motion.aurora_wave, 10.0);
+
+        // standing still when the speeds are zero
+        sky.night.speed = 0.0;
+        sky.night.turbulence = 0.0;
+        let before = motion;
+        motion.advance(&sky, 10.0);
+        assert_eq!(motion.gas_far, before.gas_far);
+        assert_eq!(motion.gas_churn, before.gas_churn);
     }
 }

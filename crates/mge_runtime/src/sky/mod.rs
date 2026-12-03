@@ -13,7 +13,7 @@ use crate::components::MapInfo;
 use crate::{MgeSettings, MgeSystems};
 
 pub use camera::{NoSkyCamera, SkyCamera, SkyCameraSettings};
-pub use material::{MgeSkyMaterial, SKY_TEMPLATE_SHADER, SkyBodyUniform, SkyUniform};
+pub use material::{MgeSkyMaterial, SKY_TEMPLATE_SHADER, SkyBodyUniform, SkyMotion, SkyUniform};
 pub(crate) use sync::SkyChild;
 
 /// The sky of a spawned map, set on the map root. Change or remove it to
