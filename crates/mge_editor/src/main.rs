@@ -1,11 +1,17 @@
 //! World editor. Usage: `mge_editor [project folder or world file]`, without
 //! a project the start window with the recent projects opens.
 
+mod anim;
+mod anim_graph;
 mod bench;
 mod browse;
+mod bvh;
 mod camera;
 mod collider;
 mod export;
+mod fbx;
+mod glb_write;
+mod gltf_anim;
 mod history;
 mod import;
 mod import_plan;
@@ -160,6 +166,7 @@ fn main() {
         terraform::plugin,
         collider::plugin,
         lod::plugin,
+        anim::plugin,
         impostor::plugin,
         export::plugin,
         settings::plugin,

@@ -13,6 +13,7 @@ use mge_format::{
 };
 use thiserror::Error;
 
+use crate::anim::MgeAnimatorAsset;
 use crate::lod::MgeLod;
 use crate::paths::{resolve, world_root};
 use crate::shader_material::{MgeShaderExt, MgeShaderMaterial, TEXTURE_SLOTS};
@@ -88,6 +89,7 @@ pub struct Deps {
     pub images: HashMap<AssetRef, Handle<Image>>,
     pub colliders: HashMap<AssetRef, Handle<MgeCollider>>,
     pub lods: HashMap<AssetRef, Handle<MgeLod>>,
+    pub animators: HashMap<AssetRef, Handle<MgeAnimatorAsset>>,
     /// Terrain tiles by their coordinate.
     pub tiles: HashMap<IVec2, Handle<MgeTerrainTile>>,
 }
@@ -120,6 +122,7 @@ impl Deps {
         let tiles = self.tiles.values().map(|handle| handle.id().untyped());
         let colliders = self.colliders.values().map(|handle| handle.id().untyped());
         let lods = self.lods.values().map(|handle| handle.id().untyped());
+        let animators = self.animators.values().map(|handle| handle.id().untyped());
         scenes
             .chain(meshes)
             .chain(materials)
@@ -128,6 +131,7 @@ impl Deps {
             .chain(tiles)
             .chain(colliders)
             .chain(lods)
+            .chain(animators)
     }
 
     /// Loads the tiles of a terrain and everything its layers and scatter kinds use.
@@ -268,6 +272,12 @@ impl Deps {
                 self.lods
                     .entry(lod.asset.clone())
                     .or_insert_with(|| ctx.load_dep(resolve(root, &lod.asset)));
+            }
+            ComponentDef::Animator(animator) if animator.asset.as_str().is_empty() => {}
+            ComponentDef::Animator(animator) => {
+                self.animators
+                    .entry(animator.asset.clone())
+                    .or_insert_with(|| ctx.load_dep(resolve(root, &animator.asset)));
             }
             ComponentDef::Light(_)
             | ComponentDef::Camera(_)

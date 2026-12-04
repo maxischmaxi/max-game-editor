@@ -521,6 +521,12 @@ dependencies = [
 
 [[package]]
 name = "base64"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e1b586273c5702936fe7b7d6896644d8be71e6314cfe09d3167c95f712589e8"
+
+[[package]]
+name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
@@ -1159,7 +1165,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "704ec362cc84b5e55e894cbf7500926728ae78aa465da576586185b2f1dce76e"
 dependencies = [
  "async-lock",
- "base64",
+ "base64 0.23.1",
  "bevy_animation",
  "bevy_app",
  "bevy_asset",
@@ -3446,10 +3452,13 @@ version = "1.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3ce1918195723ce6ac74e80542c5a96a40c2b26162c1957a5cd70799b8cacf7"
 dependencies = [
+ "base64 0.13.1",
  "byteorder",
  "gltf-json",
+ "image",
  "lazy_static",
  "serde_json",
+ "urlencoding",
 ]
 
 [[package]]
@@ -4327,6 +4336,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mge_anim"
+version = "0.1.0"
+dependencies = [
+ "bevy_math",
+ "mge_format",
+]
+
+[[package]]
 name = "mge_collider"
 version = "0.1.0"
 dependencies = [
@@ -4343,7 +4360,9 @@ dependencies = [
  "bevy_egui",
  "egui-phosphor",
  "egui_dock",
+ "gltf",
  "image",
+ "mge_anim",
  "mge_collider",
  "mge_format",
  "mge_lod",
@@ -4351,7 +4370,9 @@ dependencies = [
  "rfd",
  "ron",
  "serde",
+ "serde_json",
  "tracing",
+ "ufbx",
 ]
 
 [[package]]
@@ -4381,6 +4402,7 @@ dependencies = [
  "avian2d",
  "avian3d",
  "bevy",
+ "mge_anim",
  "mge_format",
  "miniz_oxide 0.8.9",
  "png",
@@ -6693,6 +6715,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "214ca0b2191785cbc06209b9ca1861e048e39b5ba33574b3cedd58363d5bb5f6"
 
 [[package]]
+name = "ufbx"
+version = "0.11.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "260522f1eb74139f0e78b29dd82a58e5437d728c5498024a39e5af7282694240"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "unicode-general-category"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6744,6 +6775,12 @@ dependencies = [
  "percent-encoding",
  "serde",
 ]
+
+[[package]]
+name = "urlencoding"
+version = "2.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
 
 [[package]]
 name = "utf8_iter"

@@ -87,6 +87,8 @@ pub enum Step {
     Copy,
     /// Model with the files it refers to.
     CopyModel,
+    /// Model of another format, written as glTF.
+    ConvertModel,
     /// DirectX normal map turned into the OpenGL layout.
     FlipGreen,
     /// Roughness and metalness written into one texture.
@@ -406,6 +408,28 @@ pub fn plan(picked: &[PathBuf], project: &Project) -> Plan {
                         "Model".to_owned()
                     };
                 }
+                "fbx" | "obj" => {
+                    item.kind = Kind::Model;
+                    item.step = Step::ConvertModel;
+                    let stem = file
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    item.target = format!("assets/models/{stem}.glb");
+                    item.reason = "Model and its animations, converted to glTF".to_owned();
+                }
+                "bvh" => {
+                    item.kind = Kind::Model;
+                    item.step = Step::ConvertModel;
+                    let stem = file
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    item.target = format!("assets/models/{stem}.glb");
+                    item.reason = "Motion capture, read as an animation".to_owned();
+                }
                 "wesl" | "wgsl" => {
                     item.kind = Kind::Shader;
                     item.target = format!("assets/shaders/{name}");
@@ -419,7 +443,8 @@ pub fn plan(picked: &[PathBuf], project: &Project) -> Plan {
                         "usdc" | "usda" | "usd" | "usdz" => "USD description of the material",
                         "mtlx" => "MaterialX description of the material",
                         "blend" | "blend1" => "Blender file",
-                        "fbx" | "obj" | "mtl" | "dae" => "Model format Bevy cannot load, use glTF",
+                        "mtl" => "Read together with its OBJ file",
+                        "dae" => "Model format that cannot be read, use glTF or FBX",
                         "bin" => "Binary data without a model that refers to it",
                         _ => "Unknown file type",
                     }

@@ -440,6 +440,7 @@ fn orbit(
         if staged {
             let frame = match editor.workspace {
                 Workspace::Lod => editor.lod.frame(),
+                Workspace::Animation => editor.anim.frame(),
                 _ => editor.collider.frame(),
             };
             if let Some((center, size)) = frame {

@@ -12,6 +12,7 @@ use mge_format::{
 use mge_runtime::terrain::{TerrainField, brush};
 
 use crate::{
+    anim::AnimState,
     collider::ColliderState,
     history::{Edit, ProjectEdit, ProjectHistory},
     import_plan::Plan,
@@ -82,6 +83,7 @@ pub struct Editor {
     pub workspace: Workspace,
     pub terraform: Terraform,
     pub collider: ColliderState,
+    pub anim: AnimState,
     pub lod: LodState,
     /// Collider component of the selection that the gizmo moves instead of the entity.
     pub sub_selection: Option<usize>,
@@ -415,6 +417,7 @@ impl Editor {
             workspace: Workspace::default(),
             terraform: Terraform::default(),
             collider: ColliderState::default(),
+            anim: AnimState::default(),
             lod: LodState::default(),
             sub_selection: None,
         }
@@ -781,6 +784,12 @@ impl Editor {
         if self.workspace == Workspace::Lod {
             return self.lod_doc().is_some_and(|doc| doc.can_undo());
         }
+        if self.workspace == Workspace::Animation {
+            if self.anim.machine.focus {
+                return self.animator_doc().is_some_and(|doc| doc.can_undo());
+            }
+            return self.clip_doc().is_some_and(|doc| doc.can_undo());
+        }
         self.map().history.can_undo() || self.project_history.undo_stamp().is_some()
     }
 
@@ -790,6 +799,12 @@ impl Editor {
         }
         if self.workspace == Workspace::Lod {
             return self.lod_doc().is_some_and(|doc| doc.can_redo());
+        }
+        if self.workspace == Workspace::Animation {
+            if self.anim.machine.focus {
+                return self.animator_doc().is_some_and(|doc| doc.can_redo());
+            }
+            return self.clip_doc().is_some_and(|doc| doc.can_redo());
         }
         self.map().history.can_redo() || self.project_history.redo_stamp().is_some()
     }
@@ -808,6 +823,22 @@ impl Editor {
             if let Some(doc) = self.lod_doc_mut() {
                 doc.undo();
             }
+            return;
+        }
+        if self.workspace == Workspace::Animation {
+            if self.anim.machine.focus {
+                if let Some(doc) = self.animator_doc_mut() {
+                    doc.undo();
+                }
+                self.anim.machine.picked = None;
+                return;
+            }
+            if let Some(doc) = self.clip_doc_mut() {
+                doc.undo();
+            }
+            self.anim.keys.clear();
+            self.anim.curve_keys.clear();
+            self.anim.event = None;
             return;
         }
         // a stroke that is still drawn becomes a step first
@@ -837,6 +868,22 @@ impl Editor {
             if let Some(doc) = self.lod_doc_mut() {
                 doc.redo();
             }
+            return;
+        }
+        if self.workspace == Workspace::Animation {
+            if self.anim.machine.focus {
+                if let Some(doc) = self.animator_doc_mut() {
+                    doc.redo();
+                }
+                self.anim.machine.picked = None;
+                return;
+            }
+            if let Some(doc) = self.clip_doc_mut() {
+                doc.redo();
+            }
+            self.anim.keys.clear();
+            self.anim.curve_keys.clear();
+            self.anim.event = None;
             return;
         }
         self.end_stroke();
@@ -1096,7 +1143,10 @@ impl Editor {
     /// Whether the viewport belongs to the terrain brushes.
     /// Whether a workspace that shows a single model owns the viewport.
     pub fn staging(&self) -> bool {
-        matches!(self.workspace, Workspace::Collider | Workspace::Lod)
+        matches!(
+            self.workspace,
+            Workspace::Collider | Workspace::Lod | Workspace::Animation
+        )
     }
 
     pub fn terraforming(&self) -> bool {

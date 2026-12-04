@@ -12,6 +12,7 @@ mge_format = { path = "crates/mge_format" }
 mge_runtime = { path = "crates/mge_runtime" }
 mge_collider = { path = "crates/mge_collider" }
 mge_lod = { path = "crates/mge_lod" }
+mge_anim = { path = "crates/mge_anim" }
 
 bevy = { version = "0.20", default-features = false }
 bevy_math = { version = "0.20", default-features = false, features = ["std", "serialize"] }
@@ -28,6 +29,9 @@ egui_dock = "0.21"
 egui-phosphor = "0.14"
 rfd = "0.18"
 miniz_oxide = "0.8"
+gltf = "1.4"
+serde_json = "1"
+ufbx = "0.11"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 
 # fast iteration: optimize dependencies, keep own code quick to compile

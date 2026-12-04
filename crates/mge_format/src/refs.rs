@@ -1,14 +1,15 @@
 //! Walks the asset references of a document, used to collect or rewrite them.
 
 use crate::{
-    AssetRef, ColliderAssetDef, ColliderShape, ComponentDef, EntityDef, LodAssetDef, LodMeshesDef,
-    LodSource, MapDef, MaterialDef, MeshShape, OverridePatch, PrefabDef, PropertyValue,
-    StandardMaterialDef, TerrainDef, TerrainTile, WorldDef,
+    AnimClipDef, AnimatorDef, AssetRef, ColliderAssetDef, ColliderShape, ComponentDef, EntityDef,
+    LodAssetDef, LodMeshesDef, LodSource, MapDef, MaterialDef, MeshShape, OverridePatch, PrefabDef,
+    PropertyValue, StandardMaterialDef, TerrainDef, TerrainTile, WorldDef,
 };
 
 /// Suffixes of the document files, text and binary.
-pub const DOCUMENT_KINDS: [&str; 8] = [
-    "world", "map", "prefab", "mat", "tile", "collider", "lod", "lodmesh",
+pub const DOCUMENT_KINDS: [&str; 11] = [
+    "world", "map", "prefab", "mat", "tile", "collider", "lod", "lodmesh", "anim", "animator",
+    "rig",
 ];
 
 pub trait References: Clone {
@@ -93,6 +94,7 @@ impl References for ComponentDef {
                 }
             }
             ComponentDef::Lod(lod) => visit(&mut lod.asset),
+            ComponentDef::Animator(animator) => visit(&mut animator.asset),
             ComponentDef::Light(_)
             | ComponentDef::Camera(_)
             | ComponentDef::RigidBody(_)
@@ -162,6 +164,26 @@ impl References for LodAssetDef {
                 visit(source);
             }
         }
+    }
+}
+
+impl References for AnimClipDef {
+    fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
+        self.model.iter_mut().for_each(visit);
+    }
+}
+
+impl References for AnimatorDef {
+    fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
+        for clip in &mut self.clips {
+            visit(&mut clip.path);
+        }
+    }
+}
+
+impl References for crate::RigDef {
+    fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
+        visit(&mut self.model);
     }
 }
 

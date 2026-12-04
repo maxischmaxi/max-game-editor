@@ -31,6 +31,7 @@ pub(super) struct Catalog<'a> {
     pub shaders: Vec<&'a str>,
     pub prefabs: &'a [MapDoc],
     pub colliders: Vec<&'a str>,
+    pub animators: Vec<&'a str>,
     /// Model of the inspected entity.
     pub model: Option<(AssetRef, u32)>,
     /// File the detail levels of the inspected entity are made from, a model or a mesh.
@@ -52,6 +53,7 @@ pub(super) enum Wish {
     Edit(AssetRef),
     /// Open this detail level file in its workspace.
     EditLod(AssetRef),
+    EditAnimator(AssetRef),
     /// Bake the picture of this prefab.
     BakeLod(AssetRef),
     /// Change how the picture of this prefab is baked.
@@ -72,6 +74,12 @@ impl<'a> Catalog<'a> {
             shaders: files(&project.kinds.shaders),
             prefabs: &project.prefabs,
             colliders: project.colliders.iter().map(|c| c.path.as_str()).collect(),
+            animators: project
+                .assets
+                .iter()
+                .map(String::as_str)
+                .filter(|file| crate::project::is_animator(file))
+                .collect(),
             model: None,
             lod_model: None,
             lod_prefab: None,
@@ -211,6 +219,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                 editor.open_lod(&path, &model, scene);
             }
         }
+        Some(Wish::EditAnimator(path)) => editor.open_animator(&path),
         Some(Wish::BakeLod(prefab)) => crate::impostor::request(editor, prefab),
         Some(Wish::LodSetup(prefab, setup)) => crate::impostor::set_setup(editor, &prefab, setup),
         Some(Wish::LodDistance(lod, distance)) => {
@@ -474,7 +483,7 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
     ui.menu_button(
         theme::with_icon(theme::icon::PLUS, "Add Component", theme::TEXT),
         |ui| {
-            let options: [(&str, fn() -> ComponentDef); 8] = [
+            let options: [(&str, fn() -> ComponentDef); 9] = [
                 ("mesh", || {
                     ComponentDef::Mesh(MeshDef {
                         shape: MeshShape::Cuboid { size: Vec3::ONE },
@@ -516,6 +525,11 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                 }),
                 ("depth of field", || {
                     ComponentDef::DepthOfField(DepthOfFieldDef::default())
+                }),
+                ("animator", || {
+                    ComponentDef::Animator(mge_format::AnimatorRefDef {
+                        asset: AssetRef::new(""),
+                    })
                 }),
             ];
             let first_image = catalog.images.first().copied().unwrap_or_default();
@@ -584,6 +598,24 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
         ComponentDef::TilemapLayer(layer) => tilemap_ui(ui, layer, catalog),
         ComponentDef::Lod(lod) => lod_ui(ui, lod, catalog),
         ComponentDef::DepthOfField(dof) => dof_ui(ui, dof),
+        ComponentDef::Animator(animator) => {
+            row(ui, "file", |ui| {
+                pick_required(ui, "animator", &mut animator.asset, &catalog.animators);
+            });
+            row(ui, "", |ui| {
+                let button = ui
+                    .add_enabled(
+                        !animator.asset.as_str().is_empty(),
+                        egui::Button::new("Edit in Animation tab"),
+                    )
+                    .on_hover_text("Its states, and how the model gets from one to the next.");
+                if button.clicked() {
+                    catalog
+                        .wish
+                        .set(Some(Wish::EditAnimator(animator.asset.clone())));
+                }
+            });
+        }
     });
 }
 
@@ -884,6 +916,7 @@ fn component_name(component: &ComponentDef) -> &'static str {
         ComponentDef::PrefabInstance(_) => "prefab instance",
         ComponentDef::Lod(_) => "level of detail",
         ComponentDef::DepthOfField(_) => "depth of field",
+        ComponentDef::Animator(_) => "animator",
     }
 }
 

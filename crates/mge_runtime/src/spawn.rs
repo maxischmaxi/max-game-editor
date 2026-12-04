@@ -11,6 +11,7 @@ use mge_format::{
     OverridePatch, PrefabInstanceDef, TransformDef,
 };
 
+use crate::anim::MgeAnimator;
 use crate::assets::{Deps, MgeMap, MgeMaterial, MgePrefab, MgeWorld, color_of};
 use crate::components::*;
 use crate::dof::MgeDepthOfField;
@@ -255,6 +256,13 @@ impl Spawner<'_, '_> {
                         .insert(ModelLod(handle.clone()));
                 }
             }
+            ComponentDef::Animator(animator) => {
+                if let Some(handle) = deps.animators.get(&animator.asset) {
+                    self.commands
+                        .entity(entity)
+                        .insert(MgeAnimator::new(handle.clone()));
+                }
+            }
         }
     }
 
@@ -496,6 +504,7 @@ fn merge_deps(base: &Deps, extra: &Deps) -> Deps {
         images: merge(&base.images, &extra.images),
         colliders: merge(&base.colliders, &extra.colliders),
         lods: merge(&base.lods, &extra.lods),
+        animators: merge(&base.animators, &extra.animators),
     }
 }
 

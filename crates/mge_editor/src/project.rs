@@ -9,10 +9,10 @@ use std::{
 
 use bevy::math::{IVec2, Vec3};
 use mge_format::{
-    AssetRef, ColliderAssetDef, ComponentDef, CustomMaterialDef, Document, EntityDef, LightDef,
-    LightKind, LodAssetDef, LodMeshesDef, LodPartMesh, LodSource, MapDef, MapKind, MaterialDef,
-    NamedRef, PrefabDef, References, Rgba, ShaderParam, TerrainDef, TerrainTile, TerrainTileRef,
-    TransformDef, WorldDef,
+    AnimClipDef, AnimatorDef, AssetRef, ColliderAssetDef, ComponentDef, CustomMaterialDef,
+    Document, EntityDef, LightDef, LightKind, LodAssetDef, LodMeshesDef, LodPartMesh, LodSource,
+    MapDef, MapKind, MaterialDef, NamedRef, PrefabDef, References, Rgba, RigDef, ShaderParam,
+    TerrainDef, TerrainTile, TerrainTileRef, TransformDef, WorldDef,
 };
 use mge_runtime::{SKY_TEMPLATE_SHADER, TEMPLATE_SHADER, terrain::TerrainField};
 
@@ -28,6 +28,19 @@ fn has_extension(file: &str, extensions: &[&str]) -> bool {
             .iter()
             .any(|known| known.eq_ignore_ascii_case(extension))
     })
+}
+
+/// Ending of an animation clip.
+pub const CLIP_EXTENSION: &str = ".anim.ron";
+
+pub const ANIMATOR_EXTENSION: &str = ".animator.ron";
+
+pub fn is_animator(file: &str) -> bool {
+    file.ends_with(ANIMATOR_EXTENSION)
+}
+
+pub fn is_clip(file: &str) -> bool {
+    file.ends_with(CLIP_EXTENSION)
 }
 
 pub fn is_model(file: &str) -> bool {
@@ -62,6 +75,201 @@ const WORLD_EXTENSION: &str = ".world.ron";
 const COLLIDER_EXTENSION: &str = ".collider.ron";
 /// Undo steps a collider file keeps.
 const COLLIDER_UNDO: usize = 64;
+
+/// Undo steps a clip keeps, as long as they fit into [`CLIP_UNDO_KEYS`].
+const CLIP_UNDO: usize = 64;
+/// Keys all undo steps of a clip hold together, a long capture has a lot of them.
+const CLIP_UNDO_KEYS: usize = 4_000_000;
+
+/// An animation clip that was opened. Clips are read when they are needed,
+/// a project can hold a lot of them.
+pub struct ClipDoc {
+    pub path: AssetRef,
+    pub def: AnimClipDef,
+    pub dirty: bool,
+    /// Counts up with every change, poses that were worked out are thrown away by it.
+    pub revision: u32,
+    undo: Vec<AnimClipDef>,
+    redo: Vec<AnimClipDef>,
+    edited: Option<Instant>,
+}
+
+const ANIMATOR_UNDO: usize = 64;
+
+/// What the skeleton of a model means, a file next to it. Changes to it are not undone.
+pub struct RigDoc {
+    pub path: AssetRef,
+    pub def: RigDef,
+    pub dirty: bool,
+}
+
+/// An animator that was opened.
+pub struct AnimatorDoc {
+    pub path: AssetRef,
+    pub def: AnimatorDef,
+    pub dirty: bool,
+    /// Counts up with every change, a preview that runs starts over by it.
+    pub revision: u32,
+    undo: Vec<AnimatorDef>,
+    redo: Vec<AnimatorDef>,
+    edited: Option<Instant>,
+}
+
+impl AnimatorDoc {
+    pub fn new(path: AssetRef, def: AnimatorDef) -> Self {
+        Self {
+            path,
+            def,
+            dirty: false,
+            revision: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            edited: None,
+        }
+    }
+
+    /// Remembers the state before a change. Changes in quick succession
+    /// form one undo step when `coalesce` is set.
+    pub fn checkpoint(&mut self, coalesce: bool) {
+        let now = Instant::now();
+        let joins = coalesce
+            && self
+                .edited
+                .is_some_and(|edited| now.duration_since(edited) < crate::history::COALESCE_WINDOW);
+        self.edited = Some(now);
+        if joins && !self.undo.is_empty() {
+            return;
+        }
+        self.undo.push(self.def.clone());
+        if self.undo.len() > ANIMATOR_UNDO {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    /// Drops the newest checkpoint when nothing changed after it.
+    pub fn settle(&mut self) -> bool {
+        let changed = self.undo.last().is_none_or(|last| *last != self.def);
+        if changed {
+            self.dirty = true;
+            self.revision += 1;
+        } else {
+            self.undo.pop();
+        }
+        changed
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(before) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.def, before));
+            self.edited = None;
+            self.dirty = true;
+            self.revision += 1;
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(after) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.def, after));
+            self.edited = None;
+            self.dirty = true;
+            self.revision += 1;
+        }
+    }
+}
+
+/// Keys of a clip, what a copy of it costs.
+fn clip_keys(def: &AnimClipDef) -> usize {
+    def.tracks
+        .iter()
+        .map(|track| mge_anim::key_times(track).len() * 3)
+        .sum::<usize>()
+        + 1
+}
+
+impl ClipDoc {
+    pub fn new(path: AssetRef, def: AnimClipDef, dirty: bool) -> Self {
+        Self {
+            path,
+            def,
+            dirty,
+            revision: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            edited: None,
+        }
+    }
+
+    /// Remembers the state before a change. Changes in quick succession
+    /// form one undo step when `coalesce` is set.
+    pub fn checkpoint(&mut self, coalesce: bool) {
+        let now = Instant::now();
+        let joins = coalesce
+            && self
+                .edited
+                .is_some_and(|edited| now.duration_since(edited) < crate::history::COALESCE_WINDOW);
+        self.edited = Some(now);
+        if joins && !self.undo.is_empty() {
+            return;
+        }
+        self.undo.push(self.def.clone());
+        let mut held: usize = self.undo.iter().map(clip_keys).sum();
+        while self.undo.len() > 1 && (self.undo.len() > CLIP_UNDO || held > CLIP_UNDO_KEYS) {
+            held -= clip_keys(&self.undo.remove(0));
+        }
+        self.redo.clear();
+    }
+
+    /// Drops the newest checkpoint when nothing changed after it.
+    pub fn settle(&mut self) -> bool {
+        let changed = self.undo.last().is_none_or(|last| *last != self.def);
+        if changed {
+            self.dirty = true;
+            self.revision += 1;
+        } else {
+            self.undo.pop();
+        }
+        changed
+    }
+
+    /// Counts a change that is not a step of its own, like one while dragging.
+    pub fn touch(&mut self) {
+        self.dirty = true;
+        self.revision += 1;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(before) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.def, before));
+            self.edited = None;
+            self.touch();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(after) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.def, after));
+            self.edited = None;
+            self.touch();
+        }
+    }
+}
 
 /// The collision shapes of a model, a file next to it.
 pub struct ColliderDoc {
@@ -199,6 +407,7 @@ impl ColliderDoc {
 
 const LOD_EXTENSION: &str = ".lod.ron";
 const LOD_MESH_EXTENSION: &str = ".lodmesh.bin";
+const RIG_EXTENSION: &str = ".rig.ron";
 
 /// The detail levels of a model, a file next to it.
 pub struct LodDoc {
@@ -397,6 +606,12 @@ pub struct Project {
     pub colliders: Vec<ColliderDoc>,
     /// Detail level files found below `assets`.
     pub lods: Vec<LodDoc>,
+    /// Animation clips that were opened.
+    pub clips: Vec<ClipDoc>,
+    /// Animators that were opened.
+    pub animators: Vec<AnimatorDoc>,
+    /// Rigs of the models that were animated.
+    pub rigs: Vec<RigDoc>,
     /// Files below `assets`, relative to `root`.
     pub assets: Vec<String>,
     /// The same files by kind, the pickers read them every frame.
@@ -481,6 +696,9 @@ impl Project {
             materials,
             colliders: Vec::new(),
             lods: Vec::new(),
+            clips: Vec::new(),
+            animators: Vec::new(),
+            rigs: Vec::new(),
             assets: Vec::new(),
             kinds: AssetKinds::default(),
             scans: 0,
@@ -514,6 +732,9 @@ impl Project {
             materials: Vec::new(),
             colliders: Vec::new(),
             lods: Vec::new(),
+            clips: Vec::new(),
+            animators: Vec::new(),
+            rigs: Vec::new(),
             assets: Vec::new(),
             kinds: AssetKinds::default(),
             scans: 0,
@@ -1042,7 +1263,7 @@ impl Project {
         // so are the detail levels, their geometry is not an asset to pick at all
         let (lods, files): (Vec<String>, Vec<String>) = files
             .into_iter()
-            .filter(|file| !file.ends_with(LOD_MESH_EXTENSION))
+            .filter(|file| !file.ends_with(LOD_MESH_EXTENSION) && !file.ends_with(RIG_EXTENSION))
             .partition(|file| file.ends_with(LOD_EXTENSION));
         self.assets = files;
         self.kinds = AssetKinds::of(&self.assets);
@@ -1084,6 +1305,9 @@ impl Project {
             || self.maps.iter().chain(&self.prefabs).any(unsaved)
             || self.colliders.iter().any(|doc| doc.dirty)
             || self.lods.iter().any(|doc| doc.dirty)
+            || self.clips.iter().any(|doc| doc.dirty)
+            || self.animators.iter().any(|doc| doc.dirty)
+            || self.rigs.iter().any(|doc| doc.dirty)
     }
 
     /// Writes everything that changed.
@@ -1112,7 +1336,139 @@ impl Project {
                 doc.dirty = false;
             }
         }
+        for doc in &mut self.clips {
+            if doc.dirty {
+                write(&self.root.join(doc.path.as_str()), doc.def.to_ron()?)?;
+                doc.dirty = false;
+            }
+        }
+        for doc in &mut self.animators {
+            if doc.dirty {
+                write(&self.root.join(doc.path.as_str()), doc.def.to_ron()?)?;
+                doc.dirty = false;
+            }
+        }
+        for doc in &mut self.rigs {
+            if doc.dirty {
+                write(&self.root.join(doc.path.as_str()), doc.def.to_ron()?)?;
+                doc.dirty = false;
+            }
+        }
         Ok(())
+    }
+
+    /// Index of the rig of `model`, read from its file or new. A new one is written once it changes.
+    pub fn rig(&mut self, model: &AssetRef, scene: u32) -> usize {
+        let path = RigDef::path_for(model);
+        if let Some(index) = self.rigs.iter().position(|doc| doc.path == path) {
+            return index;
+        }
+        let def = fs::read(self.root.join(path.as_str()))
+            .ok()
+            .and_then(|bytes| RigDef::decode(&bytes).ok())
+            .unwrap_or_else(|| RigDef::new(model.clone(), scene));
+        self.rigs.push(RigDoc {
+            path,
+            def,
+            dirty: false,
+        });
+        self.rigs.len() - 1
+    }
+
+    /// Index of the clip at `path`, read from its file the first time.
+    pub fn clip(&mut self, path: &AssetRef) -> Result<usize> {
+        if let Some(index) = self.clips.iter().position(|doc| doc.path == *path) {
+            return Ok(index);
+        }
+        let bytes = fs::read(self.root.join(path.as_str()))?;
+        let def = AnimClipDef::decode(&bytes)?;
+        self.clips.push(ClipDoc::new(path.clone(), def, false));
+        Ok(self.clips.len() - 1)
+    }
+
+    /// Index of the animator stored at `path`, read from disk when it is not open yet.
+    pub fn animator(&mut self, path: &AssetRef) -> Result<usize> {
+        if let Some(index) = self.animators.iter().position(|doc| doc.path == *path) {
+            return Ok(index);
+        }
+        let bytes = fs::read(self.root.join(path.as_str()))?;
+        let def = AnimatorDef::decode(&bytes)?;
+        self.animators.push(AnimatorDoc::new(path.clone(), def));
+        Ok(self.animators.len() - 1)
+    }
+
+    /// Makes an animator for a model, with one state for each clip that was imported with it.
+    pub fn new_animator(&mut self, model: Option<&AssetRef>) -> Result<usize> {
+        let stem = model.map_or("new", |model| {
+            let file = model.as_str().rsplit('/').next().unwrap_or_default();
+            file.split('.').next().unwrap_or_default()
+        });
+        let taken = |path: &str| {
+            self.root.join(path).exists()
+                || self.animators.iter().any(|doc| doc.path.as_str() == path)
+        };
+        let mut path = format!("assets/anims/{stem}{ANIMATOR_EXTENSION}");
+        let mut count = 1;
+        while taken(&path) {
+            count += 1;
+            path = format!("assets/anims/{stem}_{count}{ANIMATOR_EXTENSION}");
+        }
+        let folder = format!("assets/anims/{stem}/");
+        let clips = self
+            .assets
+            .iter()
+            .filter(|file| model.is_some() && file.starts_with(&folder) && is_clip(file))
+            .map(|file| {
+                let name = file[folder.len()..].trim_end_matches(CLIP_EXTENSION);
+                NamedRef {
+                    name: name.to_owned(),
+                    path: AssetRef::new(file.as_str()),
+                }
+            })
+            .collect();
+        let def = AnimatorDef::of_clips(clips);
+        write(&self.root.join(&path), def.to_ron()?)?;
+        self.animators
+            .push(AnimatorDoc::new(AssetRef::new(path), def));
+        self.scan_assets();
+        Ok(self.animators.len() - 1)
+    }
+
+    /// Index of a new clip for `model`, written to a file no other one has.
+    pub fn new_clip(&mut self, model: Option<&AssetRef>) -> Result<usize> {
+        self.add_clip(model, "new_clip", AnimClipDef::new(1.0))
+    }
+
+    /// Index of `def` as a clip of `model`, written to a file named `name` no other one has.
+    pub fn add_clip(
+        &mut self,
+        model: Option<&AssetRef>,
+        name: &str,
+        mut def: AnimClipDef,
+    ) -> Result<usize> {
+        let folder = match model {
+            Some(model) => {
+                let file = model.as_str().rsplit('/').next().unwrap_or_default();
+                let stem = file.split('.').next().unwrap_or_default();
+                format!("assets/anims/{stem}")
+            }
+            None => "assets/anims".to_owned(),
+        };
+        let taken = |path: &str| {
+            self.root.join(path).exists() || self.clips.iter().any(|doc| doc.path.as_str() == path)
+        };
+        let mut path = format!("{folder}/{name}{CLIP_EXTENSION}");
+        let mut count = 1;
+        while taken(&path) {
+            count += 1;
+            path = format!("{folder}/{name}_{count}{CLIP_EXTENSION}");
+        }
+        def.model = model.cloned();
+        write(&self.root.join(&path), def.to_ron()?)?;
+        self.clips
+            .push(ClipDoc::new(AssetRef::new(path), def, false));
+        self.scan_assets();
+        Ok(self.clips.len() - 1)
     }
 
     /// Index of the detail level file at `path`, a new one is made for `model`.

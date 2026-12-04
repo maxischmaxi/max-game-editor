@@ -10,13 +10,13 @@ use std::{
 };
 
 use bevy::{asset::AssetPath, prelude::*, window::FileDragAndDrop};
-use mge_format::{AssetRef, MaterialDef, Rgba, StandardMaterialDef};
+use mge_format::{AnimClipDef, AssetRef, Document, MaterialDef, Rgba, StandardMaterialDef};
 use mge_runtime::MgeMaterial;
 
 use crate::{
-    PROJECT_SOURCE,
+    PROJECT_SOURCE, bvh, fbx, glb_write, gltf_anim,
     import_plan::{self, Plan, Role, Step},
-    project::Result,
+    project::{CLIP_EXTENSION, Result},
     state::{Editor, ImportPick, Sync},
 };
 
@@ -120,10 +120,74 @@ fn set_material(plan: &Plan, set: usize) -> Option<StandardMaterialDef> {
     used.then_some(def)
 }
 
-/// Carries out a confirmed import.
+/// Folder for the animations of a model in the project.
+fn clip_dir(root: &Path, model: &str) -> PathBuf {
+    let stem = Path::new(model)
+        .file_stem()
+        .map(|stem| gltf_anim::file_stem(&stem.to_string_lossy()))
+        .unwrap_or_default();
+    root.join("assets/anims").join(stem)
+}
+
+/// Writes clips into a folder, next to the ones already there. Returns how many.
+fn write_clips(dir: &Path, clips: &[(String, AnimClipDef)]) -> Result<usize> {
+    let mut taken: Vec<String> = Vec::new();
+    for (name, clip) in clips {
+        let base = gltf_anim::file_stem(name);
+        let mut file = base.clone();
+        let mut n = 2;
+        // clips of an earlier import are kept
+        while taken.contains(&file) || dir.join(format!("{file}{CLIP_EXTENSION}")).exists() {
+            file = format!("{base}_{n}");
+            n += 1;
+        }
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(dir.join(format!("{file}{CLIP_EXTENSION}")), clip.to_ron()?)?;
+        taken.push(file);
+    }
+    Ok(clips.len())
+}
+
+/// Reads a model of a foreign format and writes it as glTF, its animations
+/// as clips. A file with bones only, like a motion without its character,
+/// leaves just the clips. Returns whether a model was written and how many clips.
+fn convert_model(root: &Path, source: &Path, target: &str) -> Result<(bool, usize)> {
+    let bvh = source
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("bvh"));
+    let mut model = if bvh {
+        bvh::read(source)?
+    } else {
+        fbx::read(source)?
+    };
+    let seen = model.has_geometry();
+    if !seen && model.clips.is_empty() {
+        return Err("neither a mesh nor an animation in it".into());
+    }
+    if seen {
+        let file = root.join(target);
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(file, glb_write::write(&model))?;
+        for (_, clip) in &mut model.clips {
+            clip.model = Some(AssetRef::new(target));
+        }
+    }
+    // a motion alone has no model to be filed under
+    let dir = if seen {
+        clip_dir(root, target)
+    } else {
+        root.join("assets/anims")
+    };
+    let clips = write_clips(&dir, &model.clips)?;
+    Ok((seen, clips))
+}
+
 pub fn run(editor: &mut Editor, plan: &Plan) {
     let root = editor.project.root.clone();
     let mut files = 0;
+    let mut clips = 0;
     let mut failed: Vec<String> = Vec::new();
     let mut packed: Vec<&str> = Vec::new();
     for item in plan.items.iter().filter(|item| item.enabled) {
@@ -131,6 +195,17 @@ pub fn run(editor: &mut Editor, plan: &Plan) {
         let result = match item.step {
             Step::WithModel => continue,
             Step::Copy | Step::CopyModel => editor.project.copy_in(&item.source, &item.target),
+            Step::ConvertModel => match convert_model(&root, &item.source, &item.target) {
+                Ok((model, count)) => {
+                    clips += count;
+                    // a motion alone is no file of its own
+                    if !model {
+                        continue;
+                    }
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            },
             Step::FlipGreen => target
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
@@ -157,7 +232,17 @@ pub fn run(editor: &mut Editor, plan: &Plan) {
         };
         match result {
             Ok(()) => files += 1,
-            Err(error) => failed.push(format!("{}: {error}", item.source.display())),
+            Err(error) => {
+                failed.push(format!("{}: {error}", item.source.display()));
+                continue;
+            }
+        }
+        if item.step == Step::CopyModel {
+            let read = gltf_anim::clips(&root.join(&item.target), &AssetRef::new(&*item.target));
+            match read.and_then(|found| write_clips(&clip_dir(&root, &item.target), &found)) {
+                Ok(count) => clips += count,
+                Err(error) => failed.push(format!("animations of {}: {error}", item.target)),
+            }
         }
     }
 
@@ -201,7 +286,11 @@ pub fn run(editor: &mut Editor, plan: &Plan) {
     }
 
     editor.status = if failed.is_empty() {
-        format!("imported {files} file(s), created {materials} material(s)")
+        let clips = match clips {
+            0 => String::new(),
+            count => format!(", {count} animation(s)"),
+        };
+        format!("imported {files} file(s){clips}, created {materials} material(s)")
     } else {
         format!(
             "could not import {} of {} file(s):\n{}",

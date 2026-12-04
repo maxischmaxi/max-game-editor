@@ -13,6 +13,7 @@ bench = []
 
 [dependencies]
 mge_format.workspace = true
+mge_anim.workspace = true
 thiserror.workspace = true
 miniz_oxide.workspace = true
 avian3d = { workspace = true, optional = true }

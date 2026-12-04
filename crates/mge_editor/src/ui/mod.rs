@@ -1,8 +1,11 @@
 //! Editor interface: toolbar, docked tabs and shortcuts.
 
+mod anim;
+mod anim_graph;
 mod assets;
 mod collider;
 mod color;
+mod curves;
 mod hierarchy;
 mod import;
 mod inspector;
@@ -11,6 +14,7 @@ mod material;
 mod settings;
 mod sky;
 mod terraform;
+mod timeline;
 mod viewport;
 
 use bevy::{
@@ -47,6 +51,11 @@ pub enum Tab {
     ColliderSettings,
     LodLevels,
     LodSettings,
+    AnimBones,
+    AnimClips,
+    AnimInspector,
+    AnimTimeline,
+    AnimGraph,
 }
 
 /// One layout of panels for every workspace.
@@ -56,6 +65,7 @@ struct Dock {
     terraform: DockState<Tab>,
     collider: DockState<Tab>,
     lod: DockState<Tab>,
+    animation: DockState<Tab>,
 }
 
 impl Default for Dock {
@@ -81,11 +91,18 @@ impl Default for Dock {
         let surface = lod.main_surface_mut();
         let [center, _] = surface.split_right(NodeIndex::root(), 0.74, vec![Tab::LodSettings]);
         surface.split_left(center, 0.24, vec![Tab::LodLevels]);
+
+        let mut animation = DockState::new(vec![Tab::Viewport]);
+        let surface = animation.main_surface_mut();
+        let [center, _] = surface.split_right(NodeIndex::root(), 0.78, vec![Tab::AnimInspector]);
+        let [center, _] = surface.split_left(center, 0.22, vec![Tab::AnimBones, Tab::AnimClips]);
+        surface.split_below(center, 0.68, vec![Tab::AnimTimeline, Tab::AnimGraph]);
         Self {
             scene: state,
             terraform,
             collider,
             lod,
+            animation,
         }
     }
 }
@@ -161,6 +178,7 @@ fn ui(
         Workspace::Terraform => &mut dock.terraform,
         Workspace::Collider => &mut dock.collider,
         Workspace::Lod => &mut dock.lod,
+        Workspace::Animation => &mut dock.animation,
     };
     DockArea::new(state)
         .style(theme::dock_style(root.style()))
@@ -290,6 +308,11 @@ impl TabViewer for Tabs<'_> {
             Tab::ColliderSettings => "Collider",
             Tab::LodLevels => "Levels",
             Tab::LodSettings => "Level of Detail",
+            Tab::AnimBones => "Bones",
+            Tab::AnimClips => "Clips",
+            Tab::AnimInspector => "Animation",
+            Tab::AnimTimeline => "Timeline",
+            Tab::AnimGraph => "Animator",
         }
         .into()
     }
@@ -323,6 +346,11 @@ impl TabViewer for Tabs<'_> {
             Tab::ColliderSettings => collider::settings(ui, self.editor),
             Tab::LodLevels => lod::levels(ui, self.editor),
             Tab::LodSettings => lod::settings(ui, self.editor),
+            Tab::AnimBones => anim::bones(ui, self.editor),
+            Tab::AnimClips => anim::clips(ui, self.editor),
+            Tab::AnimInspector => anim::inspector(ui, self.editor),
+            Tab::AnimTimeline => timeline::timeline(ui, self.editor),
+            Tab::AnimGraph => anim_graph::graph(ui, self.editor),
         }
     }
 
@@ -346,7 +374,16 @@ impl TabViewer for Tabs<'_> {
 
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
         // these scroll their own parts
-        [!matches!(tab, Tab::Viewport | Tab::Assets | Tab::Hierarchy); 2]
+        [!matches!(
+            tab,
+            Tab::Viewport
+                | Tab::Assets
+                | Tab::Hierarchy
+                | Tab::AnimBones
+                | Tab::AnimClips
+                | Tab::AnimTimeline
+                | Tab::AnimGraph
+        ); 2]
     }
 
     fn closeable(&mut self, _tab: &mut Tab) -> bool {
@@ -408,6 +445,8 @@ fn shortcuts(
             (Some('z'), _) => editor.undo(),
             (Some('y'), _) => editor.redo(),
             (Some('s'), _) => editor.save(),
+            (Some('c'), _) if editor.workspace == Workspace::Animation => editor.copy_keys(),
+            (Some('v'), _) if editor.workspace == Workspace::Animation => editor.paste_keys(),
             _ if editor.staging() => {}
             // a hovered color field copies and pastes its color
             (Some('c' | 'v'), _) if over_color => {}
@@ -431,7 +470,49 @@ fn shortcuts(
         }
         return;
     }
-    if editor.staging() {
+    if editor.workspace == Workspace::Animation && editor.anim.machine.focus {
+        if keys.just_pressed(KeyCode::Space) {
+            editor.toggle_machine();
+        }
+        if keys.just_pressed(KeyCode::Escape) {
+            let machine = &mut editor.anim.machine;
+            if machine.linking.take().is_none() {
+                machine.picked = None;
+            }
+        }
+        if keys.just_pressed(KeyCode::Delete) {
+            editor.delete_picked();
+        }
+    } else if editor.workspace == Workspace::Animation {
+        if keys.just_pressed(KeyCode::Space) {
+            editor.toggle_clip();
+        }
+        if keys.just_pressed(KeyCode::Escape) {
+            let anim = &mut editor.anim;
+            if anim.keys.is_empty() && anim.curve_keys.is_empty() && anim.event.is_none() {
+                anim.selected = None;
+            }
+            anim.keys.clear();
+            anim.curve_keys.clear();
+            anim.event = None;
+        }
+        if keys.just_pressed(KeyCode::Delete) {
+            let keys = match editor.anim.graph {
+                true => !editor.anim.curve_keys.is_empty(),
+                false => !editor.anim.keys.is_empty(),
+            };
+            if !keys && editor.anim.event.is_some() {
+                editor.delete_event();
+            } else if editor.anim.graph {
+                editor.delete_curve_keys();
+            } else {
+                editor.delete_keys();
+            }
+        }
+        if keys.just_pressed(KeyCode::KeyK) {
+            editor.key_bone();
+        }
+    } else if editor.staging() {
         if keys.just_pressed(KeyCode::Delete)
             && let Picked::Manual(shape) = editor.collider.picked
         {
@@ -1002,6 +1083,8 @@ fn toolbar(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoSet
             terraform::toolbar(ui, editor);
         } else if editor.workspace == Workspace::Lod {
             lod::toolbar(ui, editor);
+        } else if editor.workspace == Workspace::Animation {
+            anim::toolbar(ui, editor, gizmo);
         } else {
             scene_tools(ui, editor, gizmo);
         }
@@ -1295,6 +1378,139 @@ mod tests {
         // without latin letters the position of the key counts
         assert_eq!(press(KeyCode::KeyZ, "я"), Some('z'));
         assert_eq!(press(KeyCode::Digit1, "1"), None);
+    }
+
+    #[test]
+    fn the_animation_panels_use_no_id_twice() {
+        use mge_format::{AnimClipDef, AssetRef, Document, Vec3Channel};
+
+        use crate::anim::Bone;
+
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mge_runtime/assets/demo_world");
+        let root = std::env::temp_dir().join(format!("mge_editor_anim_ids_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        copy_dir(&source, &root);
+        let mut clip = AnimClipDef::new(1.0);
+        for bone in ["hips", "spine", "gone"] {
+            clip.track_mut(bone).translation =
+                Vec3Channel::Sampled(vec![(0.0, Vec3::ZERO), (1.0, Vec3::Y)]);
+        }
+        std::fs::create_dir_all(root.join("assets/anims")).unwrap();
+        for name in ["walk", "run"] {
+            let file = root.join(format!("assets/anims/{name}.anim.ron"));
+            std::fs::write(file, clip.to_ron().unwrap()).unwrap();
+        }
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        editor.open_clip(&AssetRef::new("assets/anims/walk.anim.ron"));
+        assert_eq!(editor.workspace, Workspace::Animation);
+        assert!(editor.clip().is_some(), "{}", editor.status);
+        editor.anim.model = Some(AssetRef::new("assets/models/hero.glb"));
+        editor.anim.bones = ["hips", "spine", "spine"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| Bone {
+                name: name.to_owned(),
+                parent: index.checked_sub(1),
+                depth: index,
+                joint: true,
+                rest: mge_anim::BoneTransform::IDENTITY,
+            })
+            .collect();
+        editor.anim.selected = Some(1);
+        editor.add_ik_chain();
+        assert!(editor.ik_chain().is_some());
+        editor.anim.show_body = true;
+        editor.anim.keys = vec![(0, 0.0)];
+        editor.add_event(0.5);
+        editor.set_root_motion(mge_format::RootMotionMode::Planar, None);
+        let mut gizmo = TransformGizmoSettings::default();
+
+        let ctx = context();
+        let found = clashes(&ctx, |ui| {
+            ui.horizontal(|ui| anim::toolbar(ui, &mut editor, &mut gizmo));
+            ui.columns(3, |columns| {
+                columns[0].push_id("bones", |ui| anim::bones(ui, &mut editor));
+                columns[1].push_id("clips", |ui| anim::clips(ui, &mut editor));
+                columns[2].push_id("inspector", |ui| anim::inspector(ui, &mut editor));
+            });
+            ui.push_id("timeline", |ui| timeline::timeline(ui, &mut editor));
+        });
+        assert!(found.is_empty(), "{found:#?}");
+
+        // the curve view, with a key selected so its handles are drawn
+        editor.convert_to_curves(true);
+        editor.anim.graph = true;
+        if let Some(index) = editor.curve_track() {
+            let track = &editor.clip().unwrap().tracks[index];
+            editor.anim.curve_keys = mge_anim::CurveId::ALL
+                .into_iter()
+                .filter_map(|id| Some((id, mge_anim::curve_of(track, id)?.keys.first()?.t)))
+                .collect();
+        }
+        let found = clashes(&ctx, |ui| {
+            ui.push_id("timeline", |ui| timeline::timeline(ui, &mut editor));
+        });
+        assert!(found.is_empty(), "{found:#?}");
+
+        // the animator: its files, then a state, a transition and the layer
+        let found = clashes(&ctx, |ui| anim_graph::graph(ui, &mut editor));
+        assert!(found.is_empty(), "{found:#?}");
+        editor.new_animator();
+        assert!(editor.animator_doc().is_some(), "{}", editor.status);
+        editor.edit_animator(false, |def| {
+            for kind in [
+                mge_format::ParamKind::Float(0.0),
+                mge_format::ParamKind::Int(0),
+                mge_format::ParamKind::Bool(false),
+                mge_format::ParamKind::Trigger,
+            ] {
+                let name = format!("p{}", def.params.len());
+                def.params.push(mge_format::ParamDef { name, kind });
+            }
+            def.layers.push(mge_format::LayerDef::new("arms"));
+        });
+        // the clips lie beside the model's folder, so the new animator starts empty
+        editor.animator_clip("assets/anims/walk.anim.ron");
+        editor.add_state(bevy::math::Vec2::ZERO, 0);
+        editor.add_state(bevy::math::Vec2::new(200.0, 0.0), 0);
+        editor.link_states(mge_format::TransitionFrom::State(0), 1);
+        assert_eq!(editor.graph_layer().unwrap().transitions.len(), 1);
+        editor.edit_layer(false, |layer| {
+            let conditions = &mut layer.transitions[0].conditions;
+            for (index, test) in [
+                mge_format::ConditionTest::Greater(0.0),
+                mge_format::ConditionTest::Equals(1),
+                mge_format::ConditionTest::Is(true),
+                mge_format::ConditionTest::Trigger,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let param = format!("p{index}");
+                conditions.push(mge_format::ConditionDef { param, test });
+            }
+            layer.states[1].motion = mge_format::MotionDef::Blend1d {
+                param: "p0".to_owned(),
+                children: vec![
+                    (0.0, mge_format::MotionDef::Clip(0)),
+                    (1.0, mge_format::MotionDef::Clip(0)),
+                ],
+            };
+        });
+        use crate::anim_graph::Picked;
+        for (layer, picked) in [
+            (0, None),
+            (0, Some(Picked::State(1))),
+            (0, Some(Picked::Transition(0))),
+            (1, None),
+        ] {
+            editor.anim.machine.layer = layer;
+            editor.anim.machine.picked = picked;
+            let found = clashes(&ctx, |ui| anim_graph::graph(ui, &mut editor));
+            assert!(found.is_empty(), "{picked:?}: {found:#?}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(found.is_empty(), "{found:#?}");
     }
 
     #[test]

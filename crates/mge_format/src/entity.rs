@@ -54,6 +54,8 @@ pub enum ComponentDef {
     Lod(LodDef),
     /// Blurs what is out of focus for the camera on the same entity.
     DepthOfField(DepthOfFieldDef),
+    /// Animates the model on the same entity.
+    Animator(crate::AnimatorRefDef),
 }
 
 /// A scene of a gltf file.

@@ -36,6 +36,7 @@ enum Action {
     /// What a double click does.
     Open(String),
     Place(String),
+    Animate(String),
     Apply(String),
     Duplicate(String),
     Rename(String),
@@ -363,6 +364,7 @@ fn kind_icon(kind: Kind) -> &'static str {
         Kind::Material => icon::PALETTE,
         Kind::Prefab => icon::PACKAGE,
         Kind::Model => icon::CUBE,
+        Kind::Animation => icon::PERSON_SIMPLE_WALK,
         Kind::Texture => icon::FILE_IMAGE,
         Kind::Shader => icon::FILE_CODE,
         Kind::Other => icon::FILE,
@@ -915,9 +917,17 @@ fn item_menu(ui: &mut egui::Ui, editor: &Editor, pass: &mut Pass, item: &Item) {
                 pass.action = Some(Action::Place(path()));
             }
         }
+        Kind::Animation => {
+            if theme::menu_item(ui, icon::PENCIL_SIMPLE, "Edit") {
+                pass.action = Some(Action::Open(path()));
+            }
+        }
         Kind::Model => {
             if theme::menu_item(ui, icon::PLUS, "Place in Map") {
                 pass.action = Some(Action::Place(path()));
+            }
+            if theme::menu_item(ui, icon::PERSON_SIMPLE_WALK, "Animate") {
+                pass.action = Some(Action::Animate(path()));
             }
             if theme::menu_item(ui, icon::ARROW_SQUARE_OUT, "Open") {
                 pass.action = Some(Action::OpenFile(path()));
@@ -1007,9 +1017,14 @@ fn run(editor: &mut Editor, action: Action) {
                 Kind::Material => editor.selected_material = Some(item.index),
                 Kind::Prefab => editor.open_prefab(item.index),
                 Kind::Model => run(editor, Action::Place(path)),
+                Kind::Animation if crate::project::is_animator(&path) => {
+                    editor.open_animator(&AssetRef::new(path));
+                }
+                Kind::Animation => editor.open_clip(&AssetRef::new(path)),
                 _ => run(editor, Action::OpenFile(path)),
             }
         }
+        Action::Animate(path) => editor.animate_model(&AssetRef::new(path)),
         Action::Place(path) => {
             let Some(item) = item(editor, &path) else {
                 return;

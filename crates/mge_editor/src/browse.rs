@@ -21,16 +21,18 @@ pub enum Kind {
     Material,
     Prefab,
     Model,
+    Animation,
     Texture,
     Shader,
     Other,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 6] = [
+    pub const ALL: [Kind; 7] = [
         Kind::Material,
         Kind::Prefab,
         Kind::Model,
+        Kind::Animation,
         Kind::Texture,
         Kind::Shader,
         Kind::Other,
@@ -41,6 +43,7 @@ impl Kind {
             Kind::Material => "Materials",
             Kind::Prefab => "Prefabs",
             Kind::Model => "Models",
+            Kind::Animation => "Animations",
             Kind::Texture => "Textures",
             Kind::Shader => "Shaders",
             Kind::Other => "Other",
@@ -50,6 +53,8 @@ impl Kind {
     fn of_file(file: &str) -> Self {
         if project::is_model(file) {
             Kind::Model
+        } else if project::is_clip(file) || project::is_animator(file) {
+            Kind::Animation
         } else if has_extension(file, &["png", "jpg", "jpeg", "webp", "ktx2", "hdr", "exr"]) {
             Kind::Texture
         } else if has_extension(file, &["wesl", "wgsl"]) {

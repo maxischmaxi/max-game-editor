@@ -17,6 +17,9 @@ pub enum DocumentKind {
     Collider = 6,
     Lod = 7,
     LodMeshes = 8,
+    Anim = 9,
+    Animator = 10,
+    Rig = 11,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -54,12 +57,7 @@ pub trait Document: Serialize + DeserializeOwned + Sized {
     const OLDEST_BINARY: u32 = FORMAT_VERSION;
 
     fn to_ron(&self) -> Result<String, FormatError> {
-        let config = ron::ser::PrettyConfig::new().struct_names(false);
-        let doc = VersionedRef {
-            version: FORMAT_VERSION,
-            data: self,
-        };
-        Ok(ron::ser::to_string_pretty(&doc, config)?)
+        to_ron_with_depth(self, usize::MAX)
     }
 
     fn from_ron(text: &str) -> Result<Self, FormatError> {
@@ -101,6 +99,21 @@ pub trait Document: Serialize + DeserializeOwned + Sized {
             Self::from_ron(text)
         }
     }
+}
+
+/// Writes a document as RON, everything nested deeper than `depth` stays on one line.
+pub(crate) fn to_ron_with_depth<T: Serialize>(
+    data: &T,
+    depth: usize,
+) -> Result<String, FormatError> {
+    let config = ron::ser::PrettyConfig::new()
+        .struct_names(false)
+        .depth_limit(depth);
+    let doc = VersionedRef {
+        version: FORMAT_VERSION,
+        data,
+    };
+    Ok(ron::ser::to_string_pretty(&doc, config)?)
 }
 
 pub fn is_binary(bytes: &[u8]) -> bool {

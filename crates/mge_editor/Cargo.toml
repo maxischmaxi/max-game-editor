@@ -8,6 +8,10 @@ license.workspace = true
 mge_collider = { workspace = true }
 mge_lod.workspace = true
 mge_format.workspace = true
+mge_anim.workspace = true
+gltf.workspace = true
+serde_json.workspace = true
+ufbx.workspace = true
 mge_runtime = { workspace = true, features = ["bench"] }
 bevy = { workspace = true, features = [
     "default",

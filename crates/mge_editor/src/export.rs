@@ -13,12 +13,13 @@ use std::{
 
 use bevy::prelude::*;
 use mge_format::{
-    AssetRef, Document, LodAssetDef, MaterialDef, PrefabDef, References, StandardMaterialDef,
+    AnimClipDef, AnimatorDef, AssetRef, Document, LodAssetDef, MaterialDef, PrefabDef, References,
+    StandardMaterialDef,
 };
 use mge_runtime::texture::{TEXTURE_EXTENSION, bake_texture};
 
 use crate::{
-    project::{Project, Result, gltf_uris, same_file},
+    project::{self, Project, Result, gltf_uris, same_file},
     state::Editor,
 };
 
@@ -69,6 +70,24 @@ impl Exporter<'_> {
         fs::write(file, def.to_bytes()?)?;
         self.report.documents += 1;
         Ok(())
+    }
+
+    /// A document as it is open, else as it is on disk. Notes it as missing when it is neither.
+    fn stored<D: Document + Clone>(
+        &mut self,
+        open: Option<&D>,
+        path: &AssetRef,
+    ) -> Option<D> {
+        let def = match open {
+            Some(def) => Some(def.clone()),
+            None => fs::read(self.root.join(path.as_str()))
+                .ok()
+                .and_then(|bytes| D::decode(&bytes).ok()),
+        };
+        if def.is_none() {
+            self.report.missing.push(path.0.clone());
+        }
+        def
     }
 
     /// Points the textures of a material at files that hold their mip chain.
@@ -202,6 +221,26 @@ pub fn export(project: &Project, target: &Path) -> Result<ExportReport> {
         }
     }
 
+    // animators bring their clips along, opened in the editor or not
+    let mut clips = BTreeSet::new();
+    for path in used.iter().filter(|path| project::is_animator(path.as_str())) {
+        let open = project.animators.iter().find(|doc| doc.path == *path);
+        let Some(def) = exporter.stored::<AnimatorDef>(open.map(|doc| &doc.def), path) else {
+            continue;
+        };
+        clips.extend(def.clips.iter().map(|clip| clip.path.clone()));
+        exporter.document(path, def)?;
+    }
+    for path in &clips {
+        let open = project.clips.iter().find(|doc| doc.path == *path);
+        let Some(mut def) = exporter.stored::<AnimClipDef>(open.map(|doc| &doc.def), path) else {
+            continue;
+        };
+        // which model a clip was made for only matters to the editor
+        def.model = None;
+        exporter.document(path, def)?;
+    }
+
     // text gltf files bring their buffers and textures along
     let mut files = exporter.raw.clone();
     for file in &exporter.raw {
@@ -316,6 +355,53 @@ mod tests {
         let map = MapDef::from_bytes(&fs::read(target.join(map.as_str())).unwrap()).unwrap();
         assert_eq!(map, editor.map().def);
         assert!(target.join(material.to_binary().as_str()).exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn an_animator_is_exported_with_its_clips() {
+        use mge_format::{AnimatorRefDef, NamedRef};
+
+        let base = std::env::temp_dir().join(format!("mge_export_anim_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (root, target) = (base.join("project"), base.join("out"));
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        fs::create_dir_all(root.join("assets/anims")).unwrap();
+
+        // one clip is only on disk, the other is open and was changed
+        let mut walk = AnimClipDef::new(1.0);
+        walk.model = Some(AssetRef::new("assets/hero.glb"));
+        fs::write(root.join("assets/anims/walk.anim.ron"), walk.to_ron().unwrap()).unwrap();
+        fs::write(root.join("assets/anims/idle.anim.ron"), walk.to_ron().unwrap()).unwrap();
+        fs::write(root.join("assets/anims/unused.anim.ron"), walk.to_ron().unwrap()).unwrap();
+        let idle = AssetRef::new("assets/anims/idle.anim.ron");
+        let index = editor.project.clip(&idle).unwrap();
+        editor.project.clips[index].def.duration = 3.0;
+
+        let named = |name: &str| NamedRef {
+            name: name.to_owned(),
+            path: AssetRef::new(format!("assets/anims/{name}.anim.ron")),
+        };
+        let def = AnimatorDef::of_clips(vec![named("walk"), named("idle"), named("gone")]);
+        let animator = AssetRef::new("assets/anims/hero.animator.ron");
+        fs::write(root.join(animator.as_str()), def.to_ron().unwrap()).unwrap();
+        let component = ComponentDef::Animator(AnimatorRefDef {
+            asset: animator.clone(),
+        });
+        editor.add_entity("hero", None, vec![component]);
+
+        let report = export(&editor.project, &target).unwrap();
+        assert_eq!(report.missing, ["assets/anims/gone.anim.ron"]);
+        assert!(!target.join("assets/anims/unused.anim.bin").exists());
+        assert!(!target.join("assets/hero.glb").exists());
+
+        let read = |file: &str| fs::read(target.join(file)).unwrap();
+        let exported = AnimatorDef::from_bytes(&read("assets/anims/hero.animator.bin")).unwrap();
+        assert_eq!(exported.clips[0].path.as_str(), "assets/anims/walk.anim.bin");
+        let walk = AnimClipDef::from_bytes(&read("assets/anims/walk.anim.bin")).unwrap();
+        assert_eq!((walk.duration, walk.model), (1.0, None));
+        let idle = AnimClipDef::from_bytes(&read("assets/anims/idle.anim.bin")).unwrap();
+        assert_eq!(idle.duration, 3.0);
         let _ = fs::remove_dir_all(&base);
     }
 

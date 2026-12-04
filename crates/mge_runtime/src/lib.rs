@@ -104,11 +104,64 @@
 //! To draw the sky yourself put [`MapSkyShader`] on the root of the map, or
 //! pick a shader in the editor. It replaces only the fragment stage and gets
 //! everything the built in sky gets, start from [`SKY_TEMPLATE_SHADER`].
+//!
+//! # Animation
+//!
+//! A model with an animator set up in the editor carries [`MgeAnimator`] as
+//! soon as it spawns, it plays the state the animator starts with. The game
+//! only sets the parameters its transitions and blends read:
+//!
+//! ```ignore
+//! fn hero(mut animators: Query<(&mut MgeAnimator, &Velocity), With<Hero>>) {
+//!     for (mut animator, velocity) in &mut animators {
+//!         animator.set_float("speed", velocity.length());
+//!         if velocity.jumped {
+//!             animator.trigger("jump");
+//!         }
+//!     }
+//! }
+//! ```
+//!
+//! Without an animator a few clips do, by the names you give them. Calling
+//! `play` every frame is fine, it only does something when the state changes:
+//!
+//! ```ignore
+//! commands.entity(hero).insert(MgeAnimator::from_clips([
+//!     ("idle", server.load("my_world/assets/anims/hero/idle.anim.ron")),
+//!     ("run", server.load("my_world/assets/anims/hero/run.anim.ron")),
+//! ]));
+//! animator.play("run"); // blends over within DEFAULT_FADE seconds
+//! animator.play_with("idle", 0.4); // or within a time of your own
+//! animator.replay("hit"); // from its start, also when it is playing
+//! ```
+//!
+//! The animator finds its bones by their name among the entities below it, so
+//! it works on a model, on a prefab and on entities you spawn yourself, and a
+//! clip made for one model plays on every model with the same bone names.
+//! [`MgeSkeleton::bone`] hands out the entity of a bone to attach things to.
+//! What is asked for before the files have loaded is done once they have, a
+//! name that does not exist is reported once in the log.
+//!
+//! Markers set in the timeline arrive as [`AnimEvent`], states as
+//! [`AnimStateEntered`] and [`AnimFinished`], all on the entity of the animator:
+//!
+//! ```ignore
+//! commands.entity(hero).observe(|event: On<AnimEvent>| {
+//!     if event.name == "footstep" { /* play a sound */ }
+//! });
+//! ```
+//!
+//! A clip with root motion moves the entity of the animator instead of the
+//! bone. [`RootMotion`] holds what the last frame moved, set
+//! `apply_root_motion` to false to move the entity yourself, a character
+//! controller for instance. The bones are written in [`MgeAnimSystems::Pose`]
+//! in `PostUpdate`, put what corrects them into [`MgeAnimSystems::Ik`]. An
+//! animator that is paused costs nothing and leaves its bones to you.
 
 pub use mge_format as format;
 
+mod anim;
 pub mod assets;
-mod render;
 #[cfg(feature = "bench")]
 pub mod bench;
 pub mod components;
@@ -120,6 +173,7 @@ pub mod paths;
 mod physics2d;
 #[cfg(feature = "avian3d")]
 mod physics3d;
+mod render;
 pub mod shader_material;
 mod sky;
 mod spawn;
@@ -129,7 +183,11 @@ mod tilemap;
 
 use bevy::prelude::*;
 
-pub use render::{RenderSettings, render_plugin};
+pub use anim::{
+    AnimEvent, AnimFinished, AnimStateEntered, BonesPending, DEFAULT_FADE, EventValue,
+    MgeAnimSystems, MgeAnimator, MgeAnimatorAsset, MgeAnimatorLoader, MgeClip, MgeClipLoader,
+    MgeSkeleton, RootMotion,
+};
 pub use assets::{
     MgeCollider, MgeLoadError, MgeMap, MgeMaterial, MgePrefab, MgeTerrainTile, MgeWorld,
 };
@@ -139,6 +197,7 @@ pub use lod::{
     LOD_MESH_NAME, LodBias, LodCopyOf, LodCrossfade, LodLevel, LodOf, LodOverride, LodSettings,
     MgeLod, MgeLodMeshes, ModelLod,
 };
+pub use render::{RenderSettings, render_plugin};
 pub use shader_material::{MgeShaderExt, MgeShaderMaterial, TEMPLATE_SHADER};
 pub use sky::{
     MapSky, MapSkyShader, MgeSkyMaterial, NoSkyCamera, SKY_TEMPLATE_SHADER, SkyBodyUniform,
@@ -148,6 +207,10 @@ pub use sky::{
 pub use spawn::{MeshCache, patch_entity, shape_mesh, with_overrides};
 
 pub mod prelude {
+    pub use crate::anim::{
+        AnimEvent, AnimFinished, AnimStateEntered, EventValue, MgeAnimSystems, MgeAnimator,
+        MgeAnimatorAsset, MgeClip, MgeSkeleton, RootMotion,
+    };
     pub use crate::assets::{MgeCollider, MgeMap, MgeMaterial, MgePrefab, MgeWorld};
     pub use crate::components::*;
     pub use crate::dof::{DofSettings, MgeDepthOfField};
@@ -288,6 +351,7 @@ impl Plugin for MgePlugin {
                     .chain()
                     .in_set(MgeSystems::Spawn),
             );
+        anim::plugin(app);
         lod::plugin(app, self.lod.clone());
         tilemap::plugin(app);
         terrain::sync::plugin(app);
