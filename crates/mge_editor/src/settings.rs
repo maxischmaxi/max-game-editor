@@ -49,6 +49,10 @@ pub struct Settings {
     pub assets_tile: f32,
     pub assets_sort: crate::browse::Sort,
     pub assets_descending: bool,
+    /// Colors last set in color fields, newest first.
+    pub recent_colors: Vec<mge_format::Rgba>,
+    /// Colors saved by the user in the color picker.
+    pub color_palette: Vec<mge_format::Rgba>,
 }
 
 impl Default for Settings {
@@ -75,6 +79,8 @@ impl Default for Settings {
             assets_tile: 96.0,
             assets_sort: crate::browse::Sort::Name,
             assets_descending: false,
+            recent_colors: Vec::new(),
+            color_palette: Vec::new(),
         }
     }
 }

@@ -7,7 +7,9 @@ use mge_format::{
     MaterialDef, ShaderParam, ShaderTexture, StandardMaterialDef,
 };
 
-use super::inspector::{Catalog, choice, color, fill, grid, pair, pick, pick_required, row};
+use super::inspector::{
+    Catalog, choice, color, color_hdr, fill, grid, pair, pick, pick_required, row,
+};
 use crate::{
     state::{Doomed, Editor},
     theme,
@@ -124,7 +126,7 @@ fn standard_ui(
         row(ui, "occlusion texture", |ui| {
             pick(ui, "occlusion", &mut material.occlusion_texture, images);
         });
-        row(ui, "emissive", |ui| color(ui, &mut material.emissive));
+        row(ui, "emissive", |ui| color_hdr(ui, &mut material.emissive));
         row(ui, "emissive texture", |ui| {
             pick(ui, "emissive", &mut material.emissive_texture, images);
         });

@@ -8,7 +8,7 @@ use mge_format::{
     SkyShaderDef, SkyTonemapping, is_directional,
 };
 
-use super::inspector::{choice, color, drag, fill, grid, pick_required, row};
+use super::inspector::{choice, color_opaque, drag, fill, grid, pick_required, row};
 use crate::{
     state::Editor,
     theme::{self, icon},
@@ -136,10 +136,10 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                                 .to_vec()
                             });
                         });
-                        row(ui, "zenith", |ui| color(ui, &mut day.zenith));
-                        row(ui, "horizon", |ui| color(ui, &mut day.horizon));
-                        row(ui, "ground", |ui| color(ui, &mut day.ground));
-                        row(ui, "sunset", |ui| color(ui, &mut day.sunset_tint));
+                        row(ui, "zenith", |ui| color_opaque(ui, &mut day.zenith));
+                        row(ui, "horizon", |ui| color_opaque(ui, &mut day.horizon));
+                        row(ui, "ground", |ui| color_opaque(ui, &mut day.ground));
+                        row(ui, "sunset", |ui| color_opaque(ui, &mut day.sunset_tint));
                         row(ui, "haze", |ui| unit(ui, &mut day.haze));
                         row(ui, "brightness", |ui| {
                             drag(ui, &mut day.brightness, 0.01, 0.0)
@@ -168,11 +168,11 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                                 .to_vec()
                             });
                         });
-                        row(ui, "zenith", |ui| color(ui, &mut night.zenith));
-                        row(ui, "horizon", |ui| color(ui, &mut night.horizon));
+                        row(ui, "zenith", |ui| color_opaque(ui, &mut night.zenith));
+                        row(ui, "horizon", |ui| color_opaque(ui, &mut night.horizon));
                         if matches!(night.style, NightStyle::MilkyWay | NightStyle::Universe) {
-                            row(ui, "color a", |ui| color(ui, &mut night.tint_a));
-                            row(ui, "color b", |ui| color(ui, &mut night.tint_b));
+                            row(ui, "color a", |ui| color_opaque(ui, &mut night.tint_a));
+                            row(ui, "color b", |ui| color_opaque(ui, &mut night.tint_b));
                             row(ui, "intensity", |ui| {
                                 drag(ui, &mut night.intensity, 0.01, 0.0)
                             });
@@ -231,7 +231,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                         row(ui, "speed", |ui| drag(ui, &mut clouds.speed, 0.01, 0.0));
                         row(ui, "direction", |ui| degrees(ui, &mut clouds.direction));
                         row(ui, "morph", |ui| drag(ui, &mut clouds.morph, 0.01, 0.0));
-                        row(ui, "color", |ui| color(ui, &mut clouds.color));
+                        row(ui, "color", |ui| color_opaque(ui, &mut clouds.color));
                     });
                 },
             );
@@ -241,8 +241,12 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                 &mut after.aurora,
                 |ui, aurora: &mut AuroraDef| {
                     grid(ui, "aurora", |ui| {
-                        row(ui, "lower color", |ui| color(ui, &mut aurora.color_a));
-                        row(ui, "upper color", |ui| color(ui, &mut aurora.color_b));
+                        row(ui, "lower color", |ui| {
+                            color_opaque(ui, &mut aurora.color_a)
+                        });
+                        row(ui, "upper color", |ui| {
+                            color_opaque(ui, &mut aurora.color_b)
+                        });
                         row(ui, "intensity", |ui| {
                             drag(ui, &mut aurora.intensity, 0.01, 0.0)
                         });
@@ -277,9 +281,9 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                         ui.checkbox(&mut fog.match_horizon, "");
                     });
                     if !fog.match_horizon {
-                        row(ui, "day", |ui| color(ui, &mut fog.day_color));
-                        row(ui, "sunset", |ui| color(ui, &mut fog.sunset_color));
-                        row(ui, "night", |ui| color(ui, &mut fog.night_color));
+                        row(ui, "day", |ui| color_opaque(ui, &mut fog.day_color));
+                        row(ui, "sunset", |ui| color_opaque(ui, &mut fog.sunset_color));
+                        row(ui, "night", |ui| color_opaque(ui, &mut fog.night_color));
                     }
                     row(ui, "sight by day", |ui| {
                         drag(ui, &mut fog.day_visibility, 1.0, 1.0)
@@ -303,11 +307,13 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                             ui.checkbox(&mut lighting.drive_ambient, "");
                         });
                         if lighting.drive_ambient {
-                            row(ui, "day", |ui| color(ui, &mut lighting.ambient_day));
+                            row(ui, "day", |ui| color_opaque(ui, &mut lighting.ambient_day));
                             row(ui, "day brightness", |ui| {
                                 drag(ui, &mut lighting.ambient_day_brightness, 1.0, 0.0);
                             });
-                            row(ui, "night", |ui| color(ui, &mut lighting.ambient_night));
+                            row(ui, "night", |ui| {
+                                color_opaque(ui, &mut lighting.ambient_night)
+                            });
                             row(ui, "night brightness", |ui| {
                                 drag(ui, &mut lighting.ambient_night_brightness, 0.1, 0.0);
                             });
@@ -427,7 +433,7 @@ fn bodies(ui: &mut egui::Ui, sky: &mut SkyDef, catalog: &Catalog) -> bool {
                                 .to_vec(),
                         });
                     });
-                    row(ui, "color", |ui| color(ui, &mut body.color));
+                    row(ui, "color", |ui| color_opaque(ui, &mut body.color));
                     row(ui, "size", |ui| {
                         let mut angle = body.size.to_degrees();
                         let widget = DragValue::new(&mut angle)
@@ -533,7 +539,7 @@ fn light(ui: &mut egui::Ui, body: &mut SkyBodyDef, catalog: &Catalog) -> bool {
                 row(ui, "illuminance", |ui| {
                     drag(ui, &mut own.illuminance, 10.0, 0.0)
                 });
-                row(ui, "light color", |ui| color(ui, &mut own.color));
+                row(ui, "light color", |ui| color_opaque(ui, &mut own.color));
                 row(ui, "shadows", |ui| {
                     ui.checkbox(&mut own.shadows, "");
                 });

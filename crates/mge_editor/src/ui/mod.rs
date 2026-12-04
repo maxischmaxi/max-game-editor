@@ -2,6 +2,7 @@
 
 mod assets;
 mod collider;
+mod color;
 mod hierarchy;
 mod import;
 mod inspector;
@@ -93,7 +94,10 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<Dock>()
         .init_resource::<ProjectDialog>()
         .add_systems(Update, leave)
-        .add_systems(EguiPrimaryContextPass, ui)
+        .add_systems(
+            EguiPrimaryContextPass,
+            (color::service, color::capture, ui).chain(),
+        )
         .add_plugins(settings::plugin);
 }
 
@@ -120,9 +124,12 @@ fn ui(
     // keys typed into the settings window are not shortcuts
     let typing_elsewhere = settings_window.iter().any(|window| window.focused);
     editor.keyboard_free = !ctx.egui_wants_keyboard_input() && !typing_elsewhere;
+    let over_color = color::take_shortcuts(ctx);
     if editor.keyboard_free {
-        shortcuts(editor, &mut gizmo, &keys, &letters);
+        shortcuts(editor, &mut gizmo, &keys, &letters, over_color);
     }
+    // drawn first so it gets escape and the click before anything below
+    color::overlay(ctx);
     editor.collect_status();
 
     let mut root = egui::Ui::new(
@@ -167,7 +174,7 @@ fn ui(
         || primary
             .iter()
             .all(|window| window.cursor_position().is_none());
-    if away {
+    if away || color::picking(ctx) {
         editor.viewport_hovered = false;
     }
     // a click into the viewport ends typing, so shortcuts work again
@@ -389,6 +396,7 @@ fn shortcuts(
     gizmo: &mut TransformGizmoSettings,
     keys: &ButtonInput<KeyCode>,
     letters: &ButtonInput<Key>,
+    over_color: bool,
 ) {
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
@@ -399,6 +407,8 @@ fn shortcuts(
             (Some('y'), _) => editor.redo(),
             (Some('s'), _) => editor.save(),
             _ if editor.staging() => {}
+            // a hovered color field copies and pastes its color
+            (Some('c' | 'v'), _) if over_color => {}
             (Some('v'), _) => editor.paste(),
             (Some('d'), Some(_)) => editor.duplicate_all(&editor.chosen()),
             (Some('c'), Some(_)) => editor.copy_all(&editor.chosen()),

@@ -315,9 +315,11 @@ fn map_settings(ui: &mut egui::Ui, editor: &mut Editor) {
         map_document(ui, editor);
     }
     grid(ui, "map", |ui| {
-        row(ui, "clear color", |ui| color(ui, &mut after.clear_color));
+        row(ui, "clear color", |ui| {
+            color_opaque(ui, &mut after.clear_color)
+        });
         row(ui, "ambient color", |ui| {
-            color(ui, &mut after.ambient_color)
+            color_opaque(ui, &mut after.ambient_color)
         });
         row(ui, "ambient brightness", |ui| {
             drag(ui, &mut after.ambient_brightness, 1.0, 0.0);
@@ -1133,7 +1135,7 @@ fn light_ui(ui: &mut egui::Ui, light: &mut LightDef) {
             row(ui, "outer angle", |ui| degrees(ui, outer_angle));
         }
     }
-    row(ui, "color", |ui| color(ui, &mut light.color));
+    row(ui, "color", |ui| color_opaque(ui, &mut light.color));
     row(ui, "shadows", |ui| {
         ui.checkbox(&mut light.shadows, "");
     });
@@ -1579,7 +1581,17 @@ pub(super) fn euler(ui: &mut egui::Ui, rotation: &mut Quat) {
 }
 
 pub(super) fn color(ui: &mut egui::Ui, color: &mut Rgba) {
-    ui.color_edit_button_rgba_unmultiplied(&mut color.0);
+    ui.add(super::color::ColorField::new(color));
+}
+
+/// For colors whose alpha means nothing, like light or sky colors.
+pub(super) fn color_opaque(ui: &mut egui::Ui, color: &mut Rgba) {
+    ui.add(super::color::ColorField::new(color).alpha(false));
+}
+
+/// Opaque color whose channels may go above one.
+pub(super) fn color_hdr(ui: &mut egui::Ui, color: &mut Rgba) {
+    ui.add(super::color::ColorField::new(color).alpha(false).hdr(true));
 }
 
 fn axes(ui: &mut egui::Ui, axes: &mut [bool; 3]) {
