@@ -39,6 +39,18 @@ pub struct Node {
 pub struct Mesh {
     pub name: String,
     pub parts: Vec<Part>,
+    /// Names of the morph targets, every part has one [`Target`] per name.
+    pub target_names: Vec<String>,
+    /// How much of each target the mesh shows when nothing animates it.
+    pub target_weights: Vec<f32>,
+}
+
+/// A shape a part can be bent into: what it adds to every vertex.
+#[derive(Default)]
+pub struct Target {
+    pub positions: Vec<[f32; 3]>,
+    /// May be empty.
+    pub normals: Vec<[f32; 3]>,
 }
 
 /// Triangles of one material. Lists other than the positions may be empty.
@@ -51,6 +63,7 @@ pub struct Part {
     pub joints: Vec<[u16; 4]>,
     pub weights: Vec<[f32; 4]>,
     pub indices: Vec<u32>,
+    pub targets: Vec<Target>,
 }
 
 pub struct Skin {
@@ -147,21 +160,26 @@ impl Data {
     }
 }
 
-fn part(data: &mut Data, part: &Part) -> Value {
+/// Smallest and largest value per axis, glTF asks for them on positions.
+fn bounds(data: &mut Data, accessor: usize, values: &[[f32; 3]]) {
+    let mut min = [f32::MAX; 3];
+    let mut max = [f32::MIN; 3];
+    for value in values {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(value[axis]);
+            max[axis] = max[axis].max(value[axis]);
+        }
+    }
+    data.accessors[accessor]["min"] = json!(min);
+    data.accessors[accessor]["max"] = json!(max);
+}
+
+fn part(data: &mut Data, part: &Part, targets: usize) -> Value {
     let count = part.positions.len();
     let mut attributes = serde_json::Map::new();
 
     let positions = data.floats(&part.positions, "VEC3", true);
-    let mut min = [f32::MAX; 3];
-    let mut max = [f32::MIN; 3];
-    for position in &part.positions {
-        for axis in 0..3 {
-            min[axis] = min[axis].min(position[axis]);
-            max[axis] = max[axis].max(position[axis]);
-        }
-    }
-    data.accessors[positions]["min"] = json!(min);
-    data.accessors[positions]["max"] = json!(max);
+    bounds(data, positions, &part.positions);
     attributes.insert("POSITION".into(), json!(positions));
 
     if part.normals.len() == count {
@@ -208,6 +226,26 @@ fn part(data: &mut Data, part: &Part) -> Value {
     if let Some(material) = part.material {
         primitive["material"] = json!(material);
     }
+    // every part of a mesh has to list the same targets, one that lacks a shape stands still
+    if targets > 0 {
+        let still = vec![[0.0f32; 3]; count];
+        let mut list = Vec::new();
+        for index in 0..targets {
+            let target = part.targets.get(index);
+            let moved = match target {
+                Some(target) if target.positions.len() == count => &target.positions,
+                _ => &still,
+            };
+            let at = data.floats(moved, "VEC3", true);
+            bounds(data, at, moved);
+            let mut entry = json!({ "POSITION": at });
+            if let Some(target) = target.filter(|target| target.normals.len() == count) {
+                entry["NORMAL"] = json!(data.floats(&target.normals, "VEC3", true));
+            }
+            list.push(entry);
+        }
+        primitive["targets"] = Value::Array(list);
+    }
     primitive
 }
 
@@ -223,14 +261,22 @@ pub fn write(model: &Imported) -> Vec<u8> {
             .parts
             .iter()
             .filter(|part| !part.indices.is_empty() && !part.positions.is_empty())
-            .map(|each| part(&mut data, each))
+            .map(|each| part(&mut data, each, mesh.target_names.len()))
             .collect();
         if primitives.is_empty() {
             mesh_index.push(None);
             continue;
         }
         mesh_index.push(Some(meshes.len()));
-        meshes.push(json!({ "name": mesh.name, "primitives": primitives }));
+        let mut out = json!({ "name": mesh.name, "primitives": primitives });
+        if !mesh.target_names.is_empty() {
+            let mut weights = mesh.target_weights.clone();
+            weights.resize(mesh.target_names.len(), 0.0);
+            out["weights"] = json!(weights);
+            // where the names of targets go by convention
+            out["extras"] = json!({ "targetNames": mesh.target_names });
+        }
+        meshes.push(out);
     }
 
     let skins: Vec<Value> = model
@@ -399,7 +445,9 @@ mod tests {
                     joints: vec![[0, 0, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0]],
                     weights: vec![[1.0, 0.0, 0.0, 0.0]; 3],
                     indices: vec![0, 1, 2],
+                    ..Default::default()
                 }],
+                ..Default::default()
             }],
             skins: vec![Skin {
                 joints: vec![1, 2],
@@ -415,6 +463,38 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn the_shapes_of_a_mesh_are_written_as_targets() {
+        let mut model = skinned();
+        let mesh = &mut model.meshes[0];
+        mesh.target_names = vec!["smile".to_owned(), "frown".to_owned()];
+        mesh.target_weights = vec![0.0, 0.5];
+        mesh.parts[0].targets = vec![
+            Target {
+                positions: vec![[0.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.0]],
+                normals: vec![[0.0, 0.1, 0.0]; 3],
+            },
+            // the part has nothing of the second shape
+            Target::default(),
+        ];
+        let bytes = write(&model);
+        let (document, buffers, _) = gltf::import_slice(&bytes).unwrap();
+        let mesh = document.meshes().next().unwrap();
+        assert_eq!(mesh.weights(), Some(&[0.0, 0.5][..]));
+        assert_eq!(crate::gltf_anim::target_names(&mesh), ["smile", "frown"]);
+        let primitive = mesh.primitives().next().unwrap();
+        assert_eq!(primitive.morph_targets().count(), 2);
+        let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
+        let targets: Vec<_> = reader.read_morph_targets().collect();
+        let (positions, normals, _) = targets.into_iter().next().unwrap();
+        let positions: Vec<[f32; 3]> = positions.unwrap().collect();
+        assert_eq!(positions[1], [0.0, 0.5, 0.0]);
+        assert_eq!(normals.unwrap().count(), 3);
+        let second = primitive.morph_targets().nth(1).unwrap();
+        assert_eq!(second.positions().unwrap().count(), 3);
+        assert!(second.normals().is_none());
     }
 
     #[test]

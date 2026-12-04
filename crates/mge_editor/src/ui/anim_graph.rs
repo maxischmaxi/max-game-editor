@@ -4,8 +4,8 @@ use bevy::math::Vec2;
 use bevy_egui::egui::{self, Color32, Pos2, Rect, Sense, Stroke};
 use mge_anim::ParamValue;
 use mge_format::{
-    AnimatorDef, AssetRef, ConditionDef, ConditionTest, LayerDef, MotionDef, NamedRef, ParamDef,
-    ParamKind, TransitionDef, TransitionFrom,
+    AnimatorDef, AssetRef, ConditionDef, ConditionTest, LayerDef, LevelDef, MotionDef, NamedRef,
+    ParamDef, ParamKind, StateDef, SubMachineDef, TransitionDef, TransitionFrom,
 };
 
 use super::inspector::{drag, fill, grid, row};
@@ -22,15 +22,21 @@ const ANY: egui::Vec2 = egui::vec2(84.0, 26.0);
 const REACH: f32 = 7.0;
 /// How far the two directions between a pair of states are drawn apart.
 const LANE: f32 = 7.0;
+/// Height of the way down to the shown machine above the graph.
+const CRUMBS: f32 = 22.0;
 
 pub fn graph(ui: &mut egui::Ui, editor: &mut Editor) {
     let Some(def) = editor.animator_doc().map(|doc| doc.def.clone()) else {
         return files(ui, editor);
     };
     if editor.anim.machine.layer >= def.layers.len() {
-        editor.anim.machine.layer = 0;
+        editor.show_layer(0);
         editor.anim.machine.picked = None;
     }
+    editor.keep_graph_path();
+    let path = editor.anim.machine.path.clone();
+    let layer = def.layers.get(editor.anim.machine.layer);
+    let level = layer.and_then(|layer| layer.level().at(&path));
     bar(ui, editor, &def);
     theme::divider(ui);
 
@@ -57,10 +63,27 @@ pub fn graph(ui: &mut egui::Ui, editor: &mut Editor) {
         });
 
     if middle.width() > 40.0
-        && let Some(layer) = def.layers.get(editor.anim.machine.layer)
+        && let (Some(layer), Some(level)) = (layer, level)
     {
+        let mut middle = middle;
+        if !path.is_empty() {
+            let strip = Rect::from_min_max(
+                middle.min,
+                egui::pos2(middle.max.x, middle.min.y + CRUMBS),
+            );
+            middle.min.y += CRUMBS + 4.0;
+            let mut top = column(ui, strip, "graph crumbs");
+            crumbs(&mut top, editor, layer, &path);
+        }
         let mut center = column(ui, middle, "graph canvas");
-        canvas(&mut center, editor, middle, layer, &def.clips);
+        canvas(
+            &mut center,
+            editor,
+            middle,
+            level,
+            &def.clips,
+            !path.is_empty(),
+        );
     }
 
     let mut props = column(ui, right, "graph props");
@@ -68,19 +91,70 @@ pub fn graph(ui: &mut egui::Ui, editor: &mut Editor) {
         .id_salt("graph props")
         .auto_shrink(false)
         .show(&mut props, |ui| {
-            let Some(layer) = def.layers.get(editor.anim.machine.layer) else {
+            let (Some(layer), Some(level)) = (layer, level) else {
                 return;
             };
             match editor.anim.machine.picked {
-                Some(Picked::State(index)) if index < layer.states.len() => {
-                    state_props(ui, editor, index, layer, &def);
+                Some(Picked::State(index)) if index < level.states.len() => {
+                    state_props(ui, editor, index, level, &def);
                 }
-                Some(Picked::Transition(index)) if index < layer.transitions.len() => {
-                    transition_props(ui, editor, index, layer, &def);
+                Some(Picked::Transition(index)) if index < level.transitions.len() => {
+                    transition_props(ui, editor, index, level, &def);
                 }
-                _ => layer_props(ui, editor, layer),
+                _ if path.is_empty() => layer_props(ui, editor, layer),
+                _ => machine_props(ui, editor, &path, level),
             }
         });
+}
+
+/// The way from the layer down to the machine that is shown.
+fn crumbs(ui: &mut egui::Ui, editor: &mut Editor, layer: &LayerDef, path: &[usize]) {
+    ui.horizontal(|ui| {
+        let mut level = Some(layer.level());
+        let mut wanted = None;
+        if ui.link(&layer.name).clicked() {
+            wanted = Some(0);
+        }
+        for (depth, state) in path.iter().enumerate() {
+            ui.weak(icon::CARET_RIGHT);
+            let name = level
+                .and_then(|level| level.states.get(*state))
+                .map_or("missing", |state| state.name.as_str());
+            match depth + 1 == path.len() {
+                true => {
+                    ui.strong(name);
+                }
+                false if ui.link(name).clicked() => wanted = Some(depth + 1),
+                false => {}
+            }
+            level = level.and_then(|level| level.inner(*state));
+        }
+        if let Some(depth) = wanted {
+            editor.leave_machine(depth);
+        }
+    });
+}
+
+/// What is shown for a machine while nothing in it is picked.
+fn machine_props(ui: &mut egui::Ui, editor: &mut Editor, path: &[usize], level: LevelDef<'_>) {
+    theme::section(ui, "Machine");
+    ui.weak("A transition out of the machine is only taken while a state plays that leaves it.");
+    ui.add_space(4.0);
+    if level.exits.is_empty() {
+        ui.weak("It can be left from every state. Right click a state to change that.");
+    } else {
+        let names: Vec<&str> = level
+            .exits
+            .iter()
+            .filter_map(|state| level.states.get(*state as usize))
+            .map(|state| state.name.as_str())
+            .collect();
+        ui.label(format!("Left from: {}", names.join(", ")));
+    }
+    ui.add_space(8.0);
+    if ui.button("Back").clicked() {
+        editor.leave_machine(path.len().saturating_sub(1));
+    }
 }
 
 /// The animators of the project, while none is open.
@@ -148,7 +222,7 @@ fn bar(ui: &mut egui::Ui, editor: &mut Editor, def: &AnimatorDef) {
             .show_ui(ui, |ui| {
                 for (index, layer) in def.layers.iter().enumerate() {
                     if ui.selectable_label(index == current, &layer.name).clicked() {
-                        editor.anim.machine.layer = index;
+                        editor.show_layer(index);
                         editor.anim.machine.picked = None;
                         editor.anim.machine.linking = None;
                     }
@@ -162,7 +236,7 @@ fn bar(ui: &mut egui::Ui, editor: &mut Editor, def: &AnimatorDef) {
                 name = format!("layer {count}");
             }
             editor.edit_animator(false, |def| def.layers.push(LayerDef::new(&name)));
-            editor.anim.machine.layer = def.layers.len();
+            editor.show_layer(def.layers.len());
             editor.anim.machine.picked = None;
         }
         ui.add_space(8.0);
@@ -336,8 +410,9 @@ fn canvas(
     ui: &mut egui::Ui,
     editor: &mut Editor,
     rect: Rect,
-    layer: &LayerDef,
+    level: LevelDef<'_>,
     clips: &[NamedRef],
+    inside: bool,
 ) {
     let id = ui.id().with("graph");
     let painter = ui.painter_at(rect);
@@ -350,11 +425,11 @@ fn canvas(
         |position: Vec2| Rect::from_min_size(origin + egui::vec2(position.x, position.y), NODE);
     let any = Rect::from_min_size(rect.min + egui::vec2(12.0, 12.0), ANY);
     let ends = |transition: &TransitionDef| {
-        let to = node(layer.states.get(transition.to as usize)?.position).center();
+        let to = node(level.states.get(transition.to as usize)?.position).center();
         let from = match transition.from {
             TransitionFrom::Any => any.center(),
             TransitionFrom::State(state) => {
-                node(layer.states.get(state as usize)?.position).center()
+                node(level.states.get(state as usize)?.position).center()
             }
         };
         Some(lane(from, to))
@@ -371,13 +446,14 @@ fn canvas(
     if ground.clicked() {
         editor.anim.machine.focus = true;
         editor.anim.machine.linking = None;
+        editor.anim.machine.group.clear();
         let at = ground.interact_pointer_pos().unwrap_or(rect.min);
         let near = |transition: &TransitionDef| {
             let (from, to) = ends(transition)?;
             let distance = segment_distance(at, from, to);
             (distance <= REACH).then_some(distance)
         };
-        editor.anim.machine.picked = layer
+        editor.anim.machine.picked = level
             .transitions
             .iter()
             .enumerate()
@@ -400,9 +476,12 @@ fn canvas(
                 editor.add_state(Vec2::new(at.x, at.y), index as u32);
             }
         }
+        if theme::menu_item(ui, icon::TREE_STRUCTURE, "Machine of states") {
+            editor.add_machine(Vec2::new(at.x, at.y));
+        }
     });
 
-    for (index, transition) in layer.transitions.iter().enumerate() {
+    for (index, transition) in level.transitions.iter().enumerate() {
         let Some((from, to)) = ends(transition) else {
             continue;
         };
@@ -418,7 +497,7 @@ fn canvas(
     {
         let from = match from {
             TransitionFrom::Any => Some(any.center()),
-            TransitionFrom::State(state) => layer
+            TransitionFrom::State(state) => level
                 .states
                 .get(state as usize)
                 .map(|state| node(state.position).center()),
@@ -433,42 +512,93 @@ fn canvas(
         false => None,
     };
     let font = egui::FontId::proportional(13.0);
-    for (index, state) in layer.states.iter().enumerate() {
+    for (index, state) in level.states.iter().enumerate() {
         let area = node(state.position);
         let response = ui.interact(area, id.with(("state", index)), Sense::click_and_drag());
         let picked = editor.anim.machine.picked == Some(Picked::State(index));
         if response.clicked() {
             editor.anim.machine.focus = true;
+            let more = ui.input(|input| input.modifiers.command || input.modifiers.shift);
             match editor.anim.machine.linking.take() {
                 Some(from) => editor.link_states(from, index),
-                None => editor.anim.machine.picked = Some(Picked::State(index)),
+                None if more => {
+                    // the picked state is the first of the group
+                    if let Some(Picked::State(first)) = editor.anim.machine.picked
+                        && editor.anim.machine.group.is_empty()
+                        && first != index
+                    {
+                        editor.toggle_grouped(first);
+                    }
+                    editor.toggle_grouped(index);
+                }
+                None => {
+                    editor.anim.machine.group.clear();
+                    editor.anim.machine.picked = Some(Picked::State(index));
+                }
             }
         }
         if response.dragged_by(egui::PointerButton::Primary) {
             let moved = response.drag_delta();
             editor.anim.machine.picked = Some(Picked::State(index));
-            editor.edit_layer(true, |layer| {
-                layer.states[index].position += Vec2::new(moved.x, moved.y);
+            editor.edit_level(true, |level| {
+                level.states[index].position += Vec2::new(moved.x, moved.y);
             });
         }
-        if response.double_clicked()
-            && let MotionDef::Clip(clip) = state.motion
-            && let Some(clip) = clips.get(clip as usize)
-        {
-            editor.open_clip(&clip.path);
+        if response.double_clicked() {
+            match &state.motion {
+                MotionDef::Clip(clip) => {
+                    if let Some(clip) = clips.get(*clip as usize) {
+                        editor.open_clip(&clip.path);
+                    }
+                }
+                MotionDef::Machine(_) => {
+                    // what is drawn from here on would be of the level that was left
+                    editor.enter_machine(index);
+                    return;
+                }
+                _ => {}
+            }
         }
         response.context_menu(|ui| {
             if theme::menu_item(ui, icon::ARROW_RIGHT, "Make transition") {
                 editor.anim.machine.linking = Some(TransitionFrom::State(index as u32));
             }
-            let other = layer.default_state as usize != index;
+            let other = level.default_state as usize != index;
             if theme::menu_item_enabled(ui, other, icon::FLAG, "Start here") {
-                editor.edit_layer(false, |layer| layer.default_state = index as u32);
+                editor.edit_level(false, |level| *level.default_state = index as u32);
             }
             let running = editor.anim.machine.running;
             if theme::menu_item_enabled(ui, running, icon::PLAY, "Play on the stage") {
                 let layer = editor.anim.machine.layer;
                 editor.anim.machine.go(layer, index);
+            }
+            if inside {
+                let text = match level.leaves(index) {
+                    true => "Do not leave the machine from here",
+                    false => "Leave the machine from here",
+                };
+                if theme::menu_item(ui, icon::SIGN_OUT, text) {
+                    editor.toggle_exit(index);
+                }
+            }
+            if matches!(state.motion, MotionDef::Machine(_)) {
+                if theme::menu_item(ui, icon::FOLDER_OPEN, "Open the machine") {
+                    editor.enter_machine(index);
+                }
+                if theme::menu_item(ui, icon::ARROWS_OUT_SIMPLE, "Dissolve the machine") {
+                    editor.ungroup_state(index);
+                }
+            }
+            let mut group = editor.anim.machine.group.clone();
+            if !group.contains(&index) {
+                group = vec![index];
+            }
+            let text = match group.len() {
+                1 => "Put into a machine".to_owned(),
+                count => format!("Put {count} states into a machine"),
+            };
+            if theme::menu_item(ui, icon::SELECTION_PLUS, &text) {
+                editor.group_states(&group);
             }
             if theme::menu_item(ui, icon::TRASH, "Delete") {
                 editor.anim.machine.picked = Some(Picked::State(index));
@@ -482,7 +612,8 @@ fn canvas(
             (false, true) => theme::SURFACE_HOVER,
             _ => theme::SURFACE,
         };
-        let edge = match (current.is_some(), picked) {
+        let grouped = editor.anim.machine.group.contains(&index);
+        let edge = match (current.is_some(), picked || grouped) {
             (true, _) | (_, true) => theme::ACCENT,
             _ => theme::BORDER,
         };
@@ -499,10 +630,20 @@ fn canvas(
             Stroke::new(1.0, edge),
             egui::StrokeKind::Inside,
         );
-        let start = layer.default_state as usize == index;
+        let machine = matches!(state.motion, MotionDef::Machine(_));
+        if machine {
+            painter.rect_stroke(
+                area.shrink(3.0),
+                round,
+                Stroke::new(1.0, edge),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let start = level.default_state as usize == index;
         let glyph = match (&state.motion, start) {
             (_, true) => icon::FLAG,
             (MotionDef::Clip(_), _) => icon::FILM_STRIP,
+            (MotionDef::Machine(_), _) => icon::TREE_STRUCTURE,
             _ => icon::INTERSECT,
         };
         let text = theme::with_icon(glyph, &state.name, theme::TEXT);
@@ -511,6 +652,16 @@ fn canvas(
         painter
             .with_clip_rect(area.shrink(4.0).intersect(rect))
             .galley(at, galley, theme::TEXT);
+        // only worth a mark when not every state leaves the machine
+        if inside && !level.exits.is_empty() && level.leaves(index) {
+            painter.text(
+                egui::pos2(area.max.x - 8.0, area.center().y),
+                egui::Align2::RIGHT_CENTER,
+                icon::SIGN_OUT,
+                font.clone(),
+                theme::TEXT_WEAK,
+            );
+        }
     }
 
     // transitions from any state start at a node that stays in its corner
@@ -536,7 +687,7 @@ fn canvas(
         font,
         theme::TEXT_WEAK,
     );
-    if layer.states.is_empty() {
+    if level.states.is_empty() {
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
@@ -627,13 +778,14 @@ fn state_props(
     ui: &mut egui::Ui,
     editor: &mut Editor,
     index: usize,
-    layer: &LayerDef,
+    level: LevelDef<'_>,
     def: &AnimatorDef,
 ) {
     theme::section(ui, "State");
     let numbers = numbers(def);
     let first = numbers.first().copied().unwrap_or_default().to_owned();
-    let mut state = layer.states[index].clone();
+    let mut state = level.states[index].clone();
+    let mut open = false;
     grid(ui, "state", |ui| {
         row(ui, "name", |ui| {
             fill(ui, egui::TextEdit::singleline(&mut state.name));
@@ -649,8 +801,14 @@ fn state_props(
                 MotionDef::Clip(_) => 0,
                 MotionDef::Blend1d { .. } => 1,
                 MotionDef::Blend2d { .. } => 2,
+                MotionDef::Machine(_) => 3,
             };
-            let labels = ["One clip", "Blend by one value", "Blend by two values"];
+            let labels = [
+                "One clip",
+                "Blend by one value",
+                "Blend by two values",
+                "A machine of states",
+            ];
             let mut wanted = kind;
             egui::ComboBox::from_id_salt("motion kind")
                 .selected_text(labels[kind])
@@ -672,7 +830,7 @@ fn state_props(
                             .map(|(at, clip)| (at as f32, MotionDef::Clip(*clip)))
                             .collect(),
                     },
-                    _ => MotionDef::Blend2d {
+                    2 => MotionDef::Blend2d {
                         x: first.clone(),
                         y: first.clone(),
                         children: clips
@@ -681,6 +839,7 @@ fn state_props(
                             .map(|(at, clip)| (Vec2::new(at as f32, 0.0), MotionDef::Clip(*clip)))
                             .collect(),
                     },
+                    _ => MotionDef::Machine(Box::new(machine_of(&clips, &def.clips))),
                 };
             }
         });
@@ -701,12 +860,18 @@ fn state_props(
                     pick_name(ui, "blend y", y, &numbers, false)
                 });
             }
+            MotionDef::Machine(machine) => {
+                row(ui, "states", |ui| {
+                    ui.label(machine.states.len().to_string());
+                    open = ui.button("Open").clicked();
+                });
+            }
         }
     });
 
     let mut gone = None;
     match &mut state.motion {
-        MotionDef::Clip(_) => {}
+        MotionDef::Clip(_) | MotionDef::Machine(_) => {}
         MotionDef::Blend1d { children, .. } => {
             ui.weak("Each clip shows fully at its value, in between they blend.");
             for (at, (value, motion)) in children.iter_mut().enumerate() {
@@ -751,9 +916,27 @@ fn state_props(
         }
     }
 
-    if state != layer.states[index] && !state.name.is_empty() {
-        editor.edit_layer(true, |layer| layer.states[index] = state);
+    if state != level.states[index] && !state.name.is_empty() {
+        editor.edit_level(true, |level| level.states[index] = state);
     }
+    if open {
+        editor.enter_machine(index);
+    }
+}
+
+/// A machine with a state for each of the clips.
+fn machine_of(clips: &[u32], named: &[NamedRef]) -> SubMachineDef {
+    let mut machine = SubMachineDef::default();
+    for clip in clips {
+        let name = named
+            .get(*clip as usize)
+            .map_or("state", |clip| clip.name.as_str());
+        let name = machine.level().free_name(name);
+        machine
+            .states
+            .push(StateDef::new(&name, MotionDef::Clip(*clip)));
+    }
+    machine
 }
 
 /// One motion of a blend.
@@ -766,8 +949,8 @@ fn child(ui: &mut egui::Ui, motion: &mut MotionDef, clips: &[NamedRef]) {
     }
 }
 
-fn state_name(layer: &LayerDef, state: u32) -> &str {
-    layer
+fn state_name(level: LevelDef<'_>, state: u32) -> &str {
+    level
         .states
         .get(state as usize)
         .map_or("missing", |state| state.name.as_str())
@@ -777,26 +960,26 @@ fn transition_props(
     ui: &mut egui::Ui,
     editor: &mut Editor,
     index: usize,
-    layer: &LayerDef,
+    level: LevelDef<'_>,
     def: &AnimatorDef,
 ) {
     theme::section(ui, "Transition");
-    let mut transition = layer.transitions[index].clone();
+    let mut transition = level.transitions[index].clone();
     let from = match transition.from {
         TransitionFrom::Any => "any state",
-        TransitionFrom::State(state) => state_name(layer, state),
+        TransitionFrom::State(state) => state_name(level, state),
     };
-    ui.label(format!("{from}  →  {}", state_name(layer, transition.to)));
+    ui.label(format!("{from}  →  {}", state_name(level, transition.to)));
     ui.horizontal(|ui| {
         ui.weak("Checked in this order");
         let up = theme::icon_button(ui, icon::ARROW_UP, "Check earlier");
         if up.clicked() && index > 0 {
-            editor.edit_layer(false, |layer| layer.transitions.swap(index, index - 1));
+            editor.edit_level(false, |level| level.transitions.swap(index, index - 1));
             editor.anim.machine.picked = Some(Picked::Transition(index - 1));
         }
         let down = theme::icon_button(ui, icon::ARROW_DOWN, "Check later");
-        if down.clicked() && index + 1 < layer.transitions.len() {
-            editor.edit_layer(false, |layer| layer.transitions.swap(index, index + 1));
+        if down.clicked() && index + 1 < level.transitions.len() {
+            editor.edit_level(false, |level| level.transitions.swap(index, index + 1));
             editor.anim.machine.picked = Some(Picked::Transition(index + 1));
         }
         if theme::icon_button(ui, icon::TRASH, "Delete the transition").clicked() {
@@ -824,6 +1007,29 @@ fn transition_props(
         row(ui, "start at", |ui| {
             drag(ui, &mut transition.offset, 0.01, 0.0)
         });
+        // a machine can be entered at any of its states
+        if let Some(inner) = level.inner(transition.to as usize) {
+            row(ui, "enters at", |ui| {
+                let at = transition.into.first().copied();
+                let name = |at: Option<u32>| match at.and_then(|at| inner.states.get(at as usize)) {
+                    Some(state) => state.name.clone(),
+                    None => "its start".to_owned(),
+                };
+                egui::ComboBox::from_id_salt("enters at")
+                    .selected_text(name(at))
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(at.is_none(), "its start").clicked() {
+                            transition.into.clear();
+                        }
+                        for (index, state) in inner.states.iter().enumerate() {
+                            let index = index as u32;
+                            if ui.selectable_label(at == Some(index), &state.name).clicked() {
+                                transition.into = vec![index];
+                            }
+                        }
+                    });
+            });
+        }
         row(ui, "can be cut", |ui| {
             theme::switch(ui, &mut transition.interruptible)
                 .on_hover_text("Other transitions may take over while this one blends");
@@ -875,8 +1081,8 @@ fn transition_props(
         });
     }
 
-    if transition != layer.transitions[index] {
-        editor.edit_layer(true, |layer| layer.transitions[index] = transition);
+    if transition != level.transitions[index] {
+        editor.edit_level(true, |level| level.transitions[index] = transition);
     }
 }
 
@@ -990,7 +1196,7 @@ fn layer_props(ui: &mut egui::Ui, editor: &mut Editor, original: &LayerDef) {
             editor.edit_animator(false, |def| {
                 def.layers.remove(index);
             });
-            editor.anim.machine.layer = 0;
+            editor.show_layer(0);
             editor.anim.machine.picked = None;
             return;
         }

@@ -188,15 +188,60 @@
 //! controller for instance. The bones are written in [`MgeAnimSystems::Pose`]
 //! in `PostUpdate`, put what corrects them into [`MgeAnimSystems::Ik`]. An
 //! animator that is paused costs nothing and leaves its bones to you.
+//!
+//! A hand or a foot goes to a place in the world by the IK chain set up for
+//! it in the animation workspace, the chains of a model come along as
+//! [`MgeRig`]. The pose of the clips stays underneath, so a target blends in
+//! and out within `ik_fade` seconds:
+//!
+//! ```ignore
+//! animator.set_ik("right arm", door_handle); // world space
+//! animator.set_ik_weight("right arm", 0.5);
+//! animator.clear_ik("right arm");
+//! animator.look_at("mixamorig:Head", enemy); // no further than DEFAULT_LOOK_LIMIT
+//! // or let an entity pull the chain for as long as it lives
+//! commands.spawn((Transform::from_translation(at), IkGoal::new(hero, "right arm")));
+//! ```
+//!
+//! [`IkTarget`] also takes the way the end shall face and where the middle
+//! bends to. Without a rig, [`MgeAnimator::with_ik_chain`] names a chain in
+//! code. [`MgePose`] holds the pose of the clips before any of this.
+//!
+//! With the feature `avian3d`, `FootIk` keeps both feet on the colliders
+//! under them and lowers the hips for the foot that stands lower:
+//!
+//! ```ignore
+//! commands.entity(hero).insert(FootIk::new("left leg", "right leg", "mixamorig:Hips"));
+//! ```
+//!
+//! A clip made for another model plays on this one too, as long as both have
+//! body parts the editor knows: hips, spine, arms, legs. The clip is brought
+//! over once when it arrives and plays like any other after that, a smaller
+//! body walks a shorter way. Set `animator.retarget = false` to play clips by
+//! bone names only.
+//!
+//! Clips also move the morph targets (blend shapes) of a model, a face for
+//! one. A game holds a shape by its name over whatever the clips say:
+//!
+//! ```ignore
+//! animator.set_morph("smile", 0.8);
+//! animator.clear_morph("smile"); // back to the clips
+//! ```
+//!
+//! A shape no clip names and the game does not hold is left alone, so code
+//! that writes `MorphWeights` itself keeps working.
 
 pub use mge_format as format;
 
 mod anim;
+mod ik;
 pub mod assets;
 #[cfg(feature = "bench")]
 pub mod bench;
 pub mod components;
 mod dof;
+#[cfg(feature = "avian3d")]
+mod feet;
 mod graphics;
 mod lod;
 pub mod mipmaps;
@@ -220,6 +265,9 @@ pub use anim::{
     MgeAnimSystems, MgeAnimator, MgeAnimatorAsset, MgeAnimatorLoader, MgeClip, MgeClipLoader,
     MgeSkeleton, RootMotion,
 };
+#[cfg(feature = "avian3d")]
+pub use feet::{DEFAULT_FOOT_SMOOTH, DEFAULT_MAX_STEP, FootIk};
+pub use ik::{DEFAULT_IK_FADE, DEFAULT_LOOK_LIMIT, IkGoal, IkTarget, MgePose, MgeRig};
 pub use assets::{
     MgeCollider, MgeLoadError, MgeMap, MgeMaterial, MgePrefab, MgeTerrainTile, MgeWorld,
 };
@@ -249,6 +297,9 @@ pub mod prelude {
         AnimEvent, AnimFinished, AnimStateEntered, EventValue, MgeAnimSystems, MgeAnimator,
         MgeAnimatorAsset, MgeClip, MgeSkeleton, RootMotion,
     };
+    #[cfg(feature = "avian3d")]
+    pub use crate::feet::FootIk;
+    pub use crate::ik::{IkGoal, IkTarget, MgePose, MgeRig};
     pub use crate::assets::{MgeCollider, MgeMap, MgeMaterial, MgePrefab, MgeWorld};
     pub use crate::components::*;
     pub use crate::dof::{DofSettings, MgeDepthOfField};
@@ -421,6 +472,7 @@ impl Plugin for MgePlugin {
                     .in_set(MgeSystems::Spawn),
             );
         anim::plugin(app);
+        ik::plugin(app);
         lod::plugin(app, self.lod.clone());
         tilemap::plugin(app);
         terrain::sync::plugin(app);
@@ -436,6 +488,8 @@ impl Plugin for MgePlugin {
         physics2d::plugin(app);
         #[cfg(feature = "avian3d")]
         physics3d::plugin(app);
+        #[cfg(feature = "avian3d")]
+        feet::plugin(app);
     }
 }
 

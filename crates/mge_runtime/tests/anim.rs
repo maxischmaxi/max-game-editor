@@ -474,6 +474,68 @@ fn an_animator_named_in_the_map_runs_its_transitions() {
 }
 
 #[test]
+fn states_inside_a_machine_go_by_their_path() {
+    let mut def = AnimatorDef {
+        clips: clips(),
+        params: Vec::new(),
+        layers: vec![LayerDef::new("base")],
+    };
+    let combat = SubMachineDef {
+        states: vec![
+            StateDef::new("attack", MotionDef::Clip(1)),
+            StateDef::new("guard", MotionDef::Clip(0)),
+        ],
+        ..default()
+    };
+    def.layers[0].states = vec![
+        StateDef::new("idle", MotionDef::Clip(0)),
+        StateDef::new("combat", MotionDef::Machine(Box::new(combat))),
+        StateDef::new("guard", MotionDef::Clip(0)),
+    ];
+
+    let (mut app, hero) = animated("states_inside_a_machine_go_by_their_path", &def);
+    settle(&mut app, hero);
+    animator(&mut app, hero).paused = true;
+    app.update();
+    assert_eq!(animator(&mut app, hero).state(), "idle");
+
+    // a name no other state has is enough
+    animator(&mut app, hero).play_with("attack", 0.0);
+    assert_eq!(animator(&mut app, hero).state(), "combat/attack");
+    app.update();
+    // the clip of the state inside the machine is what moves the bone
+    let (_, angle) = bone(&app, hero).rotation.to_axis_angle();
+    assert!((angle - 1.0).abs() < 1e-3, "{angle}");
+    let animator = |app: &mut App| animator(app, hero).clone();
+    for name in ["combat", "attack", "combat/attack"] {
+        assert!(animator(&mut app).is_in(name), "{name}");
+    }
+    for name in ["idle", "com", "tack", "guard", ""] {
+        assert!(!animator(&mut app).is_in(name), "{name}");
+    }
+    assert_eq!(app.world().resource::<Entered>().0.last().unwrap(), "combat/attack");
+
+    // the machine plays already, so asking for it changes nothing
+    let entered = app.world().resource::<Entered>().0.len();
+    self::animator(&mut app, hero).play("combat");
+    app.update();
+    assert_eq!(animator(&mut app).state(), "combat/attack");
+    assert_eq!(app.world().resource::<Entered>().0.len(), entered);
+
+    self::animator(&mut app, hero).play_with("combat/guard", 0.0);
+    assert_eq!(animator(&mut app).state(), "combat/guard");
+    // the state that is called just that wins over the one inside the machine
+    self::animator(&mut app, hero).play_with("guard", 0.0);
+    app.update();
+    assert_eq!(animator(&mut app).state(), "guard");
+    assert!(!animator(&mut app).is_in("combat"));
+    assert_eq!(
+        app.world().resource::<Entered>().0[entered..],
+        ["combat/guard", "guard"]
+    );
+}
+
+#[test]
 fn a_blend_follows_its_parameter() {
     let mut def = AnimatorDef {
         clips: clips(),

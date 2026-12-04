@@ -28,6 +28,7 @@ mod terraform;
 mod theme;
 mod thumbnails;
 mod ui;
+mod undo_tree;
 mod workspace;
 
 use std::path::PathBuf;

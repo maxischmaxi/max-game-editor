@@ -3,8 +3,9 @@
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Mutex,
-        mpsc::{Receiver, TryRecvError, channel},
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, Sender, TryRecvError, channel},
     },
     time::Duration,
 };
@@ -33,6 +34,7 @@ pub fn plugin(app: &mut App) {
         (
             import_dialog,
             dropped_files,
+            converting,
             write_materials,
             rebuild_on_reload,
         ),
@@ -142,21 +144,227 @@ fn write_clips(dir: &Path, clips: &[(String, AnimClipDef)]) -> Result<usize> {
             n += 1;
         }
         std::fs::create_dir_all(dir)?;
-        std::fs::write(dir.join(format!("{file}{CLIP_EXTENSION}")), clip.to_ron()?)?;
+        write_whole(&dir.join(format!("{file}{CLIP_EXTENSION}")), clip.to_ron()?.as_ref())?;
         taken.push(file);
     }
     Ok(clips.len())
 }
 
+/// Writes a file so that it is never seen half written, the project is scanned meanwhile.
+fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut part = path.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    std::fs::write(&part, bytes)?;
+    if let Err(error) = std::fs::rename(&part, path) {
+        let _ = std::fs::remove_file(&part);
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+/// A model to convert, where it lies and where it goes in the project.
+struct Job {
+    root: PathBuf,
+    source: PathBuf,
+    target: String,
+    motion: bvh::Options,
+    /// Set when the import it came with was stopped.
+    stop: Arc<AtomicBool>,
+}
+
+enum Converted {
+    Started(String),
+    /// Whether a model was written and how many clips, or what went wrong.
+    Done(String, std::result::Result<(bool, usize), String>),
+    Skipped,
+}
+
+/// Models of other formats being converted off the main thread, reading a big
+/// file takes seconds.
+pub struct Conversion {
+    jobs: Sender<Job>,
+    results: Mutex<Receiver<Converted>>,
+    cancel: Arc<AtomicBool>,
+    pub total: usize,
+    pub done: usize,
+    /// File that is being read.
+    pub current: String,
+    files: usize,
+    clips: usize,
+    failed: Vec<String>,
+}
+
+impl Conversion {
+    fn start() -> Self {
+        let (jobs, waiting) = channel::<Job>();
+        let (sender, results) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        std::thread::spawn(move || {
+            // ends when the editor lets go of the conversion
+            for job in waiting {
+                if job.stop.load(Ordering::Relaxed) {
+                    let _ = sender.send(Converted::Skipped);
+                    continue;
+                }
+                let name = job
+                    .source
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let _ = sender.send(Converted::Started(name.clone()));
+                // a broken file must not take the thread with it
+                let result = std::panic::catch_unwind(|| {
+                    convert_model(&job.root, &job.source, &job.target, job.motion)
+                        .map_err(|error| error.to_string())
+                })
+                .unwrap_or_else(|_| Err("the file could not be read".to_owned()));
+                let _ = sender.send(Converted::Done(name, result));
+            }
+        });
+        Self {
+            jobs,
+            results: Mutex::new(results),
+            cancel,
+            total: 0,
+            done: 0,
+            current: String::new(),
+            files: 0,
+            clips: 0,
+            failed: Vec::new(),
+        }
+    }
+
+    /// Leaves out the files that were not begun yet.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Queues a model. One that comes after a stop is converted again.
+    fn add(&mut self, root: &Path, source: &Path, target: &str, motion: bvh::Options) {
+        if self.cancelled() {
+            self.cancel = Arc::new(AtomicBool::new(false));
+        }
+        let job = Job {
+            root: root.to_owned(),
+            source: source.to_owned(),
+            target: target.to_owned(),
+            motion,
+            stop: self.cancel.clone(),
+        };
+        if self.jobs.send(job).is_ok() {
+            self.total += 1;
+        }
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// Takes in what the thread finished. Returns whether a file arrived.
+    fn collect(&mut self) -> bool {
+        let mut arrived = false;
+        loop {
+            let next = match self.results.lock() {
+                Ok(results) => results.try_recv(),
+                Err(_) => Err(TryRecvError::Disconnected),
+            };
+            match next {
+                Ok(Converted::Started(name)) => self.current = name,
+                Ok(Converted::Done(name, result)) => {
+                    self.done += 1;
+                    arrived = true;
+                    match result {
+                        Ok((model, clips)) => {
+                            self.files += usize::from(model);
+                            self.clips += clips;
+                        }
+                        Err(error) => self.failed.push(format!("{name}: {error}")),
+                    }
+                }
+                Ok(Converted::Skipped) => self.total = self.total.saturating_sub(1),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    // the thread is gone, nothing more will come
+                    let lost = self.total.saturating_sub(self.done);
+                    if lost > 0 {
+                        self.failed.push(format!("{lost} file(s) were not converted"));
+                    }
+                    self.total = self.done;
+                    break;
+                }
+            }
+        }
+        arrived
+    }
+
+    fn finished(&self) -> bool {
+        self.done >= self.total
+    }
+
+    fn report(&self) -> String {
+        if !self.failed.is_empty() {
+            return format!(
+                "could not convert {} of {} model(s):\n{}",
+                self.failed.len(),
+                self.done,
+                self.failed.join("\n")
+            );
+        }
+        let stopped = if self.cancelled() { ", stopped" } else { "" };
+        format!(
+            "converted {} model(s), {} animation(s){stopped}",
+            self.files, self.clips
+        )
+    }
+}
+
+/// Follows the conversion and shows what it made as it arrives.
+fn converting(mut editor: ResMut<Editor>) {
+    if editor.conversion.is_some() {
+        follow_conversion(&mut editor);
+    }
+}
+
+fn follow_conversion(editor: &mut Editor) {
+    let Some(conversion) = &mut editor.conversion else {
+        return;
+    };
+    let arrived = conversion.collect();
+    let report = conversion.finished().then(|| conversion.report());
+    if arrived {
+        editor.project.scan_assets();
+    }
+    if let Some(report) = report {
+        editor.conversion = None;
+        editor.status = report;
+    }
+}
+
+/// Blocks until the conversion is through.
+#[cfg(test)]
+pub fn wait(editor: &mut Editor) {
+    while editor.conversion.is_some() {
+        follow_conversion(editor);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// Reads a model of a foreign format and writes it as glTF, its animations
 /// as clips. A file with bones only, like a motion without its character,
 /// leaves just the clips. Returns whether a model was written and how many clips.
-fn convert_model(root: &Path, source: &Path, target: &str) -> Result<(bool, usize)> {
+fn convert_model(
+    root: &Path,
+    source: &Path,
+    target: &str,
+    motion: bvh::Options,
+) -> Result<(bool, usize)> {
     let bvh = source
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("bvh"));
     let mut model = if bvh {
-        bvh::read(source)?
+        bvh::read(source, motion)?
     } else {
         fbx::read(source)?
     };
@@ -169,7 +377,7 @@ fn convert_model(root: &Path, source: &Path, target: &str) -> Result<(bool, usiz
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(file, glb_write::write(&model))?;
+        write_whole(&file, &glb_write::write(&model))?;
         for (_, clip) in &mut model.clips {
             clip.model = Some(AssetRef::new(target));
         }
@@ -190,22 +398,18 @@ pub fn run(editor: &mut Editor, plan: &Plan) {
     let mut clips = 0;
     let mut failed: Vec<String> = Vec::new();
     let mut packed: Vec<&str> = Vec::new();
+    let mut convert: Vec<(&Path, &str, bvh::Options)> = Vec::new();
     for item in plan.items.iter().filter(|item| item.enabled) {
         let target = root.join(&item.target);
         let result = match item.step {
             Step::WithModel => continue,
             Step::Copy | Step::CopyModel => editor.project.copy_in(&item.source, &item.target),
-            Step::ConvertModel => match convert_model(&root, &item.source, &item.target) {
-                Ok((model, count)) => {
-                    clips += count;
-                    // a motion alone is no file of its own
-                    if !model {
-                        continue;
-                    }
-                    Ok(())
-                }
-                Err(error) => Err(error),
-            },
+            Step::ConvertModel => {
+                // reading takes a while, a thread does it
+                let motion = item.motion.map(|(_, options)| options).unwrap_or_default();
+                convert.push((&item.source, &item.target, motion));
+                continue;
+            }
             Step::FlipGreen => target
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
@@ -285,12 +489,27 @@ pub fn run(editor: &mut Editor, plan: &Plan) {
         editor.selected_material = Some(material);
     }
 
+    let models = convert.len();
+    if models > 0 {
+        let conversion = editor.conversion.get_or_insert_with(Conversion::start);
+        for (source, target, motion) in convert {
+            conversion.add(&root, source, target, motion);
+        }
+    }
     editor.status = if failed.is_empty() {
         let clips = match clips {
             0 => String::new(),
             count => format!(", {count} animation(s)"),
         };
-        format!("imported {files} file(s){clips}, created {materials} material(s)")
+        let models = match models {
+            0 => String::new(),
+            count => format!(", converting {count} model(s)"),
+        };
+        if files + materials == 0 && !models.is_empty() {
+            format!("converting {} model(s)", convert_count(editor))
+        } else {
+            format!("imported {files} file(s){clips}, created {materials} material(s){models}")
+        }
     } else {
         format!(
             "could not import {} of {} file(s):\n{}",
@@ -299,6 +518,13 @@ pub fn run(editor: &mut Editor, plan: &Plan) {
             failed.join("\n")
         )
     };
+}
+
+fn convert_count(editor: &Editor) -> usize {
+    editor
+        .conversion
+        .as_ref()
+        .map_or(0, |conversion| conversion.total - conversion.done)
 }
 
 /// Shows what an import of the picked paths would do.
@@ -467,5 +693,83 @@ mod tests {
         );
         assert_eq!((def.perceptual_roughness, def.metallic), (1.0, 1.0));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn models_of_other_formats_are_converted_off_the_main_thread() {
+        let (root, mut editor) = scratch("convert");
+        let source = root.join("source");
+        let quad = "o quad\nv 0 0 0\nv 1 0 0\nv 1 2 0\nv 0 2 0\nf 1 2 3 4\n";
+        std::fs::write(source.join("quad.obj"), quad).unwrap();
+        std::fs::write(source.join("broken.fbx"), b"not a model").unwrap();
+        // a motion without its character, when the machine has one
+        let motion = std::env::var_os("MGE_FBX").map(PathBuf::from);
+        if let Some(motion) = &motion {
+            std::fs::copy(motion, source.join("motion.fbx")).unwrap();
+        }
+
+        let plan = import_plan::plan(&[source], &editor.project);
+        run(&mut editor, &plan);
+        // the call comes back at once, the thread has the files
+        let conversion = editor.conversion.as_ref().expect("a conversion runs");
+        assert_eq!(conversion.total, 2 + usize::from(motion.is_some()));
+        wait(&mut editor);
+
+        let project = root.join("project");
+        assert!(project.join("assets/models/quad.glb").is_file());
+        assert!(!project.join("assets/models/broken.glb").exists());
+        assert!(editor.status.contains("could not convert 1 of"), "{}", editor.status);
+        assert!(editor.status.contains("broken.fbx"), "{}", editor.status);
+        // what arrived is in the list of the project without a scan by hand
+        let listed = |path: &str| editor.project.assets.iter().any(|asset| asset == path);
+        assert!(listed("assets/models/quad.glb"));
+        if motion.is_some() {
+            assert!(!project.join("assets/models/motion.glb").exists());
+            assert!(editor.project.assets.iter().any(|asset| asset.ends_with(".anim.ron")));
+        }
+        // nothing is left half written
+        let parts = walk(&project).into_iter().filter(|file| file.ends_with(".part")).count();
+        assert_eq!(parts, 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_conversion_that_is_stopped_leaves_out_what_was_not_begun() {
+        let (root, mut editor) = scratch("stop");
+        let source = root.join("source");
+        for index in 0..4 {
+            let quad = "o quad\nv 0 0 0\nv 1 0 0\nv 1 2 0\nf 1 2 3\n";
+            std::fs::write(source.join(format!("quad{index}.obj")), quad).unwrap();
+        }
+        let plan = import_plan::plan(&[source], &editor.project);
+        // stopped before the thread gets to the last file at the latest
+        run(&mut editor, &plan);
+        editor.conversion.as_ref().unwrap().cancel();
+        // an import that comes after the stop is not held back by it
+        let late = root.join("late");
+        std::fs::create_dir_all(&late).unwrap();
+        std::fs::copy(root.join("source/quad0.obj"), late.join("late.obj")).unwrap();
+        let after = import_plan::plan(&[late], &editor.project);
+        run(&mut editor, &after);
+        wait(&mut editor);
+        assert!(root.join("project/assets/models/late.glb").is_file());
+        assert!(!editor.status.contains("could not"), "{}", editor.status);
+        run(&mut editor, &plan);
+        wait(&mut editor);
+        assert!(root.join("project/assets/models/quad3.glb").is_file());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn walk(dir: &Path) -> Vec<String> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                files.extend(walk(&path));
+            } else {
+                files.push(path.to_string_lossy().into_owned());
+            }
+        }
+        files
     }
 }

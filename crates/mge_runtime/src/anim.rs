@@ -4,22 +4,26 @@
 //! [`MgeAnimator::play`]. Bones are found by name below the entity, so one
 //! clip moves every model whose skeleton uses the same names.
 
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use bevy::asset::io::Reader;
 use bevy::asset::{AssetLoader, AssetPath, LoadContext};
 use bevy::math::Affine3A;
+use bevy::mesh::morph::MorphWeights;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldInstanceReady;
 use mge_anim::{
-    BoneTransform, ClipBinding, ClipInfo, Machine, ParamValue, PoseScratch, Span, Step, events_in,
-    layer_masks, pose_layers, root_delta, root_track,
+    BoneTransform, ClipBinding, ClipInfo, Machine, MorphBinding, MorphScratch, ParamValue,
+    PoseScratch, RetargetRig, Span, Step, events_in, guess_humanoid, layer_masks, morph_layers,
+    pose_layers, retarget_clip, root_delta, root_track,
 };
 pub use mge_format::EventValue;
-use mge_format::{AnimClipDef, AnimatorDef, AssetRef, NamedRef};
+use mge_format::{AnimClipDef, AnimatorDef, AssetRef, FoundState, NamedRef, RigDef};
 
 use crate::assets::{MgeLoadError, read_document};
+use crate::ik::{DEFAULT_IK_FADE, IkState, MgePose, MgeRig, read_rig};
 use crate::paths::{resolve, world_root};
 
 /// Seconds [`MgeAnimator::play`] blends into the new state.
@@ -29,11 +33,13 @@ pub const DEFAULT_FADE: f32 = 0.15;
 #[derive(Asset, TypePath, Debug, Clone)]
 pub struct MgeClip {
     pub def: AnimClipDef,
+    /// The skeleton the clip was made for, to play it on models built differently.
+    pub rig: Option<Arc<RigDef>>,
 }
 
 impl From<AnimClipDef> for MgeClip {
     fn from(def: AnimClipDef) -> Self {
-        Self { def }
+        Self { def, rig: None }
     }
 }
 
@@ -49,10 +55,20 @@ impl AssetLoader for MgeClipLoader {
         &self,
         reader: &mut dyn Reader,
         _settings: &(),
-        _ctx: &mut LoadContext<'_>,
+        ctx: &mut LoadContext<'_>,
     ) -> Result<MgeClip, MgeLoadError> {
-        let def = read_document(reader).await?;
-        Ok(MgeClip { def })
+        let def: AnimClipDef = read_document(reader).await?;
+        let binary = ctx
+            .path()
+            .path()
+            .extension()
+            .is_some_and(|extension| extension == "bin");
+        let root = clip_root(ctx.path());
+        let rig = match &def.model {
+            Some(model) => read_rig(model, binary, &root, ctx).await,
+            None => None,
+        };
+        Ok(MgeClip { def, rig })
     }
 
     fn extensions(&self) -> &[&str] {
@@ -101,6 +117,7 @@ impl AssetLoader for MgeAnimatorLoader {
         ctx: &mut LoadContext<'_>,
     ) -> Result<MgeAnimatorAsset, MgeLoadError> {
         let def: AnimatorDef = read_document(reader).await?;
+        def.check().map_err(MgeLoadError::Animator)?;
         let root = clip_root(ctx.path());
         let clips = def
             .clips
@@ -199,13 +216,21 @@ impl Default for RootMotion {
 ///
 /// What is asked for before the animator has loaded is done as soon as it has.
 #[derive(Component, Debug, Clone)]
-#[require(BonesPending, RootMotion)]
+#[require(BonesPending, RootMotion, MgePose)]
 pub struct MgeAnimator {
     /// Scales the speed of everything that plays, negative plays backwards.
     pub speed: f32,
     pub paused: bool,
     /// Moves this entity by the [`RootMotion`] of clips that have any.
     pub apply_root_motion: bool,
+    /// Clips made for a model built differently are brought over to this one, by the body
+    /// parts both have.
+    pub retarget: bool,
+    /// Seconds an ik target takes to take hold of its chain and to let go of it.
+    pub ik_fade: f32,
+    pub(crate) ik: IkState,
+    /// Morph targets the game holds at a weight, by name.
+    morphs: Vec<(String, f32)>,
     asset: Option<Handle<MgeAnimatorAsset>>,
     def: Option<Arc<AnimatorDef>>,
     clips: Vec<Handle<MgeClip>>,
@@ -213,7 +238,9 @@ pub struct MgeAnimator {
     /// Asked for while there was no machine yet.
     orders: Vec<Order>,
     /// States entered by a call, to tell about.
-    entered: Vec<usize>,
+    entered: Vec<Vec<usize>>,
+    /// Where each layer is, with the name of it.
+    playing: Vec<(Vec<usize>, String)>,
     seek: Option<f32>,
     time: f32,
     duration: f32,
@@ -263,12 +290,14 @@ impl MgeAnimator {
             })
             .unzip();
         let def = AnimatorDef::of_clips(names);
-        Self {
+        let mut animator = Self {
             machine: Some(Machine::new(&def)),
             def: Some(Arc::new(def)),
             clips,
             ..Self::empty()
-        }
+        };
+        animator.note();
+        animator
     }
 
     fn empty() -> Self {
@@ -276,12 +305,17 @@ impl MgeAnimator {
             speed: 1.0,
             paused: false,
             apply_root_motion: true,
+            retarget: true,
+            ik_fade: DEFAULT_IK_FADE,
+            ik: IkState::default(),
+            morphs: Vec::new(),
             asset: None,
             def: None,
             clips: Vec::new(),
             machine: None,
             orders: Vec::new(),
             entered: Vec::new(),
+            playing: Vec::new(),
             seek: None,
             time: 0.0,
             duration: 0.0,
@@ -291,6 +325,9 @@ impl MgeAnimator {
     }
 
     /// Blends into a state. Does nothing when it already plays, so this can be called every frame.
+    ///
+    /// A state inside a machine goes by its path, `"combat/attack"`, or by its own name when no
+    /// other state is called that.
     pub fn play(&mut self, state: &str) -> &mut Self {
         self.play_with(state, DEFAULT_FADE)
     }
@@ -350,29 +387,54 @@ impl MgeAnimator {
         self.order(Order::LayerWeight(layer.to_owned(), weight))
     }
 
+    /// Holds a morph target of the model at a weight, 0 to 1, over what the clips say.
+    /// Every mesh that has a target of this name follows.
+    pub fn set_morph(&mut self, target: &str, weight: f32) -> &mut Self {
+        if !weight.is_finite() {
+            return self;
+        }
+        match self.morphs.iter_mut().find(|(name, _)| name == target) {
+            Some(held) => held.1 = weight,
+            None => self.morphs.push((target.to_owned(), weight)),
+        }
+        self
+    }
+
+    /// Gives a morph target back to the clips.
+    pub fn clear_morph(&mut self, target: &str) -> &mut Self {
+        self.morphs.retain(|(name, _)| name != target);
+        self
+    }
+
+    /// Weight the game holds a morph target at.
+    pub fn morph(&self, target: &str) -> Option<f32> {
+        let held = self.morphs.iter().find(|(name, _)| name == target)?;
+        Some(held.1)
+    }
+
     /// Name of the state that plays, on the first layer.
+    ///
+    /// A state inside a machine is named with the machines around it, `"combat/attack"`.
     pub fn state(&self) -> &str {
         self.state_on(0)
     }
 
     /// Name of the state a layer is in.
     pub fn state_on(&self, layer: usize) -> &str {
-        let state = self
-            .machine
-            .as_ref()
-            .and_then(|machine| machine.layers.get(layer)?.current);
-        let layer = self.def.as_ref().and_then(|def| def.layers.get(layer));
-        match (layer, state) {
-            (Some(layer), Some(state)) => layer
-                .states
-                .get(state.state)
-                .map_or("", |state| state.name.as_str()),
-            _ => "",
-        }
+        self.playing.get(layer).map_or("", |at| at.1.as_str())
     }
 
+    /// Whether the first layer is in a state, or anywhere inside a machine of that name.
     pub fn is_in(&self, state: &str) -> bool {
-        self.state() == state
+        let name = self.state();
+        // "combat" holds for "combat/attack", and so does "attack"
+        let inside = name
+            .strip_prefix(state)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        let innermost = name
+            .strip_suffix(state)
+            .is_some_and(|rest| rest.ends_with('/'));
+        !state.is_empty() && (inside || innermost)
     }
 
     /// Seconds into the state that plays.
@@ -393,11 +455,11 @@ impl MgeAnimator {
     pub fn finished(&self) -> bool {
         self.machine
             .as_ref()
-            .and_then(|machine| machine.layers.first()?.current)
+            .and_then(|machine| machine.leaf(0))
             .is_some_and(|current| current.finished)
     }
 
-    /// Names of the states of the first layer.
+    /// Names of the states of the first layer, without those inside machines.
     pub fn states(&self) -> impl Iterator<Item = &str> {
         self.def
             .iter()
@@ -405,9 +467,27 @@ impl MgeAnimator {
             .flat_map(|layer| layer.states.iter().map(|state| state.name.as_str()))
     }
 
+    /// Looks up where every layer is.
+    fn note(&mut self) {
+        let (Some(def), Some(machine)) = (&self.def, &self.machine) else {
+            return self.playing.clear();
+        };
+        self.playing.resize_with(machine.layers.len(), Default::default);
+        let mut path = Vec::new();
+        for (index, (layer, at)) in machine.layers.iter().zip(&mut self.playing).enumerate() {
+            path.clear();
+            layer.level.path(&mut path);
+            if at.0 != path || at.1.is_empty() {
+                at.1 = state_name(def, index, &path);
+                at.0.clone_from(&path);
+            }
+        }
+    }
+
     fn order(&mut self, order: Order) -> &mut Self {
         if self.machine.is_some() {
             self.obey(order);
+            self.note();
         } else {
             self.orders.push(order);
         }
@@ -431,13 +511,28 @@ impl MgeAnimator {
                 fade,
                 restart,
             } => {
-                let Some(index) = def.layers.first().and_then(|layer| layer.state(&state)) else {
-                    return self.complain("state", &state);
+                let found = def
+                    .layers
+                    .first()
+                    .map_or(FoundState::Unknown, |layer| layer.level().find(&state));
+                let path = match found {
+                    FoundState::At(path) => path,
+                    FoundState::Unknown => return self.complain("state", &state),
+                    FoundState::Unclear(names) => {
+                        if self.unknown.as_deref() != Some(&state) {
+                            warn!(
+                                "animator has more than one state named {state:?}, say which: {}",
+                                names.join(", ")
+                            );
+                            self.unknown = Some(state);
+                        }
+                        return;
+                    }
                 };
-                let current = machine.layers[0].current.map(|current| current.state);
-                if restart || current != Some(index) {
-                    machine.go(0, index, fade, 0.0);
-                    self.entered.push(index);
+                // a machine plays as long as the layer is anywhere inside it
+                if restart || !machine.path(0).starts_with(&path) {
+                    machine.go(&def, 0, &path, fade, 0.0);
+                    self.entered.push(machine.path(0));
                     self.seek = None;
                     self.time = 0.0;
                     self.duration = 0.0;
@@ -474,6 +569,8 @@ impl MgeAnimator {
         for order in std::mem::take(&mut self.orders) {
             self.obey(order);
         }
+        self.playing.clear();
+        self.note();
     }
 }
 
@@ -484,18 +581,28 @@ pub struct BonesPending;
 /// The bones an [`MgeAnimator`] found below itself.
 #[derive(Component, Debug, Default)]
 pub struct MgeSkeleton {
-    entities: Vec<Entity>,
-    names: Vec<String>,
+    pub(crate) entities: Vec<Entity>,
+    pub(crate) names: Vec<String>,
     /// Bone above each bone.
-    parents: Vec<Option<usize>>,
-    rest: Vec<BoneTransform>,
+    pub(crate) parents: Vec<Option<usize>>,
+    pub(crate) rest: Vec<BoneTransform>,
     /// Bones a clip moved once, they are written from then on.
     moved: Vec<bool>,
-    clips: HashMap<AssetId<MgeClip>, ClipBinding>,
+    clips: HashMap<AssetId<MgeClip>, Bound>,
+    /// Whether the clips were bound with clips of other models brought over.
+    retarget: bool,
     /// Per layer the bones it may move, none for all of them.
     masks: Vec<Option<Vec<bool>>>,
     /// Revision of the animator the masks were made for.
     masked: Option<u32>,
+    /// Nodes whose mesh has morph targets.
+    morph_nodes: Vec<Entity>,
+    /// Name of the node and of the target, for the targets of all nodes in a row.
+    morph_names: Vec<(String, String)>,
+    /// Node and place among its weights, per target.
+    morph_slots: Vec<(usize, usize)>,
+    /// Targets a clip or the game weighs right now, the others are left to the game.
+    morph_driven: Vec<bool>,
 }
 
 impl MgeSkeleton {
@@ -511,10 +618,18 @@ impl MgeSkeleton {
             .map(String::as_str)
             .zip(self.entities.iter().copied())
     }
+
+    /// The morph targets of the model: the node that carries the mesh and the target's name.
+    pub fn morphs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.morph_names
+            .iter()
+            .map(|(mesh, target)| (mesh.as_str(), target.as_str()))
+    }
 }
 
 pub(crate) fn plugin(app: &mut App) {
     app.init_asset::<MgeClip>()
+        .init_resource::<Retargeted>()
         .init_asset_loader::<MgeClipLoader>()
         .init_asset::<MgeAnimatorAsset>()
         .init_asset_loader::<MgeAnimatorLoader>()
@@ -560,6 +675,8 @@ fn bind(
     children: Query<&Children>,
     named: Query<(&Name, &Transform)>,
     parents: Query<&ChildOf>,
+    morphed: Query<&MorphWeights>,
+    meshes: Option<Res<Assets<Mesh>>>,
     mut commands: Commands,
 ) {
     for (entity, old) in &pending {
@@ -569,6 +686,30 @@ fn bind(
             let Ok((name, transform)) = named.get(bone) else {
                 continue;
             };
+            if let Ok(weights) = morphed.get(bone) {
+                let mesh = weights
+                    .first_mesh()
+                    .and_then(|mesh| meshes.as_ref()?.get(mesh));
+                let names = mesh.and_then(|mesh| mesh.try_morph_target_names().ok().flatten());
+                let node = skeleton.morph_nodes.len();
+                skeleton.morph_nodes.push(bone);
+                for slot in 0..weights.weights().len() {
+                    let target = match names.and_then(|names| names.get(slot)) {
+                        Some(target) => target.clone(),
+                        None => format!("target_{slot}"),
+                    };
+                    // what was weighed before the bones were found anew is let go of the same
+                    let driven = old.is_some_and(|old| {
+                        let known = old.morph_slots.iter().position(|&(known, at)| {
+                            old.morph_nodes[known] == bone && at == slot
+                        });
+                        known.is_some_and(|known| old.morph_driven[known])
+                    });
+                    skeleton.morph_names.push((name.as_str().to_owned(), target));
+                    skeleton.morph_slots.push((node, slot));
+                    skeleton.morph_driven.push(driven);
+                }
+            }
             // a bone that is animated already is not at rest
             let known = old.and_then(|old| {
                 let index = old.entities.iter().position(|&known| known == bone)?;
@@ -607,9 +748,11 @@ fn bind(
 fn forget_changed(
     mut changes: MessageReader<AssetEvent<MgeClip>>,
     mut skeletons: Query<&mut MgeSkeleton>,
+    mut retargeted: ResMut<Retargeted>,
 ) {
     for change in changes.read() {
         if let AssetEvent::Modified { id } | AssetEvent::Removed { id } = change {
+            retargeted.0.retain(|(clip, _), _| clip != id);
             for mut skeleton in &mut skeletons {
                 if skeleton.clips.contains_key(id) {
                     skeleton.clips.remove(id);
@@ -634,11 +777,11 @@ fn infos(handles: &[Handle<MgeClip>], clips: &Assets<MgeClip>, out: &mut Vec<Cli
     }));
 }
 
-fn state_name(def: &AnimatorDef, layer: usize, state: usize) -> String {
+/// Name of a state with the machines around it.
+fn state_name(def: &AnimatorDef, layer: usize, path: &[usize]) -> String {
     def.layers
         .get(layer)
-        .and_then(|layer| layer.states.get(state))
-        .map(|state| state.name.clone())
+        .and_then(|layer| layer.level().name_of(path))
         .unwrap_or_default()
 }
 
@@ -701,7 +844,7 @@ fn advance(
         for state in animator.entered.drain(..) {
             commands.trigger(AnimStateEntered {
                 entity,
-                state: state_name(&def, 0, state),
+                state: state_name(&def, 0, &state),
             });
         }
 
@@ -717,20 +860,26 @@ fn advance(
                     layer => machine.layers[layer].weight.clamp(0.0, 1.0),
                 };
                 let weight = ran.weight * layer_weight;
-                let Some(clip) = animator
+                let Some((handle, clip)) = animator
                     .clips
                     .get(ran.clip as usize)
-                    .and_then(|handle| clips.get(handle))
+                    .and_then(|handle| Some((handle, clips.get(handle)?)))
                 else {
                     continue;
                 };
+                // root motion is that of the clip as this skeleton plays it
+                let clip = skeleton
+                    .filter(|_| animator.retarget)
+                    .and_then(|skeleton| skeleton.clips.get(&handle.id()))
+                    .and_then(|bound| bound.made.as_deref())
+                    .unwrap_or(&clip.def);
                 if weight > 0.0 {
-                    for event in events_in(&clip.def, ran.span) {
+                    for event in events_in(clip, ran.span) {
                         commands.trigger(AnimEvent {
                             entity,
                             name: event.name.clone(),
                             value: event.value.clone(),
-                            state: state_name(&def, ran.layer, ran.state),
+                            state: state_name(&def, ran.layer, step.path(ran)),
                             weight,
                         });
                     }
@@ -739,7 +888,7 @@ fn advance(
                 if ran.layer == 0
                     && let Some(skeleton) = skeleton
                     && let Some(part) =
-                        carried(&clip.def, ran.span, entity, skeleton, &places, &parents)
+                        carried(clip, ran.span, entity, skeleton, &places, &parents)
                 {
                     carries = true;
                     moved.translation += part.translation * ran.weight;
@@ -761,13 +910,13 @@ fn advance(
             for (layer, state) in step.finished.drain(..) {
                 commands.trigger(AnimFinished {
                     entity,
-                    state: state_name(&def, layer, state),
+                    state: state_name(&def, layer, &state),
                 });
             }
             for (layer, state) in step.entered.drain(..) {
                 commands.trigger(AnimStateEntered {
                     entity,
-                    state: state_name(&def, layer, state),
+                    state: state_name(&def, layer, &state),
                 });
             }
         }
@@ -775,7 +924,7 @@ fn advance(
         // where the first layer is, for whoever asks
         if animator.seek.is_none()
             && let Some((duration, loops)) = machine.state_timing(&def, &known, 0)
-            && let Some(current) = machine.layers.first().and_then(|layer| layer.current)
+            && let Some(current) = machine.leaf(0)
         {
             let part = match loops {
                 true => current.phase.rem_euclid(1.0),
@@ -784,6 +933,7 @@ fn advance(
             animator.duration = duration;
             animator.time = part * duration;
         }
+        animator.note();
     }
 }
 
@@ -823,27 +973,127 @@ fn carried(
     })
 }
 
+/// A clip as a skeleton plays it.
+#[derive(Debug)]
+struct Bound {
+    binding: ClipBinding,
+    /// The clip brought over from the model it was made for, when that is built differently.
+    made: Option<Arc<AnimClipDef>>,
+    morphs: MorphBinding,
+}
+
+/// Clips brought over to other skeletons, by clip and by what the skeleton is like. Models of
+/// one kind share them.
+#[derive(Resource, Default)]
+struct Retargeted(HashMap<(AssetId<MgeClip>, u64), Arc<AnimClipDef>>);
+
+/// Whether the bones of a clip's own model are found in a skeleton, resting as they do there.
+fn same_build(source: &RetargetRig, skeleton: &MgeSkeleton) -> bool {
+    source.humanoid.iter().all(|(_, name)| {
+        let Some(theirs) = source.names.iter().position(|each| each == name) else {
+            return true;
+        };
+        let Some(ours) = skeleton.names.iter().position(|each| each == name) else {
+            return false;
+        };
+        let (theirs, ours) = (&source.rest[theirs], &skeleton.rest[ours]);
+        theirs.translation.distance(ours.translation) < 1e-4
+            && theirs.rotation.angle_between(ours.rotation) < 1e-3
+    })
+}
+
+/// A clip made for another model, turned into one for this skeleton. None when the clip plays
+/// as it is: it has no model, the model has no body, or this is a model built the same.
+fn brought_over(
+    id: AssetId<MgeClip>,
+    clip: &MgeClip,
+    skeleton: &MgeSkeleton,
+    rig: Option<&MgeRig>,
+    retargeted: &mut Retargeted,
+) -> Option<Arc<AnimClipDef>> {
+    let from = clip.rig.as_deref()?;
+    if from.humanoid.is_empty() {
+        return None;
+    }
+    if rig.is_some_and(|rig| rig.0.model == from.model) {
+        return None;
+    }
+    let source = RetargetRig::of(from)?;
+    if same_build(&source, skeleton) {
+        return None;
+    }
+    let mut target = RetargetRig {
+        names: skeleton.names.clone(),
+        parents: skeleton.parents.clone(),
+        rest: skeleton.rest.clone(),
+        humanoid: match rig {
+            Some(rig) if !rig.0.humanoid.is_empty() => rig.0.humanoid.clone(),
+            _ => guess_humanoid(&skeleton.names),
+        },
+        reference: None,
+    };
+    if target.humanoid.is_empty() {
+        return None;
+    }
+    if let Some(rig) = rig {
+        target.pose_as(&rig.0.t_pose);
+    }
+
+    let mut hasher = std::hash::DefaultHasher::new();
+    target.names.hash(&mut hasher);
+    target.parents.hash(&mut hasher);
+    target.humanoid.hash(&mut hasher);
+    for bone in target.rest.iter().chain(target.reference.iter().flatten()) {
+        let parts = [bone.translation, bone.scale];
+        for value in parts.iter().flat_map(|part| part.to_array()) {
+            value.to_bits().hash(&mut hasher);
+        }
+        for value in bone.rotation.to_array() {
+            value.to_bits().hash(&mut hasher);
+        }
+    }
+    let made = retargeted
+        .0
+        .entry((id, hasher.finish()))
+        .or_insert_with(|| Arc::new(retarget_clip(&clip.def, &source, &target)));
+    Some(made.clone())
+}
+
 #[derive(Default)]
 struct Scratch {
     infos: Vec<ClipInfo>,
     layers: PoseScratch,
     pose: Vec<BoneTransform>,
+    morph_layers: MorphScratch,
+    morphs: Vec<Option<f32>>,
 }
 
 fn pose(
     clips: Res<Assets<MgeClip>>,
-    mut animators: Query<(Ref<MgeAnimator>, &mut MgeSkeleton)>,
+    mut animators: Query<(
+        Ref<MgeAnimator>,
+        &mut MgeSkeleton,
+        &mut MgePose,
+        Option<&MgeRig>,
+    )>,
     mut transforms: Query<&mut Transform>,
+    mut morphed: Query<&mut MorphWeights>,
+    mut retargeted: ResMut<Retargeted>,
     mut scratch: Local<Scratch>,
 ) {
     let scratch = &mut *scratch;
-    for (animator, mut skeleton) in &mut animators {
+    for (animator, mut skeleton, mut posed, rig) in &mut animators {
         let (Some(def), Some(machine)) = (&animator.def, &animator.machine) else {
             continue;
         };
         // what is kept here is no change of the skeleton, the bones found anew are
         let mut fresh = animator.is_changed() || skeleton.is_changed();
         let skeleton = skeleton.bypass_change_detection();
+        // clips are bound anew when the game changes its mind about bringing them over
+        if skeleton.retarget != animator.retarget {
+            skeleton.retarget = animator.retarget;
+            skeleton.clips.clear();
+        }
         if skeleton.masked != Some(animator.revision) {
             skeleton.masks = layer_masks(def, &skeleton.names, &skeleton.parents);
             skeleton.masked = Some(animator.revision);
@@ -855,11 +1105,22 @@ fn pose(
                 continue;
             }
             let Some(clip) = clips.get(id) else { continue };
-            let binding = ClipBinding::new(&clip.def, &skeleton.names);
+            let made = match animator.retarget {
+                true => brought_over(id, clip, skeleton, rig, &mut retargeted),
+                false => None,
+            };
+            let played = made.as_deref().unwrap_or(&clip.def);
+            let binding = ClipBinding::new(played, &skeleton.names);
             for bone in binding.bones.iter().flatten() {
                 skeleton.moved[*bone] = true;
             }
-            skeleton.clips.insert(id, binding);
+            let morphs = MorphBinding::new(played, &skeleton.morph_names);
+            let bound = Bound {
+                binding,
+                made,
+                morphs,
+            };
+            skeleton.clips.insert(id, bound);
             fresh = true;
         }
         // an animator that did not move since has its bones where they belong
@@ -870,7 +1131,12 @@ fn pose(
         let bound = &skeleton.clips;
         let clip = |index: u32| {
             let handle = animator.clips.get(index as usize)?;
-            Some((&clips.get(handle)?.def, bound.get(&handle.id())?))
+            let bound = bound.get(&handle.id())?;
+            let def = match &bound.made {
+                Some(made) => &**made,
+                None => &clips.get(handle)?.def,
+            };
+            Some((def, &bound.binding))
         };
         pose_layers(
             def,
@@ -882,6 +1148,7 @@ fn pose(
             &mut scratch.layers,
             &mut scratch.pose,
         );
+        posed.local.clone_from(&scratch.pose);
 
         for (index, bone) in scratch.pose.iter().enumerate() {
             if !skeleton.moved[index] {
@@ -893,6 +1160,55 @@ fn pose(
                     rotation: bone.rotation,
                     scale: bone.scale,
                 });
+            }
+        }
+
+        // the shapes of the meshes, where a clip or the game has a say
+        let wanted = !animator.morphs.is_empty()
+            || skeleton.morph_driven.contains(&true)
+            || bound.values().any(|bound| !bound.morphs.is_empty());
+        if skeleton.morph_names.is_empty() || !wanted {
+            continue;
+        }
+        let shapes = |index: u32| {
+            let handle = animator.clips.get(index as usize)?;
+            let bound = bound.get(&handle.id())?;
+            let def = match &bound.made {
+                Some(made) => &**made,
+                None => &clips.get(handle)?.def,
+            };
+            Some((def, &bound.morphs))
+        };
+        morph_layers(
+            def,
+            machine,
+            &scratch.infos,
+            &shapes,
+            skeleton.morph_names.len(),
+            &mut scratch.morph_layers,
+            &mut scratch.morphs,
+        );
+        for (name, weight) in &animator.morphs {
+            for (slot, (_, target)) in skeleton.morph_names.iter().enumerate() {
+                if target == name {
+                    scratch.morphs[slot] = Some(*weight);
+                }
+            }
+        }
+        for (slot, weight) in scratch.morphs.iter().enumerate() {
+            // a target nobody weighs any longer goes back to nothing, once
+            let weight = match (weight, skeleton.morph_driven[slot]) {
+                (Some(weight), _) => *weight,
+                (None, true) => 0.0,
+                (None, false) => continue,
+            };
+            skeleton.morph_driven[slot] = scratch.morphs[slot].is_some();
+            let (node, at) = skeleton.morph_slots[slot];
+            let Ok(mut weights) = morphed.get_mut(skeleton.morph_nodes[node]) else {
+                continue;
+            };
+            if weights.weights().get(at).is_some_and(|now| *now != weight) {
+                weights.weights_mut()[at] = weight;
             }
         }
     }

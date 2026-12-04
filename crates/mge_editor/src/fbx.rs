@@ -3,15 +3,19 @@
 use std::{collections::HashMap, path::Path};
 
 use bevy::math::{Mat4, Quat, Vec3};
-use mge_format::{AnimClipDef, BoneTrackDef, RotChannel, Vec3Channel};
+use mge_format::{
+    AnimClipDef, BoneTrackDef, Interp, RotChannel, ScalarCurve, ScalarKey, Vec3Channel,
+};
 
 use crate::{
-    glb_write::{Image, Imported, Material, Mesh, Node, Part, Skin, mime_of},
+    glb_write::{Image, Imported, Material, Mesh, Node, Part, Skin, Target, mime_of},
     project::Result,
 };
 
 /// Difference up to which a key counts as the rest pose.
 const SAME: f32 = 1e-5;
+/// Targets a mesh may have, what bevy can weigh.
+const MAX_TARGETS: usize = 256;
 
 fn vec3(value: &ufbx::Vec3) -> Vec3 {
     Vec3::new(value.x as f32, value.y as f32, value.z as f32)
@@ -218,15 +222,40 @@ pub fn read(path: &Path) -> Result<Imported> {
                 clip.tracks.push(track);
             }
         }
+        // the shapes of meshes, a weight per frame
+        let frames = (clip.duration * clip.frame_rate).ceil().max(1.0) as usize;
+        let step = clip.duration / frames as f32;
+        for node in &scene.nodes {
+            let known = nodes.get(&node.element.typed_id);
+            let (Some(at), Some(mesh)) = (known, &node.mesh) else {
+                continue;
+            };
+            for channel in channels(mesh) {
+                let values: Vec<f32> = (0..=frames)
+                    .map(|frame| {
+                        let time = stack.time_begin + (frame as f32 * step) as f64;
+                        ufbx::evaluate_blend_weight(&stack.anim, channel, time) as f32
+                    })
+                    .collect();
+                // a shape that stays as the model has it needs no track
+                let rest = channel.weight as f32;
+                if values.iter().all(|value| (value - rest).abs() < SAME) {
+                    continue;
+                }
+                let name = &model.nodes[*at].name;
+                clip.morph_mut(name, &channel.element.name).weight = weights(&values, step);
+            }
+        }
         // a take that moves nothing, like the pose a character is bound in
-        if clip.tracks.is_empty() {
+        if clip.tracks.is_empty() && clip.morphs.is_empty() {
             continue;
         }
         let name = match &*stack.element.name {
             // downloads name their one take after the site, not the motion
             _ if single && !file_name.is_empty() => file_name.clone(),
             "" => format!("clip{index}"),
-            name => name.to_owned(),
+            // blender puts the armature in front, "Armature|Walk"
+            name => name.rsplit('|').next().unwrap_or(name).to_owned(),
         };
         model.clips.push((name, clip));
     }
@@ -293,6 +322,33 @@ fn picture(texture: &ufbx::Texture, folder: &Path) -> Option<Vec<u8>> {
     None
 }
 
+/// The shapes a mesh can blend into, those without a shape left out. No more than bevy takes.
+fn channels(mesh: &ufbx::Mesh) -> impl Iterator<Item = &ufbx::BlendChannel> {
+    mesh.blend_deformers
+        .iter()
+        .flat_map(|deformer| deformer.channels.iter())
+        .map(|channel| &**channel)
+        .filter(|channel| channel.target_shape.is_some())
+        .take(MAX_TARGETS)
+}
+
+/// A weight per frame as a curve, keys on a straight line between their neighbours left out.
+fn weights(values: &[f32], step: f32) -> ScalarCurve {
+    let mut keys: Vec<ScalarKey> = Vec::new();
+    for (frame, value) in values.iter().enumerate() {
+        let last = frame + 1 == values.len();
+        let flat = frame > 0
+            && !last
+            && ((values[frame - 1] + values[frame + 1]) * 0.5 - value).abs() < SAME;
+        if !flat {
+            let mut key = ScalarKey::new(frame as f32 * step, *value);
+            key.interp = Interp::Linear;
+            keys.push(key);
+        }
+    }
+    ScalarCurve { keys }
+}
+
 /// Triangles of a mesh by material, and what it is bound to.
 fn convert(
     mesh: &ufbx::Mesh,
@@ -326,8 +382,24 @@ fn convert(
     let has_uvs = mesh.vertex_uv.exists;
     let mut out = Mesh {
         name: mesh.element.name.to_string(),
-        parts: Vec::new(),
+        ..Default::default()
     };
+    // one target per channel, the shape it is at when fully on
+    let shapes: Vec<&ufbx::BlendShape> = channels(mesh)
+        .filter_map(|channel| {
+            out.target_names.push(channel.element.name.to_string());
+            out.target_weights.push(channel.weight as f32);
+            channel.target_shape.as_deref()
+        })
+        .collect();
+    // what each shape adds, by vertex of the mesh
+    let offsets: Vec<HashMap<u32, usize>> = shapes
+        .iter()
+        .map(|shape| {
+            let vertices = shape.offset_vertices.iter().copied();
+            vertices.enumerate().map(|(at, vertex)| (vertex, at)).collect()
+        })
+        .collect();
     let mut corners: Vec<u32> = Vec::new();
     for source in &mesh.material_parts {
         let mut part = Part {
@@ -339,6 +411,7 @@ fn convert(
         };
         // corners that share position, normal and uv become one vertex
         let mut seen: HashMap<(u32, u32, u32), u32> = HashMap::new();
+        part.targets.resize_with(shapes.len(), Target::default);
         for face in &source.face_indices {
             let Some(face) = mesh.faces.get(*face as usize).copied() else {
                 continue;
@@ -380,6 +453,18 @@ fn convert(
                     let (joints, weights) = influences(deformer, vertex, &cluster_joint);
                     part.joints.push(joints);
                     part.weights.push(weights);
+                }
+                for ((shape, offsets), target) in
+                    shapes.iter().zip(&offsets).zip(&mut part.targets)
+                {
+                    let at = offsets.get(&vertex).copied();
+                    let moved = at.and_then(|at| shape.position_offsets.get(at));
+                    target.positions.push(moved.map_or([0.0; 3], |by| vec3(by).to_array()));
+                    if has_normals && shape.normal_offsets.len() == shape.position_offsets.len()
+                    {
+                        let turned = at.and_then(|at| shape.normal_offsets.get(at));
+                        target.normals.push(turned.map_or([0.0; 3], |by| vec3(by).to_array()));
+                    }
                 }
                 seen.insert(key, index);
                 part.indices.push(index);
@@ -462,6 +547,149 @@ mod tests {
             .unwrap()
             .bounding_box();
         assert_eq!(bounds.max, [1.0, 2.0, 0.0]);
+    }
+
+    /// A cube out of blender: "smile" goes 0, 1, 0.5 within a second, "frown" stays at 0.25.
+    #[test]
+    fn blend_shapes_of_a_file_become_targets_and_curves() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/face.fbx");
+        let model = read(&file).unwrap();
+        let mesh = &model.meshes[0];
+        assert_eq!(mesh.target_names, ["smile", "frown"]);
+        assert_eq!(mesh.target_weights, [0.0, 0.25]);
+        for part in &mesh.parts {
+            assert_eq!(part.targets.len(), 2);
+            assert_eq!(part.targets[0].positions.len(), part.positions.len());
+        }
+
+        let (_, clip) = &model.clips[0];
+        // the shape that stands still has no track
+        assert_eq!(clip.morphs.len(), 1);
+        let smile = clip.morph("Face", "smile").unwrap();
+        let at = |time| mge_anim::eval(&smile.weight, time).unwrap();
+        assert!(at(0.0).abs() < 1e-3);
+        assert!((at(0.5) - 1.0).abs() < 1e-3, "{}", at(0.5));
+        assert!((at(1.0) - 0.5).abs() < 1e-3, "{}", at(1.0));
+    }
+
+    /// Prints what a file of your own becomes, to look at by hand.
+    ///
+    /// `MGE_FBX=/path/to.fbx cargo test -p mge_editor fbx::tests::look -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn look_at_a_file() {
+        let file = std::env::var("MGE_FBX").expect("MGE_FBX names the file");
+        let model = read(Path::new(&file)).unwrap();
+        let world = |mut node: usize| {
+            let mut matrix = Mat4::IDENTITY;
+            loop {
+                let at = &model.nodes[node];
+                matrix =
+                    Mat4::from_scale_rotation_translation(at.scale, at.rotation, at.translation)
+                        * matrix;
+                match at.parent {
+                    Some(parent) => node = parent,
+                    None => return matrix,
+                }
+            }
+        };
+        println!(
+            "{} nodes, {} meshes, {} skins, {} materials, {} images",
+            model.nodes.len(),
+            model.meshes.len(),
+            model.skins.len(),
+            model.materials.len(),
+            model.images.len()
+        );
+        for (index, node) in model.nodes.iter().enumerate().take(8) {
+            println!(
+                "  node {index} {:?} parent {:?} t {:.3} s {:.3} mesh {:?} skin {:?}",
+                node.name, node.parent, node.translation, node.scale, node.mesh, node.skin
+            );
+        }
+        for mesh in &model.meshes {
+            if !mesh.target_names.is_empty() {
+                println!(
+                    "  mesh {:?} blends into {:?}, at rest {:?}",
+                    mesh.name, mesh.target_names, mesh.target_weights
+                );
+            }
+        }
+        for (name, clip) in &model.clips {
+            println!(
+                "  clip {name:?} {:.2}s, {} tracks, {} shapes",
+                clip.duration,
+                clip.tracks.len(),
+                clip.morphs.len()
+            );
+        }
+        let odd = model
+            .nodes
+            .iter()
+            .filter(|node| !node.scale.abs_diff_eq(Vec3::ONE, 1e-3))
+            .count();
+        println!("  {odd} nodes with a scale that is not one");
+        for (index, node) in model.nodes.iter().enumerate() {
+            let (Some(mesh), Some(skin)) = (node.mesh, node.skin) else {
+                continue;
+            };
+            let skin = &model.skins[skin];
+            let joints: Vec<Mat4> = skin
+                .joints
+                .iter()
+                .zip(&skin.inverse_binds)
+                .map(|(joint, inverse)| world(*joint) * *inverse)
+                .collect();
+            let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
+            let (mut bind_low, mut bind_high) = (Vec3::MAX, Vec3::MIN);
+            let mut worst = 0.0f32;
+            let mut count = 0;
+            for part in &model.meshes[mesh].parts {
+                for (at, position) in part.positions.iter().enumerate() {
+                    let position = Vec3::from_array(*position);
+                    let mut skinned = Vec3::ZERO;
+                    for slot in 0..4 {
+                        let joint = joints[part.joints[at][slot] as usize];
+                        skinned += joint.transform_point3(position) * part.weights[at][slot];
+                    }
+                    low = low.min(skinned);
+                    high = high.max(skinned);
+                    bind_low = bind_low.min(position);
+                    bind_high = bind_high.max(position);
+                    worst = worst.max(skinned.distance(position));
+                    count += 1;
+                }
+            }
+            println!(
+                "  mesh node {index}: {count} vertices, {} joints, stored {bind_low:.3}..{bind_high:.3}, \
+                 skinned at rest {low:.3}..{high:.3}, rest moves a vertex by up to {worst:.4}",
+                skin.joints.len()
+            );
+        }
+        for (name, clip) in &model.clips {
+            let keys: usize = clip.tracks.iter().map(|track| mge_anim::key_times(track).len()).sum();
+            println!(
+                "  clip {name:?}: {:.3}s at {} fps, {} tracks, {keys} keys",
+                clip.duration,
+                clip.frame_rate,
+                clip.tracks.len()
+            );
+            for track in clip.tracks.iter().take(3) {
+                if let Vec3Channel::Sampled(keys) = &track.translation {
+                    let low = keys.iter().fold(Vec3::MAX, |low, key| low.min(key.1));
+                    let high = keys.iter().fold(Vec3::MIN, |high, key| high.max(key.1));
+                    println!("    {} moves within {low:.3}..{high:.3}", track.bone);
+                }
+            }
+        }
+        let bytes = glb_write::write(&model);
+        let (document, _, _) = gltf::import_slice(&bytes).unwrap();
+        println!(
+            "  glb of {} bytes reads back with {} nodes and {} skins",
+            bytes.len(),
+            document.nodes().len(),
+            document.skins().len()
+        );
     }
 
     #[test]

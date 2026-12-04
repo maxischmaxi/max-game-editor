@@ -46,6 +46,33 @@ fn plain(name: &str) -> (Option<Side>, String) {
     (side, words.concat())
 }
 
+const FINGERS: [(&str, &str); 6] = [
+    ("thumb", "thumb"),
+    ("index", "index"),
+    ("middle", "middle"),
+    ("ring", "ring"),
+    ("pinky", "pinky"),
+    ("little", "pinky"),
+];
+
+/// What a bone that is no body part goes by in any skeleton: its side and its plain name,
+/// with the joints of fingers named one way. "mixamorig:LeftHandIndex1" and "index_01_l"
+/// are both "l index 1".
+pub(crate) fn extra_name(name: &str) -> String {
+    let (side, plain) = plain(name);
+    let side = match side {
+        Some(Side::Left) => "l",
+        Some(Side::Right) => "r",
+        None => "",
+    };
+    let base = plain.trim_end_matches(|letter: char| letter.is_ascii_digit());
+    let finger = FINGERS.iter().find(|(known, _)| base.ends_with(known));
+    match (finger, plain[base.len()..].parse::<u32>()) {
+        (Some((_, finger)), Ok(joint)) => format!("{side} {finger} {joint}"),
+        _ => format!("{side} {plain}"),
+    }
+}
+
 const HIPS: [&str; 3] = ["hips", "hip", "pelvis"];
 /// Names of the parts a body has twice, the left one of each.
 const SIDED: [(HumanBone, &[&str]); 8] = [
@@ -135,6 +162,16 @@ mod tests {
             .iter()
             .find(|(each, _)| *each == part)
             .map(|(_, name)| name.as_str())
+    }
+
+    #[test]
+    fn fingers_go_by_one_name() {
+        assert_eq!(extra_name("mixamorig:LeftHandIndex1"), "l index 1");
+        assert_eq!(extra_name("index_01_l"), "l index 1");
+        assert_eq!(extra_name("f_pinky.02.R"), "r pinky 2");
+        assert_eq!(extra_name("RightHandLittle2"), "r pinky 2");
+        assert_eq!(extra_name("mixamorig1:LeftForeArmRoll"), "l forearmroll");
+        assert_ne!(extra_name("LeftHandRing1"), extra_name("RightHandRing1"));
     }
 
     #[test]

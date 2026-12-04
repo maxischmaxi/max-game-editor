@@ -12,6 +12,7 @@ use mge_format::{
 };
 
 use crate::anim::MgeAnimator;
+use crate::ik::MgeRig;
 use crate::assets::{Deps, MgeMap, MgeMaterial, MgePrefab, MgeWorld, color_of};
 use crate::components::*;
 use crate::dof::MgeDepthOfField;
@@ -164,6 +165,14 @@ impl Spawner<'_, '_> {
             }
             for component in &def.components {
                 self.insert_component(entity, component, deps, depth);
+            }
+            // what the editor set up for the skeleton goes with the animator
+            let rig = def.components.iter().find_map(|component| match component {
+                ComponentDef::Model(model) => deps.rigs.get(&model.source),
+                _ => None,
+            });
+            if let Some(rig) = rig {
+                self.commands.entity(entity).insert(MgeRig(rig.clone()));
             }
         }
     }
@@ -505,6 +514,7 @@ fn merge_deps(base: &Deps, extra: &Deps) -> Deps {
         colliders: merge(&base.colliders, &extra.colliders),
         lods: merge(&base.lods, &extra.lods),
         animators: merge(&base.animators, &extra.animators),
+        rigs: merge(&base.rigs, &extra.rigs),
     }
 }
 

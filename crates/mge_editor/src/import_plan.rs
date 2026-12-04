@@ -109,6 +109,8 @@ pub struct Item {
     /// Why it is imported like this, or why it is left out.
     pub reason: String,
     pub enabled: bool,
+    /// What a motion capture file says and how it comes in.
+    pub motion: Option<(crate::bvh::Look, crate::bvh::Options)>,
 }
 
 /// Textures that describe one surface.
@@ -304,6 +306,7 @@ pub fn plan(picked: &[PathBuf], project: &Project) -> Plan {
             target: String::new(),
             reason: String::new(),
             enabled: true,
+            motion: None,
         };
         if model_parts.contains(file) {
             item.kind = if is_image(&ext) {
@@ -429,6 +432,9 @@ pub fn plan(picked: &[PathBuf], project: &Project) -> Plan {
                         .into_owned();
                     item.target = format!("assets/models/{stem}.glb");
                     item.reason = "Motion capture, read as an animation".to_owned();
+                    item.motion = crate::bvh::look(file)
+                        .ok()
+                        .map(|look| (look, crate::bvh::Options::default()));
                 }
                 "wesl" | "wgsl" => {
                     item.kind = Kind::Shader;

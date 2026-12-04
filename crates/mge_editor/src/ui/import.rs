@@ -65,8 +65,53 @@ fn table(ui: &mut egui::Ui, salt: (&str, usize), plan: &mut Plan, set: Option<us
                 }
                 ui.weak(&item.reason);
                 ui.end_row();
+                if let Some((look, options)) = item.motion.as_mut().filter(|_| item.enabled) {
+                    ui.push_id((index, "motion"), |ui| motion(ui, *look, options));
+                    ui.end_row();
+                }
             }
         });
+}
+
+/// What a motion capture file leaves open: its unit, where it starts and how dense it is.
+fn motion(ui: &mut egui::Ui, look: crate::bvh::Look, options: &mut crate::bvh::Options) {
+    use crate::bvh::{UNIT_NAMES, UNITS};
+    ui.horizontal(|ui| {
+        ui.add_space(20.0);
+        let named = |unit: f32| {
+            let at = UNITS.iter().position(|known| *known == unit);
+            at.map_or("?", |at| UNIT_NAMES[at])
+        };
+        let picked = match options.unit {
+            Some(unit) => named(unit).to_owned(),
+            None => format!("{} (guessed)", named(look.unit)),
+        };
+        egui::ComboBox::from_id_salt("unit")
+            .selected_text(picked)
+            .show_ui(ui, |ui| {
+                let guess = format!("{} (guessed)", named(look.unit));
+                ui.selectable_value(&mut options.unit, None, guess);
+                for (unit, name) in UNITS.into_iter().zip(UNIT_NAMES) {
+                    ui.selectable_value(&mut options.unit, Some(unit), name);
+                }
+            })
+            .response
+            .on_hover_text("Unit the file is in, it does not name one");
+        ui.checkbox(&mut options.at_origin, "start at the origin")
+            .on_hover_text("Moves the take so its root starts above the origin");
+        let mut rate = options.frame_rate.unwrap_or(look.frame_rate);
+        let drag = egui::DragValue::new(&mut rate)
+            .range(1.0..=look.frame_rate.max(1.0))
+            .speed(1.0)
+            .suffix(" fps");
+        let changed = ui
+            .add(drag)
+            .on_hover_text(format!("The file has {} frames a second", look.frame_rate))
+            .changed();
+        if changed {
+            options.frame_rate = (rate < look.frame_rate).then_some(rate.round());
+        }
+    });
 }
 
 /// Everything between the title and the buttons.

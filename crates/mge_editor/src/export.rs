@@ -2,7 +2,7 @@
 //! the raw files they reference.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Component, Path, PathBuf},
     sync::{
@@ -13,12 +13,13 @@ use std::{
 
 use bevy::prelude::*;
 use mge_format::{
-    AnimClipDef, AnimatorDef, AssetRef, Document, LodAssetDef, MaterialDef, PrefabDef, References,
-    StandardMaterialDef,
+    AnimClipDef, AnimatorDef, AssetRef, ComponentDef, Document, LodAssetDef, MaterialDef,
+    PrefabDef, References, RigDef, StandardMaterialDef,
 };
 use mge_runtime::texture::{TEXTURE_EXTENSION, bake_texture};
 
 use crate::{
+    gltf_anim,
     project::{self, Project, Result, gltf_uris, same_file},
     state::Editor,
 };
@@ -164,6 +165,28 @@ impl Exporter<'_> {
 }
 
 /// Exports the project as it is in memory, saved or not.
+/// The rig of the model a clip was made for, with its bones and its body parts, guessed from
+/// the names of the bones when nobody named them. None when the model is no skeleton with body
+/// parts or cannot be read.
+fn rig_of(project: &Project, model: &AssetRef) -> Option<RigDef> {
+    let path = RigDef::path_for(model);
+    let open = project.rigs.iter().find(|doc| doc.path == path);
+    let mut rig = match open {
+        Some(doc) => doc.def.clone(),
+        None => fs::read(project.root.join(path.as_str()))
+            .ok()
+            .and_then(|bytes| RigDef::decode(&bytes).ok())
+            .unwrap_or_else(|| RigDef::new(model.clone(), 0)),
+    };
+    let file = project.root.join(model.as_str());
+    rig.skeleton = gltf_anim::rig_bones(&file, rig.scene).ok()?;
+    if rig.humanoid.is_empty() {
+        let names: Vec<String> = rig.skeleton.iter().map(|bone| bone.name.clone()).collect();
+        rig.humanoid = mge_anim::guess_humanoid(&names);
+    }
+    (!rig.humanoid.is_empty()).then_some(rig)
+}
+
 pub fn export(project: &Project, target: &Path) -> Result<ExportReport> {
     fs::create_dir_all(target)?;
     if same_file(&project.root, target) {
@@ -231,14 +254,64 @@ pub fn export(project: &Project, target: &Path) -> Result<ExportReport> {
         clips.extend(def.clips.iter().map(|clip| clip.path.clone()));
         exporter.document(path, def)?;
     }
+    // a clip says which model it was made for when that model has body parts, so a game can
+    // play it on another one
+    let mut rigs: BTreeMap<AssetRef, RigDef> = BTreeMap::new();
     for path in &clips {
         let open = project.clips.iter().find(|doc| doc.path == *path);
         let Some(mut def) = exporter.stored::<AnimClipDef>(open.map(|doc| &doc.def), path) else {
             continue;
         };
-        // which model a clip was made for only matters to the editor
-        def.model = None;
+        if let Some(model) = def.model.take() {
+            let at = RigDef::path_for(&model);
+            if !rigs.contains_key(&at)
+                && let Some(rig) = rig_of(project, &model)
+            {
+                rigs.insert(at.clone(), rig);
+            }
+            if rigs.contains_key(&at) {
+                def.model = Some(model);
+            }
+        }
         exporter.document(path, def)?;
+    }
+
+    // an animated model brings what its skeleton means, for the chains a game reaches with
+    let mut rigged = BTreeSet::new();
+    for doc in project.maps.iter().chain(&project.prefabs) {
+        for entity in &doc.def.entities {
+            let animated = entity
+                .components
+                .iter()
+                .any(|component| matches!(component, ComponentDef::Animator(_)));
+            let model = entity.components.iter().find_map(|component| match component {
+                ComponentDef::Model(model) => Some(&model.source),
+                _ => None,
+            });
+            if let (true, Some(model)) = (animated, model) {
+                rigged.insert(RigDef::path_for(model));
+            }
+        }
+    }
+    for path in &rigged {
+        if rigs.contains_key(path) {
+            continue;
+        }
+        let open = project.rigs.iter().find(|doc| doc.path == *path);
+        // most models have none
+        if open.is_none() && !project.root.join(path.as_str()).is_file() {
+            continue;
+        }
+        if let Some(mut def) = exporter.stored::<RigDef>(open.map(|doc| &doc.def), path) {
+            let model = project.root.join(def.model.as_str());
+            if let Ok(bones) = gltf_anim::rig_bones(&model, def.scene) {
+                def.skeleton = bones;
+            }
+            rigs.insert(path.clone(), def);
+        }
+    }
+    for (path, def) in rigs {
+        exporter.document(&path, def)?;
     }
 
     // text gltf files bring their buffers and textures along
@@ -382,18 +455,53 @@ mod tests {
             name: name.to_owned(),
             path: AssetRef::new(format!("assets/anims/{name}.anim.ron")),
         };
-        let def = AnimatorDef::of_clips(vec![named("walk"), named("idle"), named("gone")]);
+        // a clip of a model with a body keeps saying whose it is, to play on other bodies
+        let mut run = AnimClipDef::new(2.0);
+        run.model = Some(AssetRef::new("assets/walker.gltf"));
+        fs::write(root.join("assets/anims/run.anim.ron"), run.to_ron().unwrap()).unwrap();
+        let walker = r#"{"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "Hips", "children": [1]}, {"name": "Spine"}]}"#;
+        fs::write(root.join("assets/walker.gltf"), walker).unwrap();
+        let def = AnimatorDef::of_clips(vec![
+            named("walk"),
+            named("idle"),
+            named("gone"),
+            named("run"),
+        ]);
         let animator = AssetRef::new("assets/anims/hero.animator.ron");
         fs::write(root.join(animator.as_str()), def.to_ron().unwrap()).unwrap();
         let component = ComponentDef::Animator(AnimatorRefDef {
             asset: animator.clone(),
         });
-        editor.add_entity("hero", None, vec![component]);
+        // the model of the hero has a rig, the one of the crate has none
+        let model = |file: &str| {
+            ComponentDef::Model(mge_format::ModelDef {
+                source: AssetRef::new(file),
+                scene: 0,
+            })
+        };
+        let mut rig = RigDef::new(AssetRef::new("assets/hero.glb"), 0);
+        rig.ik_chains
+            .push(mge_format::IkChainDef::new("arm", "hand", 2));
+        fs::write(root.join("assets/hero.rig.ron"), rig.to_ron().unwrap()).unwrap();
+        fs::write(root.join("assets/hero.glb"), b"glb").unwrap();
+        fs::write(root.join("assets/crate.glb"), b"glb").unwrap();
+        fs::write(root.join("assets/crate.rig.ron"), rig.to_ron().unwrap()).unwrap();
+        editor.add_entity("hero", None, vec![model("assets/hero.glb"), component.clone()]);
+        editor.add_entity("crate", None, vec![model("assets/crate.glb")]);
+        editor.add_entity("ghost", None, vec![model("assets/ghost.glb"), component]);
 
         let report = export(&editor.project, &target).unwrap();
-        assert_eq!(report.missing, ["assets/anims/gone.anim.ron"]);
+        assert_eq!(
+            report.missing,
+            ["assets/anims/gone.anim.ron", "assets/ghost.glb"]
+        );
+        let exported = RigDef::from_bytes(&fs::read(target.join("assets/hero.rig.bin")).unwrap());
+        assert_eq!(exported.unwrap().ik_chains, rig.ik_chains);
+        // a rig is only of use next to an animator
+        assert!(!target.join("assets/crate.rig.bin").exists());
+        assert!(!target.join("assets/ghost.rig.bin").exists());
         assert!(!target.join("assets/anims/unused.anim.bin").exists());
-        assert!(!target.join("assets/hero.glb").exists());
 
         let read = |file: &str| fs::read(target.join(file)).unwrap();
         let exported = AnimatorDef::from_bytes(&read("assets/anims/hero.animator.bin")).unwrap();
@@ -402,6 +510,11 @@ mod tests {
         assert_eq!((walk.duration, walk.model), (1.0, None));
         let idle = AnimClipDef::from_bytes(&read("assets/anims/idle.anim.bin")).unwrap();
         assert_eq!(idle.duration, 3.0);
+        let run = AnimClipDef::from_bytes(&read("assets/anims/run.anim.bin")).unwrap();
+        assert_eq!(run.model, Some(AssetRef::new("assets/walker.gltf")));
+        let walker = RigDef::from_bytes(&read("assets/walker.rig.bin")).unwrap();
+        assert_eq!(walker.skeleton.len(), 2);
+        assert_eq!(walker.human(mge_format::HumanBone::Hips), Some("Hips"));
         let _ = fs::remove_dir_all(&base);
     }
 

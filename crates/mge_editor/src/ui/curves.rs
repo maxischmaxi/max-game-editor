@@ -12,6 +12,7 @@ use mge_anim::{
 use mge_format::{BoneTrackDef, Interp, ScalarKey, TangentMode};
 
 use crate::{
+    anim::{curve_track_of, on_curve_track},
     state::Editor,
     theme::{self, icon},
 };
@@ -217,9 +218,10 @@ fn picked(keys: &[CurveKey], id: CurveId, time: f32) -> bool {
 /// The curve view of the timeline.
 pub fn curves(ui: &mut egui::Ui, editor: &mut Editor, duration: f32, frame_rate: f32) {
     let track_index = editor.curve_track();
-    let track: Option<BoneTrackDef> = track_index
-        .and_then(|index| editor.clip().and_then(|clip| clip.tracks.get(index)))
-        .cloned();
+    let track: Option<BoneTrackDef> =
+        track_index.and_then(|index| curve_track_of(editor.clip()?, index));
+    // a shape has one curve, its weight
+    let shape = editor.anim.selected.is_none() && editor.anim.shape.is_some();
     toolbar(ui, editor, track.as_ref());
     ui.add_space(4.0);
 
@@ -238,9 +240,10 @@ pub fn curves(ui: &mut egui::Ui, editor: &mut Editor, duration: f32, frame_rate:
             Pos2::new(area.left(), area.top() + RULER + index as f32 * ROW),
             Vec2::new(NAMES - 6.0, ROW),
         );
-        if row.bottom() > area.bottom() {
+        if row.bottom() > area.bottom() || (shape && index > 0) {
             break;
         }
+        let label = if shape { "Weight" } else { *label };
         let there = track
             .as_ref()
             .is_some_and(|track| curve_of(track, CurveId::ALL[index]).is_some());
@@ -277,7 +280,7 @@ pub fn curves(ui: &mut egui::Ui, editor: &mut Editor, duration: f32, frame_rate:
     painter.rect_filled(plot, 0.0, theme::BG);
     painter.rect_filled(ruler, 0.0, theme::SURFACE);
 
-    let bone = editor.anim.selected.unwrap_or(usize::MAX);
+    let bone = editor.anim.selected.or(track_index).unwrap_or(usize::MAX);
     let mut view = match editor.anim.curve_view {
         Some((of, view)) if of == bone => view,
         _ => fit(track.as_ref(), &editor.anim.curve_shown, duration),
@@ -365,8 +368,10 @@ pub fn curves(ui: &mut egui::Ui, editor: &mut Editor, duration: f32, frame_rate:
     }
 
     let Some((track_index, track)) = track_index.zip(track) else {
-        let text = if editor.anim.selected.is_none() {
-            "Select a bone to see its curves."
+        let text = if shape {
+            "This shape has no keys in the clip. Double click its row in the keys to set one."
+        } else if editor.anim.selected.is_none() {
+            "Select a bone or a shape to see its curves."
         } else {
             "This bone has no keys in the clip. Pose it or press K to set one."
         };
@@ -473,9 +478,9 @@ pub fn curves(ui: &mut egui::Ui, editor: &mut Editor, duration: f32, frame_rate:
                     let slope = (-by.y / map.per_unit()) / (across / map.per_second());
                     let (key, out, slope) = (*key, *out, slope / unit(key.0));
                     editor.change_clip(|clip| {
-                        if let Some(track) = clip.tracks.get_mut(track_index) {
-                            set_tangent(track, key, out, slope);
-                        }
+                        on_curve_track(clip, track_index, |track| {
+                            set_tangent(track, key, out, slope)
+                        });
                     });
                 }
             }
@@ -492,10 +497,10 @@ pub fn curves(ui: &mut egui::Ui, editor: &mut Editor, duration: f32, frame_rate:
                     let time = frames.clamp(-first, (duration - last).max(-first));
                     let value = -by.y / map.per_unit();
                     editor.change_clip(|clip| {
-                        if let Some(track) = clip.tracks.get_mut(track_index) {
+                        on_curve_track(clip, track_index, |track| {
                             *track = (**origin).clone();
                             shift_curve_keys(track, keys, time, |id| value / unit(id));
-                        }
+                        });
                     });
                     editor.anim.curve_keys = keys.iter().map(|(id, at)| (*id, at + time)).collect();
                 }

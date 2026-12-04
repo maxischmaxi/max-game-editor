@@ -227,6 +227,27 @@ fn status_bar(ui: &mut egui::Ui, editor: &mut Editor) {
             theme::TEXT_WEAK,
         ));
 
+        if let Some(conversion) = &editor.conversion {
+            theme::divider(ui);
+            ui.spinner();
+            let at = (conversion.done + 1).min(conversion.total);
+            let text = if conversion.cancelled() {
+                format!("Finishing {}", conversion.current)
+            } else {
+                format!("Converting {at} of {}: {}", conversion.total, conversion.current)
+            };
+            ui.label(egui::RichText::new(text).color(theme::TEXT_WEAK));
+            let more = conversion.total > conversion.done + 1 && !conversion.cancelled();
+            if more
+                && ui
+                    .small_button("Stop")
+                    .on_hover_text("Leaves out the files that were not begun yet")
+                    .clicked()
+            {
+                conversion.cancel();
+            }
+        }
+
         // remember when the last message arrived to fade it out later
         let id = egui::Id::new("status message");
         let now = ui.input(|input| input.time);
@@ -424,6 +445,7 @@ fn pressed_letter(keys: &ButtonInput<KeyCode>, letters: &ButtonInput<Key>) -> Op
         (KeyCode::KeyV, 'v'),
         (KeyCode::KeyD, 'd'),
         (KeyCode::KeyC, 'c'),
+        (KeyCode::KeyA, 'a'),
     ]
     .into_iter()
     .find(|(key, _)| keys.just_pressed(*key))
@@ -447,6 +469,12 @@ fn shortcuts(
             (Some('s'), _) => editor.save(),
             (Some('c'), _) if editor.workspace == Workspace::Animation => editor.copy_keys(),
             (Some('v'), _) if editor.workspace == Workspace::Animation => editor.paste_keys(),
+            (Some('a'), _) if editor.workspace == Workspace::Animation => {
+                let anim = &editor.anim;
+                if !anim.machine.focus && !anim.graph {
+                    editor.select_all_keys();
+                }
+            }
             _ if editor.staging() => {}
             // a hovered color field copies and pastes its color
             (Some('c' | 'v'), _) if over_color => {}
@@ -487,7 +515,10 @@ fn shortcuts(
         if keys.just_pressed(KeyCode::Space) {
             editor.toggle_clip();
         }
-        if keys.just_pressed(KeyCode::Escape) {
+        if keys.just_pressed(KeyCode::Escape) && editor.anim.key_drag {
+            // a drag of keys ends where it began, what is selected stays
+            editor.anim.cancel_drag = true;
+        } else if keys.just_pressed(KeyCode::Escape) {
             let anim = &mut editor.anim;
             if anim.keys.is_empty() && anim.curve_keys.is_empty() && anim.event.is_none() {
                 anim.selected = None;
@@ -511,6 +542,26 @@ fn shortcuts(
         }
         if keys.just_pressed(KeyCode::KeyK) {
             editor.key_bone();
+        }
+        // the playhead: a frame, a key, an end
+        let (left, right) = (KeyCode::ArrowLeft, KeyCode::ArrowRight);
+        if keys.just_pressed(KeyCode::ArrowDown) || (shift && keys.just_pressed(left)) {
+            editor.step_key(false);
+        } else if keys.just_pressed(KeyCode::ArrowUp) || (shift && keys.just_pressed(right)) {
+            editor.step_key(true);
+        } else if keys.just_pressed(left) {
+            editor.step_frame(-1);
+        } else if keys.just_pressed(right) {
+            editor.step_frame(1);
+        }
+        if keys.just_pressed(KeyCode::Home) {
+            editor.anim.playing = false;
+            editor.seek_clip(0.0);
+        }
+        if keys.just_pressed(KeyCode::End) {
+            let end = editor.clip().map_or(0.0, |clip| clip.duration);
+            editor.anim.playing = false;
+            editor.seek_clip(end);
         }
     } else if editor.staging() {
         if keys.just_pressed(KeyCode::Delete)
@@ -1419,7 +1470,21 @@ mod tests {
         editor.anim.selected = Some(1);
         editor.add_ik_chain();
         assert!(editor.ik_chain().is_some());
+        // two meshes with a shape of the same name
+        editor.anim.shapes = ["face", "brows"]
+            .into_iter()
+            .map(|mesh| crate::anim::Shape {
+                mesh: mesh.to_owned(),
+                target: "smile".to_owned(),
+                rest: 0.0,
+            })
+            .collect();
+        editor.key_morph("face", "smile", 0.5);
         editor.anim.show_body = true;
+        // a branch in the history of the rig
+        editor.set_human(mge_format::HumanBone::Hips, "hips");
+        editor.undo();
+        editor.set_human(mge_format::HumanBone::Hips, "spine");
         editor.anim.keys = vec![(0, 0.0)];
         editor.add_event(0.5);
         editor.set_root_motion(mge_format::RootMotionMode::Planar, None);
@@ -1436,6 +1501,25 @@ mod tests {
             ui.push_id("timeline", |ui| timeline::timeline(ui, &mut editor));
         });
         assert!(found.is_empty(), "{found:#?}");
+
+        // the keys zoomed in, filtered to nothing, and with the file gone
+        editor.anim.view = Some((0.2, 0.4));
+        editor.anim.in_frames = true;
+        for (filter, disk) in [
+            ("", crate::project::Disk::Changed),
+            ("no such bone", crate::project::Disk::Gone),
+        ] {
+            editor.anim.track_filter = filter.to_owned();
+            let open = editor.anim.open.unwrap();
+            editor.project.clips[open].disk = disk;
+            let found = clashes(&ctx, |ui| {
+                ui.push_id("timeline", |ui| timeline::timeline(ui, &mut editor));
+            });
+            assert!(found.is_empty(), "{found:#?}");
+        }
+        editor.anim.track_filter.clear();
+        let open = editor.anim.open.unwrap();
+        editor.project.clips[open].disk = crate::project::Disk::Same;
 
         // the curve view, with a key selected so its handles are drawn
         editor.convert_to_curves(true);
@@ -1504,11 +1588,29 @@ mod tests {
             (0, Some(Picked::Transition(0))),
             (1, None),
         ] {
-            editor.anim.machine.layer = layer;
+            editor.show_layer(layer);
             editor.anim.machine.picked = picked;
             let found = clashes(&ctx, |ui| anim_graph::graph(ui, &mut editor));
             assert!(found.is_empty(), "{picked:?}: {found:#?}");
         }
+
+        // a machine in a machine: the way down, its states and what is picked in it
+        editor.show_layer(0);
+        editor.group_states(&[0, 1]);
+        editor.enter_machine(0);
+        editor.toggle_exit(0);
+        editor.group_states(&[1]);
+        assert_eq!(editor.graph_level().unwrap().states.len(), 2);
+        for picked in [None, Some(Picked::State(0)), Some(Picked::State(1))] {
+            editor.anim.machine.picked = picked;
+            let found = clashes(&ctx, |ui| anim_graph::graph(ui, &mut editor));
+            assert!(found.is_empty(), "in a machine, {picked:?}: {found:#?}");
+        }
+        editor.enter_machine(1);
+        assert_eq!(editor.anim.machine.path, [0, 1]);
+        editor.anim.machine.picked = Some(Picked::State(0));
+        let found = clashes(&ctx, |ui| anim_graph::graph(ui, &mut editor));
+        assert!(found.is_empty(), "two machines deep: {found:#?}");
         std::fs::remove_dir_all(&root).unwrap();
         assert!(found.is_empty(), "{found:#?}");
     }

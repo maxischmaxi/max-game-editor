@@ -17,7 +17,7 @@ use crate::{
     history::{Edit, ProjectEdit, ProjectHistory},
     import_plan::Plan,
     lod::LodState,
-    project::{MapDoc, Project},
+    project::{Disk, MapDoc, Project},
     settings::Settings,
     terraform::Terraform,
     workspace::Workspace,
@@ -127,6 +127,8 @@ pub struct Editor {
     pub thumbnails: crate::thumbnails::Thumbnails,
     /// Import waiting for the user to confirm it.
     pub import_plan: Option<Plan>,
+    /// Models of an import that a thread is still converting.
+    pub conversion: Option<crate::import::Conversion>,
     pub export_requested: bool,
     /// Way out of the project the user asked for.
     pub leave: Option<Leave>,
@@ -409,6 +411,7 @@ impl Editor {
             browser: Default::default(),
             thumbnails: Default::default(),
             import_plan: None,
+            conversion: None,
             export_requested: false,
             leave: None,
             leave_confirmed: false,
@@ -536,7 +539,7 @@ impl Editor {
                 let base = file
                     .rsplit_once('/')
                     .map_or(file.as_str(), |(_, base)| base);
-                let stem = base.rsplit_once('.').map_or(base, |(stem, _)| stem);
+                let stem = crate::project::split_file_name(base).0;
                 project.assets.contains(file).then(|| stem.to_owned())
             }
             RenameTarget::Layer(index) => self
@@ -788,6 +791,9 @@ impl Editor {
             if self.anim.machine.focus {
                 return self.animator_doc().is_some_and(|doc| doc.can_undo());
             }
+            if self.anim.rig_focus {
+                return self.rig_doc().is_some_and(|doc| doc.history.can_undo());
+            }
             return self.clip_doc().is_some_and(|doc| doc.can_undo());
         }
         self.map().history.can_undo() || self.project_history.undo_stamp().is_some()
@@ -803,6 +809,9 @@ impl Editor {
         if self.workspace == Workspace::Animation {
             if self.anim.machine.focus {
                 return self.animator_doc().is_some_and(|doc| doc.can_redo());
+            }
+            if self.anim.rig_focus {
+                return self.rig_doc().is_some_and(|doc| doc.history.can_redo());
             }
             return self.clip_doc().is_some_and(|doc| doc.can_redo());
         }
@@ -831,6 +840,12 @@ impl Editor {
                     doc.undo();
                 }
                 self.anim.machine.picked = None;
+                return;
+            }
+            if self.anim.rig_focus {
+                if let Some(doc) = self.rig_doc_mut() {
+                    doc.undo();
+                }
                 return;
             }
             if let Some(doc) = self.clip_doc_mut() {
@@ -876,6 +891,12 @@ impl Editor {
                     doc.redo();
                 }
                 self.anim.machine.picked = None;
+                return;
+            }
+            if self.anim.rig_focus {
+                if let Some(doc) = self.rig_doc_mut() {
+                    doc.redo();
+                }
                 return;
             }
             if let Some(doc) = self.clip_doc_mut() {
@@ -1468,6 +1489,14 @@ impl Editor {
             Ok(()) => "saved".to_owned(),
             Err(error) => format!("save failed: {error}"),
         };
+        let held = |doc: &&crate::project::ClipDoc| doc.dirty && matches!(doc.disk, Disk::Changed | Disk::Broken);
+        let held = self.project.clips.iter().filter(held).count();
+        if held > 0 {
+            self.status = format!(
+                "could not save {held} clip(s): their files were changed outside the editor, \
+                 choose in the Animation tab which one stays"
+            );
+        }
     }
 }
 

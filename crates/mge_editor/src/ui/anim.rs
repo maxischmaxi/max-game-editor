@@ -231,9 +231,11 @@ pub fn inspector(ui: &mut egui::Ui, editor: &mut Editor) {
     }
 
     root_motion(ui, editor);
+    shapes(ui, editor);
     event(ui, editor);
     ik(ui, editor);
     body(ui, editor);
+    rig_history(ui, editor);
 
     theme::section(ui, "Bone");
     let Some(bone) = editor
@@ -309,8 +311,19 @@ fn body(ui: &mut egui::Ui, editor: &mut Editor) {
         ))
         .on_hover_text(
             "A clip of another model is brought over by the parts both have: right click it \
-                 in the clip list. Both models have to rest in the same pose.",
+                 in the clip list. Models that do not rest in a T pose need theirs noted first.",
         );
+        if theme::icon_button(
+            ui,
+            icon::PERSON_ARMS_SPREAD,
+            "Note the T pose of this model: arms to the sides, legs down",
+        )
+        .clicked()
+        {
+            editor.make_t_pose();
+        }
+        ui.toggle_value(&mut editor.anim.t_pose_edit, "Edit")
+            .on_hover_text("Show the T pose and turn its bones with the rotate tool");
         if theme::icon_button(
             ui,
             icon::MAGIC_WAND,
@@ -357,6 +370,44 @@ fn body(ui: &mut egui::Ui, editor: &mut Editor) {
     }
 }
 
+/// The steps the rig went through. A change made after going back starts a branch,
+/// what was taken back stays in the list.
+fn rig_history(ui: &mut egui::Ui, editor: &mut Editor) {
+    let Some(doc) = editor.rig_doc() else { return };
+    if doc.history.len() < 2 {
+        return;
+    }
+    theme::section(ui, "Rig history");
+    let current = doc.history.current();
+    let rows: Vec<(usize, usize, String)> = doc
+        .history
+        .rows()
+        .into_iter()
+        .map(|(index, depth)| (index, depth, doc.history.step(index).label.clone()))
+        .collect();
+    let mut wanted = None;
+    for (index, depth, label) in &rows {
+        let glyph = match (*index == current, *depth > 0) {
+            (true, _) => icon::CARET_RIGHT,
+            (false, true) => icon::GIT_BRANCH,
+            (false, false) => icon::DOT_OUTLINE,
+        };
+        ui.push_id(("rig step", *index), |ui| {
+            let row = theme::list_row(ui, *index == current, *depth, glyph, label);
+            if row.on_hover_text("Go to this state of the rig").clicked() {
+                wanted = Some(*index);
+            }
+        });
+    }
+    if let Some(step) = wanted {
+        if let Some(doc) = editor.rig_doc_mut() {
+            doc.jump(step);
+        }
+        editor.anim.machine.focus = false;
+        editor.anim.rig_focus = true;
+    }
+}
+
 fn ik(ui: &mut egui::Ui, editor: &mut Editor) {
     if editor.anim.bones.is_empty() {
         return;
@@ -367,6 +418,14 @@ fn ik(ui: &mut egui::Ui, editor: &mut Editor) {
         theme::switch(ui, &mut editor.anim.ik);
         ui.label("Move chain ends by IK")
             .on_hover_text("Moving the end of a chain turns the bones above it to follow.");
+    });
+    ui.horizontal(|ui| {
+        theme::switch(ui, &mut editor.anim.ik_preview);
+        ui.label("Only show the pose")
+            .on_hover_text("Moving a chain end shows the pose without a key. Key it once it fits.");
+        if editor.ik_preview().is_some() && ui.button("Key").clicked() {
+            editor.key_ik_preview();
+        }
     });
     let chains = editor
         .rig()
@@ -421,16 +480,24 @@ fn ik(ui: &mut egui::Ui, editor: &mut Editor) {
                     });
                 edited.pole = (!pole.is_empty()).then_some(pole);
             });
+            row(ui, "weight", |ui| {
+                ui.add(egui::Slider::new(&mut edited.weight, 0.0..=1.0))
+                    .on_hover_text("How much of a target the chain takes on in the game at most");
+            });
+            row(ui, "turn end", |ui| {
+                ui.checkbox(&mut edited.rotate_tip, "")
+                    .on_hover_text("The end faces the way a target does, when the target says so");
+            });
             row(ui, "", |ui| gone = ui.button("Delete chain").clicked());
         });
         if gone {
-            editor.edit_rig(|rig| {
+            editor.edit_rig("Delete IK chain", false, |rig| {
                 rig.ik_chains.remove(index);
             });
             return;
         }
         if edited != *chain && !edited.name.is_empty() {
-            editor.edit_rig(|rig| rig.ik_chains[index] = edited);
+            editor.edit_rig("Change IK chain", true, |rig| rig.ik_chains[index] = edited);
         }
     }
     let free =
@@ -442,6 +509,48 @@ fn ik(ui: &mut egui::Ui, editor: &mut Editor) {
     if add.clicked() {
         editor.add_ik_chain();
     }
+}
+
+/// One slider per shape the staged model blends into, a change keys it at the playhead.
+fn shapes(ui: &mut egui::Ui, editor: &mut Editor) {
+    if editor.anim.shapes.is_empty() || editor.clip().is_none() {
+        return;
+    }
+    theme::section(ui, "Shapes");
+    let shapes = editor.anim.shapes.clone();
+    let several = shapes.iter().any(|shape| shape.mesh != shapes[0].mesh);
+    grid(ui, "shapes", |ui| {
+        for (index, shape) in shapes.iter().enumerate() {
+            let name = match several {
+                true => format!("{} · {}", shape.mesh, shape.target),
+                false => shape.target.clone(),
+            };
+            row(ui, &name, |ui| {
+                ui.push_id(("shape", index), |ui| {
+                    let keyed = editor.morph_keyed(&shape.mesh, &shape.target);
+                    let before = editor.shape_now(shape);
+                    let mut weight = before;
+                    ui.add(egui::Slider::new(&mut weight, 0.0..=1.0));
+                    if weight != before {
+                        editor.key_morph(&shape.mesh, &shape.target, weight);
+                    }
+                    let hint = match keyed {
+                        true => "Take the key of this shape here away",
+                        false => "Key this shape here",
+                    };
+                    let key = ui
+                        .selectable_label(keyed, icon::DIAMOND)
+                        .on_hover_text(hint);
+                    if key.clicked() {
+                        match keyed {
+                            true => editor.unkey_morph(&shape.mesh, &shape.target),
+                            false => editor.key_morph(&shape.mesh, &shape.target, before),
+                        }
+                    }
+                });
+            });
+        }
+    });
 }
 
 fn root_motion(ui: &mut egui::Ui, editor: &mut Editor) {

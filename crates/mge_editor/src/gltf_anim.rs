@@ -6,7 +6,9 @@ use bevy::math::{Quat, Vec3};
 use gltf::animation::Interpolation;
 use gltf::animation::util::ReadOutputs;
 use mge_anim::{BoneTransform, RetargetRig};
-use mge_format::{AnimClipDef, AssetRef, RotChannel, Vec3Channel};
+use mge_format::{
+    AnimClipDef, AssetRef, Interp, RigBone, RotChannel, ScalarCurve, ScalarKey, Vec3Channel,
+};
 
 use crate::project::Result;
 
@@ -19,6 +21,29 @@ const STEP: f32 = 1e-4;
 fn bone_name(node: &gltf::Node) -> String {
     node.name()
         .map_or_else(|| format!("GltfNode{}", node.index()), str::to_owned)
+}
+
+/// Names of the morph targets of a mesh, as bevy names them: those the file gives in
+/// `extras.targetNames`, `target_2` for one without.
+pub fn target_names(mesh: &gltf::Mesh) -> Vec<String> {
+    let targets = mesh
+        .primitives()
+        .map(|primitive| primitive.morph_targets().len())
+        .max()
+        .unwrap_or(0)
+        .max(mesh.weights().map_or(0, <[f32]>::len));
+    let given: Vec<String> = mesh
+        .extras()
+        .as_deref()
+        .and_then(|extras| serde_json::from_str::<serde_json::Value>(extras.get()).ok())
+        .and_then(|extras| serde_json::from_value(extras.get("targetNames")?.clone()).ok())
+        .unwrap_or_default();
+    (0..targets)
+        .map(|target| match given.get(target) {
+            Some(name) => name.clone(),
+            None => format!("target_{target}"),
+        })
+        .collect()
 }
 
 /// Middle values of a cubic spline, which stores a tangent before and after each.
@@ -69,8 +94,40 @@ pub fn clips(file: &Path, model: &AssetRef) -> Result<Vec<(String, AnimClipDef)>
             let Some(&end) = times.last() else {
                 continue;
             };
+            let outputs = reader.read_outputs();
+            if let Some(ReadOutputs::MorphTargetWeights(outputs)) = outputs {
+                let Some(mesh) = node.mesh() else { continue };
+                let names = target_names(&mesh);
+                if names.is_empty() {
+                    continue;
+                }
+                // a row of weights per key, three rows for a spline
+                let rows: Vec<f32> = outputs.into_f32().collect();
+                let rows: Vec<&[f32]> = values(rows.chunks(names.len()), interpolation);
+                let interp = match interpolation {
+                    Interpolation::Step => Interp::Step,
+                    _ => Interp::Linear,
+                };
+                for (target, name) in names.iter().enumerate() {
+                    let rest = mesh.weights().and_then(|weights| weights.get(target));
+                    let rest = rest.copied().unwrap_or(0.0);
+                    let weight = |row: &&[f32]| row.get(target).copied().unwrap_or(rest);
+                    if rows.iter().all(|row| (weight(row) - rest).abs() <= SAME) {
+                        continue;
+                    }
+                    let keys = times.iter().zip(&rows).map(|(&time, row)| ScalarKey {
+                        interp,
+                        ..ScalarKey::new(time, weight(row))
+                    });
+                    clip.morph_mut(&bone_name(&node), name).weight = ScalarCurve {
+                        keys: keys.collect(),
+                    };
+                }
+                clip.duration = clip.duration.max(end);
+                continue;
+            }
             let track = clip.track_mut(&bone_name(&node));
-            match reader.read_outputs() {
+            match outputs {
                 Some(ReadOutputs::Translations(outputs)) => {
                     let outputs = values(outputs.map(Vec3::from), interpolation);
                     let rest = Vec3::from(rest_translation);
@@ -105,13 +162,12 @@ pub fn clips(file: &Path, model: &AssetRef) -> Result<Vec<(String, AnimClipDef)>
                         track.rotation = RotChannel::Sampled(keys(&times, outputs, interpolation));
                     }
                 }
-                // morph targets are not animated
                 Some(ReadOutputs::MorphTargetWeights(_)) | None => continue,
             }
             clip.duration = clip.duration.max(end);
         }
         clip.tracks.retain(|track| !track.is_rest());
-        if clip.tracks.is_empty() || clip.duration <= 0.0 {
+        if (clip.tracks.is_empty() && clip.morphs.is_empty()) || clip.duration <= 0.0 {
             continue;
         }
         let name = animation
@@ -151,6 +207,21 @@ pub fn skeleton(file: &Path, scene: u32) -> Result<RetargetRig> {
         open.extend(below.into_iter().rev().map(|child| (child, Some(index))));
     }
     Ok(rig)
+}
+
+/// The bones of a model as its rig file keeps them, for games that play clips of other models.
+pub fn rig_bones(file: &Path, scene: u32) -> Result<Vec<RigBone>> {
+    let rig = skeleton(file, scene)?;
+    let bones = rig.names.into_iter().zip(rig.parents).zip(rig.rest);
+    Ok(bones
+        .map(|((name, parent), rest)| RigBone {
+            name,
+            parent: parent.map(|parent| parent as u32),
+            translation: rest.translation,
+            rotation: rest.rotation,
+            scale: rest.scale,
+        })
+        .collect())
 }
 
 /// A name that is safe as part of a file name.
@@ -268,6 +339,56 @@ mod tests {
         assert!(keys[1].0 > 0.99 && keys[1].0 < 1.0);
         // stored on the other side of the sphere
         assert!(keys[2].1.dot(keys[1].1) > 0.0);
+    }
+
+    #[test]
+    fn the_weights_of_morph_targets_become_a_curve_each() {
+        let dir = std::env::temp_dir().join(format!("mge_gltf_anim_face_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // times 0, 1 · three weights per key, the last one stays · a triangle
+        let mut buffer = floats(&[0.0, 1.0]);
+        buffer.extend(floats(&[0.0, 0.25, 0.0, 1.0, 0.5, 0.0]));
+        buffer.extend(floats(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]));
+        std::fs::write(dir.join("face.bin"), &buffer).unwrap();
+        let gltf = r#"{
+            "asset": {"version": "2.0"},
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "face", "mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 2},
+                "targets": [{"POSITION": 2}, {"POSITION": 2}, {"POSITION": 2}]}],
+                "extras": {"targetNames": ["smile"]}}],
+            "buffers": [{"uri": "face.bin", "byteLength": 68}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 8},
+                {"buffer": 0, "byteOffset": 8, "byteLength": 24},
+                {"buffer": 0, "byteOffset": 32, "byteLength": 36}
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR",
+                 "min": [0], "max": [1]},
+                {"bufferView": 1, "componentType": 5126, "count": 6, "type": "SCALAR"},
+                {"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC3",
+                 "min": [0, 0, 0], "max": [1, 1, 0]}
+            ],
+            "animations": [{"name": "talk", "samplers": [{"input": 0, "output": 1}],
+                "channels": [{"sampler": 0, "target": {"node": 0, "path": "weights"}}]}]
+        }"#;
+        let file = dir.join("face.gltf");
+        std::fs::write(&file, gltf).unwrap();
+
+        let clips = clips(&file, &AssetRef::new("face.gltf")).unwrap();
+        let (name, talk) = &clips[0];
+        assert_eq!(name, "talk");
+        assert_eq!(talk.duration, 1.0);
+        assert!(talk.tracks.is_empty());
+        // the target that stays where the mesh has it is left out
+        assert_eq!(talk.morphs.len(), 2);
+        let smile = &talk.morph("face", "smile").unwrap().weight;
+        assert_eq!(smile.keys.len(), 2);
+        assert_eq!((smile.keys[1].t, smile.keys[1].v), (1.0, 1.0));
+        assert_eq!(smile.keys[1].interp, Interp::Linear);
+        let other = &talk.morph("face", "target_1").unwrap().weight;
+        assert_eq!((other.keys[0].v, other.keys[1].v), (0.25, 0.5));
     }
 
     #[test]

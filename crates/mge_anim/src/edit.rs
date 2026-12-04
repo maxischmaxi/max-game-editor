@@ -144,6 +144,26 @@ pub fn key_rotation(track: &mut BoneTrackDef, t: f32, value: Quat) {
     }
 }
 
+/// Moves the keys of a curve at the first time of every pair to the second one.
+pub fn move_scalar_keys(curve: &mut ScalarCurve, moves: &[(f32, f32)]) {
+    retime(&mut curve.keys, moves);
+    update_tangents(curve);
+}
+
+/// Takes the keys of a curve at these times away.
+pub fn drop_scalar_keys(curve: &mut ScalarCurve, times: &[f32]) {
+    drop_keys(&mut curve.keys, times);
+    update_tangents(curve);
+}
+
+/// Puts a key into a curve, in place of the one at its time.
+pub fn put_scalar_key(curve: &mut ScalarCurve, key: ScalarKey) {
+    drop_keys(&mut curve.keys, &[key.t]);
+    let at = curve.keys.partition_point(|other| other.t < key.t);
+    curve.keys.insert(at, key);
+    update_tangents(curve);
+}
+
 /// Moves the keys at the first time of every pair to the second one.
 pub fn move_keys(track: &mut BoneTrackDef, moves: &[(f32, f32)]) {
     for channel in [&mut track.translation, &mut track.scale] {

@@ -8,17 +8,21 @@ use bevy::{
         TransformGizmoSystems,
     },
     gltf::GltfAssetLabel,
-    mesh::skinning::SkinnedMesh,
+    mesh::{morph::MorphWeights, skinning::SkinnedMesh},
     prelude::*,
     window::PrimaryWindow,
     world_serialization::{WorldAssetRoot, WorldInstanceReady},
 };
 use mge_anim::{
     BoneTransform, ClipBinding, CurveId, CurveKey, FIT_ANGLE, FIT_DISTANCE, KeyValues, RetargetRig,
-    SAME_TIME, clip_time, curve_of_mut, guess_humanoid, ik_chain, key_rotation, key_scale,
-    key_translation, reduce_curve, retarget_clip, sample_clip, sample_track, solve_ik, world_pose,
+    SAME_TIME, clip_time, curve_of_mut, guess_humanoid, ik_chain, key_rotation, key_scale, key_times,
+    eval, key_translation, reduce_curve, retarget_clip, sample_clip, sample_track, solve_ik,
+    world_pose,
 };
-use mge_format::{AnimClipDef, AssetRef, HumanBone, IkChainDef, Interp, RigDef, TangentMode};
+use mge_format::{
+    AnimClipDef, AssetRef, BoneTrackDef, HumanBone, IkChainDef, Interp, MorphTrackDef, RigDef,
+    ScalarKey, TangentMode, Vec3Channel,
+};
 use mge_runtime::paths::resolve;
 
 use crate::{
@@ -26,7 +30,7 @@ use crate::{
     camera::ViewportCamera,
     gltf_anim,
     preview::{GizmoProxy, project_root},
-    project::{self, ClipDoc},
+    project::{self, ClipDoc, Disk, RigDoc},
     state::Editor,
     workspace::{self, Workspace},
 };
@@ -61,14 +65,20 @@ pub struct AnimState {
     pub speed: f32,
     /// Bones of the staged model, parents before their children. Empty until it is loaded.
     pub bones: Vec<Bone>,
+    /// Shapes the meshes of the staged model blend into.
+    pub shapes: Vec<Shape>,
     pub selected: Option<usize>,
     pub show_bones: bool,
     pub show_model: bool,
     pub load_failed: bool,
-    /// Selected keys: index of their track and their time.
+    /// Selected keys: index of their track and their time. Shapes count from [`MORPH`].
     pub keys: Vec<(usize, f32)>,
     /// Copied keys: their bone, how far after the first one they are, and their values.
     pub copied: Vec<(String, f32, KeyValues)>,
+    /// Copied keys of shapes: mesh and target, how far after the first one, and the key.
+    pub copied_shapes: Vec<(String, String, f32, ScalarKey)>,
+    /// Mesh and target of the shape the curve view shows while no bone is selected.
+    pub shape: Option<(String, String)>,
     /// The timeline shows the curves of the selected bone instead of all keys.
     pub graph: bool,
     /// Selected keys of those curves.
@@ -83,8 +93,27 @@ pub struct AnimState {
     pub machine: MachineState,
     /// Moving the end of an ik chain turns the bones above it.
     pub ik: bool,
+    /// The rig was changed last, undo and redo go through its history.
+    pub rig_focus: bool,
     /// The inspector lists the body parts of the model.
     pub show_body: bool,
+    /// The stage shows the T pose of the rig and the rotate tool turns its bones.
+    pub t_pose_edit: bool,
+    /// Moving a chain end by ik shows the pose and sets no keys.
+    pub ik_preview: bool,
+    pub preview: Option<IkPreview>,
+    /// The time span the dopesheet shows, the whole clip without one.
+    pub view: Option<(f32, f32)>,
+    /// The dopesheet keeps the playhead in view while the clip plays.
+    pub follow: bool,
+    /// The ruler counts frames, not seconds.
+    pub in_frames: bool,
+    /// Only bones with this in their name have a row in the dopesheet.
+    pub track_filter: String,
+    /// Keys or an event are dragged in the dopesheet right now.
+    pub key_drag: bool,
+    /// Escape was pressed during such a drag, the dopesheet takes it back.
+    pub cancel_drag: bool,
     bounds: Option<(Vec3, Vec3)>,
 }
 
@@ -98,12 +127,15 @@ impl Default for AnimState {
             playing: false,
             speed: 1.0,
             bones: Vec::new(),
+            shapes: Vec::new(),
             selected: None,
             show_bones: true,
             show_model: true,
             load_failed: false,
             keys: Vec::new(),
             copied: Vec::new(),
+            copied_shapes: Vec::new(),
+            shape: None,
             graph: false,
             curve_keys: Vec::new(),
             curve_shown: [true; 9],
@@ -111,7 +143,17 @@ impl Default for AnimState {
             event: None,
             machine: MachineState::default(),
             ik: true,
+            rig_focus: false,
             show_body: false,
+            t_pose_edit: false,
+            ik_preview: false,
+            preview: None,
+            view: None,
+            follow: true,
+            in_frames: false,
+            track_filter: String::new(),
+            key_drag: false,
+            cancel_drag: false,
             bounds: None,
         }
     }
@@ -126,6 +168,7 @@ impl AnimState {
 
     fn unstage(&mut self) {
         self.bones.clear();
+        self.shapes.clear();
         self.selected = None;
         self.bounds = None;
         self.load_failed = false;
@@ -146,10 +189,95 @@ impl Editor {
         self.project.clips.get_mut(self.anim.open?)
     }
 
+    /// How much of a shape the open clip shows at the playhead, what the model rests at
+    /// when the clip has no say.
+    pub fn shape_now(&self, shape: &Shape) -> f32 {
+        let Some(clip) = self.clip() else {
+            return shape.rest;
+        };
+        let track = clip
+            .morph(&shape.mesh, &shape.target)
+            .or_else(|| clip.morph("", &shape.target));
+        track
+            .and_then(|track| eval(&track.weight, clip_time(clip, self.anim.time)))
+            .unwrap_or(shape.rest)
+    }
+
+    /// Whether the open clip has a key for a shape at the playhead.
+    pub fn morph_keyed(&self, mesh: &str, target: &str) -> bool {
+        let time = self.clip_frame(self.anim.time);
+        self.clip()
+            .and_then(|clip| clip.morph(mesh, target))
+            .is_some_and(|track| {
+                let keys = &track.weight.keys;
+                keys.iter().any(|key| (key.t - time).abs() < SAME_TIME)
+            })
+    }
+
+    /// Keys how much of a shape shows at the playhead.
+    pub fn key_morph(&mut self, mesh: &str, target: &str, weight: f32) {
+        if self.clip().is_none() || !weight.is_finite() {
+            return;
+        }
+        let time = self.clip_frame(self.anim.time);
+        self.edit_clip(true, |clip| {
+            let keys = &mut clip.morph_mut(mesh, target).weight.keys;
+            match keys.iter_mut().find(|key| (key.t - time).abs() < SAME_TIME) {
+                Some(key) => key.v = weight,
+                None => {
+                    let at = keys.partition_point(|key| key.t < time);
+                    let mut key = ScalarKey::new(time, weight);
+                    key.interp = Interp::Linear;
+                    keys.insert(at, key);
+                }
+            }
+        });
+    }
+
+    /// Keys a shape at a time with what it shows there, and selects the key.
+    pub fn key_morph_at(&mut self, mesh: &str, target: &str, time: f32) {
+        let Some(clip) = self.clip() else { return };
+        let time = self.clip_frame(time);
+        let shapes = &self.anim.shapes;
+        let rest = shapes
+            .iter()
+            .find(|shape| shape.mesh == mesh && shape.target == target)
+            .map_or(0.0, |shape| shape.rest);
+        let track = clip.morph(mesh, target);
+        let weight = track
+            .and_then(|track| eval(&track.weight, time))
+            .unwrap_or(rest);
+        let mut key = ScalarKey::new(time, weight);
+        key.interp = Interp::Linear;
+        let mut at = None;
+        self.edit_clip(false, |clip| {
+            mge_anim::put_scalar_key(&mut clip.morph_mut(mesh, target).weight, key);
+            let found = |track: &MorphTrackDef| track.mesh == mesh && track.target == target;
+            at = clip.morphs.iter().position(found);
+        });
+        if let Some(at) = at {
+            self.anim.keys = vec![(MORPH + at, time)];
+        }
+    }
+
+    /// Takes the key of a shape at the playhead away, its track with the last one.
+    pub fn unkey_morph(&mut self, mesh: &str, target: &str) {
+        if !self.morph_keyed(mesh, target) {
+            return;
+        }
+        let time = self.clip_frame(self.anim.time);
+        self.edit_clip(false, |clip| {
+            let keys = &mut clip.morph_mut(mesh, target).weight.keys;
+            keys.retain(|key| (key.t - time).abs() >= SAME_TIME);
+            clip.morphs.retain(|track| !track.weight.keys.is_empty());
+        });
+    }
+
     /// Changes the open clip as one undo step. Changes in quick succession
     /// join into one when `coalesce` is set.
     pub fn edit_clip(&mut self, coalesce: bool, change: impl FnOnce(&mut AnimClipDef)) {
         self.anim.machine.focus = false;
+        self.anim.rig_focus = false;
         if let Some(doc) = self.clip_doc_mut() {
             doc.checkpoint(coalesce);
             change(&mut doc.def);
@@ -160,6 +288,7 @@ impl Editor {
     /// Remembers the open clip before a change that takes a while, a drag.
     pub fn begin_clip_change(&mut self) {
         self.anim.machine.focus = false;
+        self.anim.rig_focus = false;
         if let Some(doc) = self.clip_doc_mut() {
             doc.checkpoint(false);
         }
@@ -179,13 +308,17 @@ impl Editor {
         }
     }
 
-    /// Index of the track the open clip has for the selected bone.
+    /// Index of the track the open clip has for the selected bone, or for the chosen shape
+    /// when there is none: those count from [`MORPH`].
     pub fn curve_track(&self) -> Option<usize> {
-        let bone = &self.anim.bones.get(self.anim.selected?)?.name;
-        self.clip()?
-            .tracks
-            .iter()
-            .position(|track| track.bone == *bone)
+        let clip = self.clip()?;
+        if let Some(selected) = self.anim.selected {
+            let bone = &self.anim.bones.get(selected)?.name;
+            return clip.tracks.iter().position(|track| track.bone == *bone);
+        }
+        let (mesh, target) = self.anim.shape.as_ref()?;
+        let found = |track: &MorphTrackDef| track.mesh == *mesh && track.target == *target;
+        Some(MORPH + clip.morphs.iter().position(found)?)
     }
 
     /// Replaces dense keys by curves, on the track of the selected bone or on all.
@@ -215,7 +348,9 @@ impl Editor {
         if keys.is_empty() {
             return;
         }
-        self.edit_clip(false, |clip| change(&mut clip.tracks[index], &keys));
+        self.edit_clip(false, |clip| {
+            on_curve_track(clip, index, |track| change(track, &keys));
+        });
     }
 
     pub fn delete_curve_keys(&mut self) {
@@ -238,7 +373,7 @@ impl Editor {
         };
         let time = self.clip_frame(time);
         self.edit_clip(false, |clip| {
-            mge_anim::insert_curve_key(&mut clip.tracks[index], id, time);
+            on_curve_track(clip, index, |track| mge_anim::insert_curve_key(track, id, time));
         });
         self.anim.curve_keys = vec![(id, time)];
     }
@@ -259,9 +394,11 @@ impl Editor {
                     mge_anim::Channel::Rotation => FIT_ANGLE,
                     _ => FIT_DISTANCE,
                 };
-                if let Some(curve) = curve_of_mut(&mut clip.tracks[index], id) {
-                    gone += reduce_curve(curve, tolerance);
-                }
+                on_curve_track(clip, index, |track| {
+                    if let Some(curve) = curve_of_mut(track, id) {
+                        gone += reduce_curve(curve, tolerance);
+                    }
+                });
             }
         });
         self.anim.curve_keys.clear();
@@ -397,7 +534,19 @@ impl Editor {
         }
     }
 
-    pub fn edit_rig(&mut self, change: impl FnOnce(&mut RigDef)) {
+    pub fn rig_doc(&self) -> Option<&RigDoc> {
+        let path = RigDef::path_for(self.anim.model.as_ref()?);
+        self.project.rigs.iter().find(|doc| doc.path == path)
+    }
+
+    pub fn rig_doc_mut(&mut self) -> Option<&mut RigDoc> {
+        let path = RigDef::path_for(self.anim.model.as_ref()?);
+        self.project.rigs.iter_mut().find(|doc| doc.path == path)
+    }
+
+    /// Changes the rig of the staged model as a step of its history, named `label`.
+    /// Changes of the same name in quick succession join into one when `coalesce` is set.
+    pub fn edit_rig(&mut self, label: &str, coalesce: bool, change: impl FnOnce(&mut RigDef)) {
         let Some(model) = self.anim.model.clone() else {
             return;
         };
@@ -405,7 +554,14 @@ impl Editor {
         let doc = &mut self.project.rigs[index];
         let before = doc.def.clone();
         change(&mut doc.def);
-        doc.dirty |= doc.def != before;
+        if doc.def == before {
+            return;
+        }
+        doc.dirty = true;
+        doc.history.record(doc.def.clone(), label, coalesce);
+        // undo takes back what was changed last
+        self.anim.machine.focus = false;
+        self.anim.rig_focus = true;
     }
 
     /// The ik chain that ends at the selected bone.
@@ -428,13 +584,9 @@ impl Editor {
         if length == 0 || self.ik_chain().is_some() {
             return;
         }
-        self.edit_rig(|rig| {
-            rig.ik_chains.push(IkChainDef {
-                name: name.clone(),
-                tip: name,
-                length,
-                pole: None,
-            });
+        self.edit_rig("Add IK chain", false, |rig| {
+            rig.ik_chains
+                .push(IkChainDef::new(name.clone(), name, length));
         });
     }
 
@@ -483,6 +635,54 @@ impl Editor {
         });
     }
 
+    /// The ik preview, as long as it is of the bone and the time that show.
+    pub fn ik_preview(&self) -> Option<&IkPreview> {
+        let preview = self.anim.preview.as_ref()?;
+        let same = Some(preview.selected) == self.anim.selected
+            && (preview.time - self.anim.time).abs() < SAME_TIME;
+        (same && !self.anim.playing).then_some(preview)
+    }
+
+    /// Shows where the ik chain of the selected bone gets to `target`, without a key.
+    pub fn ik_show(&mut self, target: Vec3) {
+        let (Some(selected), Some(turned)) = (self.anim.selected, self.ik_rotations(target))
+        else {
+            return;
+        };
+        self.anim.preview = Some(IkPreview {
+            time: self.anim.time,
+            selected,
+            turned,
+        });
+    }
+
+    /// Keys what the ik preview shows.
+    pub fn key_ik_preview(&mut self) {
+        let preview = self.ik_preview().cloned();
+        self.anim.preview = None;
+        let Some(preview) = preview else {
+            return;
+        };
+        let time = self.clip_frame(preview.time);
+        self.anim.time = time;
+        self.edit_clip(false, |clip| {
+            for (bone, rotation) in preview.turned {
+                key_rotation(clip.track_mut(&bone), time, rotation);
+            }
+        });
+    }
+
+    /// Turns a bone of the T pose, local to the bone above it.
+    pub fn turn_t_pose(&mut self, coalesce: bool, bone: &str, rotation: Quat) {
+        let name = bone.to_owned();
+        self.edit_rig("Turn T pose", coalesce, |rig| {
+            match rig.t_pose.iter_mut().find(|(each, _)| *each == name) {
+                Some(entry) => entry.1 = rotation,
+                None => rig.t_pose.push((name, rotation)),
+            }
+        });
+    }
+
     /// Rest pose of the bone a track of the open clip moves.
     fn rest_of(&self, bone: &str) -> BoneTransform {
         let bones = &self.anim.bones;
@@ -498,8 +698,211 @@ impl Editor {
             return Vec::new();
         };
         let mut keys = self.anim.keys.clone();
-        keys.retain(|(track, _)| *track < clip.tracks.len());
+        keys.retain(|(track, time)| {
+            row_keys(clip, *track)
+                .is_some_and(|keys| keys.iter().any(|key| (key - time).abs() <= SAME_TIME))
+        });
         keys
+    }
+
+    /// Forgets selected keys and the selected event when they are gone: after an undo,
+    /// a reload or a change made elsewhere.
+    pub fn prune_keys(&mut self) {
+        if !self.anim.keys.is_empty() {
+            let kept = self.picked_keys();
+            if kept.len() != self.anim.keys.len() {
+                self.anim.keys = kept;
+            }
+        }
+        let events = self.clip().map_or(0, |clip| clip.events.len());
+        self.anim.event = self.anim.event.filter(|event| *event < events);
+    }
+
+    pub fn select_all_keys(&mut self) {
+        let Some(clip) = self.clip() else { return };
+        let bones = 0..clip.tracks.len();
+        let shapes = MORPH..MORPH + clip.morphs.len();
+        let keys = bones
+            .chain(shapes)
+            .flat_map(|index| {
+                let keys = row_keys(clip, index).unwrap_or_default();
+                keys.into_iter().map(move |key| (index, key))
+            })
+            .collect();
+        self.anim.keys = keys;
+    }
+
+    /// Selects every key of one bone or shape.
+    pub fn select_track_keys(&mut self, track: usize, add: bool) {
+        let Some(times) = self.clip().and_then(|clip| row_keys(clip, track)) else {
+            return;
+        };
+        if !add {
+            self.anim.keys.clear();
+        }
+        for time in times {
+            if !self.anim.keys.contains(&(track, time)) {
+                self.anim.keys.push((track, time));
+            }
+        }
+    }
+
+    /// Moves the playhead by whole frames.
+    pub fn step_frame(&mut self, by: i32) {
+        let Some(rate) = self.clip().map(|clip| clip.frame_rate.max(1.0)) else {
+            return;
+        };
+        self.anim.playing = false;
+        let time = self.clip_frame(self.anim.time) + by as f32 / rate;
+        self.seek_clip(self.clip_frame(time));
+    }
+
+    /// Moves the playhead to the next key of any bone, or to the one before.
+    pub fn step_key(&mut self, forward: bool) {
+        let Some(clip) = self.clip() else { return };
+        let now = self.anim.time;
+        let shapes = clip.morphs.iter().flat_map(|track| &track.weight.keys);
+        let times = clip
+            .tracks
+            .iter()
+            .flat_map(key_times)
+            .chain(shapes.map(|key| key.t));
+        let target = if forward {
+            times
+                .filter(|time| *time > now + SAME_TIME)
+                .min_by(f32::total_cmp)
+        } else {
+            times
+                .filter(|time| *time < now - SAME_TIME)
+                .max_by(f32::total_cmp)
+        };
+        if let Some(target) = target {
+            self.anim.playing = false;
+            self.seek_clip(target);
+        }
+    }
+
+    /// Keys a bone with the pose it has at a time, whether it is selected or not.
+    pub fn key_bone_at(&mut self, bone: &str, time: f32) {
+        let Some(clip) = self.clip() else { return };
+        let time = self.clip_frame(time);
+        let rest = self.rest_of(bone);
+        let now = match clip.track(bone) {
+            Some(track) => sample_track(track, time, rest),
+            None => rest,
+        };
+        let name = bone.to_owned();
+        self.edit_clip(false, |clip| {
+            let track = clip.track_mut(&name);
+            key_translation(track, time, now.translation);
+            key_rotation(track, time, now.rotation);
+            key_scale(track, time, now.scale);
+        });
+        let track = self
+            .clip()
+            .and_then(|clip| clip.tracks.iter().position(|track| track.bone == bone));
+        if let Some(track) = track {
+            self.anim.keys = vec![(track, time)];
+        }
+        if let Some(index) = self.anim.bones.iter().position(|each| each.name == bone) {
+            self.anim.selected = Some(index);
+        }
+    }
+
+    /// Copies the selected keys to where they would be when moved by `by`, the copies
+    /// are selected.
+    pub fn duplicate_keys(&mut self, by: f32) {
+        let keys = self.picked_keys();
+        let Some(first) = keys.iter().map(|(_, time)| *time).min_by(f32::total_cmp) else {
+            return;
+        };
+        let by = by.max(-first);
+        if by.abs() <= SAME_TIME {
+            return;
+        }
+        let Some(clip) = self.clip() else { return };
+        let copies: Vec<(usize, f32, KeyValues)> = keys
+            .iter()
+            .filter(|(index, _)| *index < MORPH)
+            .map(|(index, time)| {
+                let track = &clip.tracks[*index];
+                let values = mge_anim::keys_at(track, *time, self.rest_of(&track.bone));
+                (*index, time + by, values)
+            })
+            .collect();
+        let shapes: Vec<(usize, ScalarKey)> = keys
+            .iter()
+            .filter_map(|(index, time)| {
+                let keys = &clip.morphs.get(index.checked_sub(MORPH)?)?.weight.keys;
+                let key = keys.iter().find(|key| (key.t - time).abs() <= SAME_TIME)?;
+                Some((*index, ScalarKey { t: time + by, ..*key }))
+            })
+            .collect();
+        self.edit_clip(false, |clip| {
+            for (index, time, values) in &copies {
+                mge_anim::paste_keys(&mut clip.tracks[*index], *time, values);
+                clip.duration = clip.duration.max(*time);
+            }
+            for (index, key) in &shapes {
+                mge_anim::put_scalar_key(&mut clip.morphs[index - MORPH].weight, *key);
+                clip.duration = clip.duration.max(key.t);
+            }
+        });
+        let copies = copies.into_iter().map(|(index, time, _)| (index, time));
+        let shapes = shapes.into_iter().map(|(index, key)| (index, key.t));
+        self.anim.keys = copies.chain(shapes).collect();
+    }
+
+    /// Looks what became of the files of the open clips. One that was written elsewhere
+    /// is read again when nothing was changed here, else the user is asked.
+    pub fn follow_clip_files(&mut self) {
+        self.project.check_clips();
+        for index in 0..self.project.clips.len() {
+            let doc = &self.project.clips[index];
+            if doc.disk != Disk::Changed || doc.dirty {
+                continue;
+            }
+            let path = doc.path.as_str().to_owned();
+            match self.project.reload_clip(index) {
+                Ok(()) => {
+                    self.status = format!("{path} was changed outside the editor, read it again");
+                }
+                Err(error) => self.status = format!("could not read {path} again: {error}"),
+            }
+        }
+        self.prune_keys();
+        let limit = self.clip().map_or(0.0, |clip| clip.duration.max(0.0));
+        self.anim.time = self.anim.time.clamp(0.0, limit);
+    }
+
+    /// Takes the file of the open clip over what was changed here.
+    pub fn reload_open_clip(&mut self) {
+        let Some(index) = self.anim.open else { return };
+        let path = self.project.clips[index].path.as_str().to_owned();
+        self.status = match self.project.reload_clip(index) {
+            Ok(()) => format!("read {path} again, undo brings back what was here"),
+            Err(error) => format!("could not read {path}: {error}"),
+        };
+        self.prune_keys();
+    }
+
+    /// Writes the open clip over its file, or anew when the file is gone.
+    pub fn rewrite_open_clip(&mut self) {
+        let Some(index) = self.anim.open else { return };
+        let path = self.project.clips[index].path.as_str().to_owned();
+        self.status = match self.project.rewrite_clip(index) {
+            Ok(()) => format!("wrote {path}"),
+            Err(error) => format!("could not write {path}: {error}"),
+        };
+    }
+
+    pub fn close_clip(&mut self) {
+        self.anim.open = None;
+        self.anim.playing = false;
+        self.anim.keys.clear();
+        self.anim.curve_keys.clear();
+        self.anim.event = None;
+        self.anim.view = None;
     }
 
     pub fn delete_keys(&mut self) {
@@ -509,9 +912,15 @@ impl Editor {
         }
         self.edit_clip(false, |clip| {
             for (track, time) in &keys {
-                mge_anim::delete_keys(&mut clip.tracks[*track], &[*time]);
+                match track.checked_sub(MORPH) {
+                    Some(shape) => {
+                        mge_anim::drop_scalar_keys(&mut clip.morphs[shape].weight, &[*time]);
+                    }
+                    None => mge_anim::delete_keys(&mut clip.tracks[*track], &[*time]),
+                }
             }
-            // tracks stay where they are, the selection goes by their index
+            // tracks of bones stay where they are, a shape without keys is left to the model
+            clip.morphs.retain(|track| !track.weight.keys.is_empty());
         });
         self.anim.keys.clear();
     }
@@ -524,24 +933,37 @@ impl Editor {
         let first = keys.iter().map(|key| key.1).fold(f32::MAX, f32::min);
         let copied: Vec<_> = keys
             .iter()
+            .filter(|(index, _)| *index < MORPH)
             .filter_map(|(index, time)| {
                 let track = &clip.tracks[*index];
                 let values = mge_anim::keys_at(track, *time, self.rest_of(&track.bone));
                 (!values.is_empty()).then(|| (track.bone.clone(), time - first, values))
             })
             .collect();
-        if !copied.is_empty() {
-            self.status = format!("copied {} key(s)", copied.len());
+        let shapes: Vec<_> = keys
+            .iter()
+            .filter_map(|(index, time)| {
+                let track = clip.morphs.get(index.checked_sub(MORPH)?)?;
+                let keys = &track.weight.keys;
+                let key = keys.iter().find(|key| (key.t - time).abs() <= SAME_TIME)?;
+                Some((track.mesh.clone(), track.target.clone(), time - first, *key))
+            })
+            .collect();
+        if !copied.is_empty() || !shapes.is_empty() {
+            self.status = format!("copied {} key(s)", copied.len() + shapes.len());
             self.anim.copied = copied;
+            self.anim.copied_shapes = shapes;
         }
     }
 
     /// Puts the copied keys at the playhead, on the bones they came from.
     pub fn paste_keys(&mut self) {
-        if self.anim.copied.is_empty() || self.clip().is_none() {
+        let nothing = self.anim.copied.is_empty() && self.anim.copied_shapes.is_empty();
+        if nothing || self.clip().is_none() {
             return;
         }
         let copied = self.anim.copied.clone();
+        let shapes = self.anim.copied_shapes.clone();
         let start = self.clip_frame(self.anim.time);
         let mut picked = Vec::new();
         self.edit_clip(false, |clip| {
@@ -551,6 +973,16 @@ impl Editor {
                 mge_anim::paste_keys(clip.track_mut(bone), time, values);
                 if let Some(index) = clip.tracks.iter().position(|track| track.bone == *bone) {
                     picked.push((index, time));
+                }
+            }
+            for (mesh, target, after, key) in &shapes {
+                let time = start + after;
+                clip.duration = clip.duration.max(time);
+                let key = ScalarKey { t: time, ..*key };
+                mge_anim::put_scalar_key(&mut clip.morph_mut(mesh, target).weight, key);
+                let found = |track: &MorphTrackDef| track.mesh == *mesh && track.target == *target;
+                if let Some(index) = clip.morphs.iter().position(found) {
+                    picked.push((MORPH + index, time));
                 }
             }
         });
@@ -577,6 +1009,16 @@ impl Editor {
                     .collect();
                 if !moves.is_empty() {
                     mge_anim::move_keys(&mut clip.tracks[index], &moves);
+                }
+            }
+            for (index, track) in clip.morphs.iter_mut().enumerate() {
+                let moves: Vec<(f32, f32)> = keys
+                    .iter()
+                    .filter(|key| key.0 == MORPH + index)
+                    .map(|key| (key.1, key.1 + by))
+                    .collect();
+                if !moves.is_empty() {
+                    mge_anim::move_scalar_keys(&mut track.weight, &moves);
                 }
             }
             let last = keys.iter().map(|key| key.1 + by).fold(0.0, f32::max);
@@ -607,7 +1049,7 @@ impl Editor {
     /// Says which bone of the staged model a body part is, an empty name forgets the part.
     pub fn set_human(&mut self, part: HumanBone, bone: &str) {
         let guessed = self.humanoid();
-        self.edit_rig(|rig| {
+        self.edit_rig("Set body part", false, |rig| {
             // what was guessed so far is kept with the change
             if rig.humanoid.is_empty() {
                 rig.humanoid = guessed;
@@ -617,6 +1059,20 @@ impl Editor {
     }
 
     /// Names the body parts by the bone names again.
+    /// Notes how the bones turn to stand in a T pose, the pose clips are brought over from.
+    pub fn make_t_pose(&mut self) {
+        let bones = &self.anim.bones;
+        let rig = RetargetRig {
+            names: bones.iter().map(|bone| bone.name.clone()).collect(),
+            parents: bones.iter().map(|bone| bone.parent).collect(),
+            rest: bones.iter().map(|bone| bone.rest).collect(),
+            humanoid: self.humanoid(),
+            reference: None,
+        };
+        let pose = rig.t_pose();
+        self.edit_rig("Make T pose", false, |rig| rig.t_pose = pose);
+    }
+
     pub fn guess_body(&mut self) {
         let names: Vec<&str> = self
             .anim
@@ -625,7 +1081,7 @@ impl Editor {
             .map(|bone| bone.name.as_str())
             .collect();
         let guessed = guess_humanoid(&names);
-        self.edit_rig(|rig| rig.humanoid = guessed);
+        self.edit_rig("Find body parts", false, |rig| rig.humanoid = guessed);
     }
 
     /// Brings a clip made for another model to the staged one, as a new clip of its own.
@@ -647,31 +1103,9 @@ impl Editor {
         let Some(model) = self.anim.model.clone() else {
             return Err("there is no model on the stage".into());
         };
-        if self.anim.bones.is_empty() {
-            return Err("the model on the stage is still loading".into());
-        }
         let index = self.project.clip(path)?;
         let clip = self.project.clips[index].def.clone();
-        let Some(from) = clip.model.clone() else {
-            return Err("the clip does not say which model it was made for".into());
-        };
-        if from == model {
-            return Err("the clip is of this model already".into());
-        }
-        let mut source = gltf_anim::skeleton(&self.project.root.join(from.as_str()), 0)?;
-        let rig = self.project.rig(&from, 0);
-        source.humanoid = self.project.rigs[rig].def.humanoid.clone();
-        if source.humanoid.is_empty() {
-            source.humanoid = guess_humanoid(&source.names);
-        }
-        let bones = &self.anim.bones;
-        let target = RetargetRig {
-            names: bones.iter().map(|bone| bone.name.clone()).collect(),
-            parents: bones.iter().map(|bone| bone.parent).collect(),
-            rest: bones.iter().map(|bone| bone.rest).collect(),
-            humanoid: self.humanoid(),
-        };
-        let mut made = retarget_clip(&clip, &source, &target);
+        let mut made = self.brought_over(&clip)?;
         let parts = made.tracks.len();
         if parts == 0 {
             return Err(
@@ -687,6 +1121,53 @@ impl Editor {
             .unwrap_or("clip");
         let index = self.project.add_clip(Some(&model), name, made)?;
         Ok((index, parts))
+    }
+
+    /// What tells two builds of the staged body apart: its bones and the parts named on it.
+    pub fn body_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.anim.bones.len().hash(&mut hasher);
+        format!("{:?}", self.humanoid()).hash(&mut hasher);
+        if let Some(rig) = self.rig_doc() {
+            format!("{:?}", rig.def.t_pose).hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    /// A clip made for another model as the staged one plays it.
+    pub fn brought_over(&mut self, clip: &AnimClipDef) -> project::Result<AnimClipDef> {
+        let Some(model) = self.anim.model.clone() else {
+            return Err("there is no model on the stage".into());
+        };
+        if self.anim.bones.is_empty() {
+            return Err("the model on the stage is still loading".into());
+        }
+        let Some(from) = clip.model.clone() else {
+            return Err("the clip does not say which model it was made for".into());
+        };
+        if from == model {
+            return Err("the clip is of this model already".into());
+        }
+        let mut source = gltf_anim::skeleton(&self.project.root.join(from.as_str()), 0)?;
+        let rig = self.project.rig(&from, 0);
+        source.humanoid = self.project.rigs[rig].def.humanoid.clone();
+        if source.humanoid.is_empty() {
+            source.humanoid = guess_humanoid(&source.names);
+        }
+        source.pose_as(&self.project.rigs[rig].def.t_pose);
+        let bones = &self.anim.bones;
+        let mut target = RetargetRig {
+            names: bones.iter().map(|bone| bone.name.clone()).collect(),
+            parents: bones.iter().map(|bone| bone.parent).collect(),
+            rest: bones.iter().map(|bone| bone.rest).collect(),
+            humanoid: self.humanoid(),
+            reference: None,
+        };
+        if let Some(rig) = self.rig_doc() {
+            target.pose_as(&rig.def.t_pose);
+        }
+        Ok(retarget_clip(clip, &source, &target))
     }
 
     /// Opens a clip of the project at its start, on the model that is staged.
@@ -732,6 +1213,7 @@ impl Editor {
             self.anim.scene = 0;
         }
         if self.anim.open != Some(index) {
+            self.anim.view = None;
             self.anim.keys.clear();
             self.anim.curve_keys.clear();
             self.anim.event = None;
@@ -775,6 +1257,68 @@ impl Editor {
     }
 }
 
+/// Where the tracks of shapes start among the rows of the timeline, after those of bones.
+pub const MORPH: usize = 1 << 20;
+
+/// Times of the keys of a row of the timeline: a bone, or a shape from [`MORPH`] on.
+pub fn row_keys(clip: &AnimClipDef, track: usize) -> Option<Vec<f32>> {
+    match track.checked_sub(MORPH) {
+        Some(shape) => {
+            let keys = &clip.morphs.get(shape)?.weight.keys;
+            Some(keys.iter().map(|key| key.t).collect())
+        }
+        None => clip.tracks.get(track).map(key_times),
+    }
+}
+
+/// The track the curve view shows: the one of a bone, or the weight of a shape as the first
+/// curve of a track that is made up for it.
+pub fn curve_track_of(clip: &AnimClipDef, index: usize) -> Option<BoneTrackDef> {
+    if index < MORPH {
+        return clip.tracks.get(index).cloned();
+    }
+    let weight = clip.morphs.get(index - MORPH)?.weight.clone();
+    let mut track = BoneTrackDef::new("");
+    track.translation = Vec3Channel::Curves([weight, default(), default()]);
+    Some(track)
+}
+
+/// Changes the track the curve view shows, see [`curve_track_of`].
+pub fn on_curve_track<R>(
+    clip: &mut AnimClipDef,
+    index: usize,
+    change: impl FnOnce(&mut BoneTrackDef) -> R,
+) -> Option<R> {
+    if index < MORPH {
+        return clip.tracks.get_mut(index).map(change);
+    }
+    let mut track = curve_track_of(clip, index)?;
+    let out = change(&mut track);
+    if let Vec3Channel::Curves([weight, ..]) = track.translation {
+        clip.morphs[index - MORPH].weight = weight;
+    }
+    Some(out)
+}
+
+/// A shape a mesh of the staged model blends into.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shape {
+    /// Node that carries the mesh.
+    pub mesh: String,
+    pub target: String,
+    /// How much of it the model shows without a clip.
+    pub rest: f32,
+}
+
+/// Rotations an ik drag came to, shown without keys.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IkPreview {
+    pub time: f32,
+    /// The bone that was moved.
+    pub selected: usize,
+    pub turned: Vec<(String, Quat)>,
+}
+
 /// The model of the animation workspace.
 #[derive(Component)]
 struct AnimStage {
@@ -785,6 +1329,8 @@ struct AnimStage {
     collected: bool,
     /// Entities of `AnimState::bones`, in the same order.
     entities: Vec<Entity>,
+    /// Node and weight of `AnimState::shapes`, in the same order.
+    shapes: Vec<(Entity, usize)>,
 }
 
 /// Lines of the bones, drawn over the model.
@@ -807,6 +1353,7 @@ pub fn plugin(app: &mut App) {
             )
                 .chain(),
         )
+        .add_systems(Update, watch_clip_files)
         .add_systems(
             PostUpdate,
             (
@@ -878,6 +1425,7 @@ fn stage(
                 ready: false,
                 collected: false,
                 entities: Vec::new(),
+            shapes: Vec::new(),
             },
             WorldAssetRoot(handle),
             Transform::default(),
@@ -909,6 +1457,8 @@ fn collect(
     skins: Query<&SkinnedMesh>,
     meshes: Query<(&GlobalTransform, Option<&Aabb>), With<Mesh3d>>,
     globals: Query<&GlobalTransform>,
+    morphed: Query<(&Name, &MorphWeights)>,
+    mesh_assets: Res<Assets<Mesh>>,
 ) {
     let Ok((root, mut stage)) = stages.single_mut() else {
         return;
@@ -957,6 +1507,28 @@ fn collect(
         editor.anim.bones = bones;
         editor.anim.selected = None;
         stage.entities = entities;
+        // the shapes go by the names a game finds them under
+        let mut shapes = Vec::new();
+        stage.shapes.clear();
+        for entity in children.iter_descendants(root) {
+            let Ok((name, weights)) = morphed.get(entity) else {
+                continue;
+            };
+            let names = weights
+                .first_mesh()
+                .and_then(|mesh| mesh_assets.get(mesh))
+                .and_then(|mesh| mesh.try_morph_target_names().ok().flatten());
+            for (slot, rest) in weights.weights().iter().enumerate() {
+                let target = names.and_then(|names| names.get(slot).cloned());
+                shapes.push(Shape {
+                    mesh: name.to_string(),
+                    target: target.unwrap_or_else(|| format!("target_{slot}")),
+                    rest: *rest,
+                });
+                stage.shapes.push((entity, slot));
+            }
+        }
+        editor.anim.shapes = shapes;
         return;
     }
     if editor.anim.bounds.is_some() {
@@ -999,6 +1571,19 @@ fn collect(
     }
 }
 
+/// Looks at the files of the open clips now and then, they can change under the editor.
+fn watch_clip_files(mut editor: ResMut<Editor>, time: Res<Time<Real>>, mut since: Local<f32>) {
+    *since += time.delta_secs();
+    if *since < 1.0 || !staged(&editor) || editor.project.clips.is_empty() {
+        return;
+    }
+    *since = 0.0;
+    // a clip in the middle of a drag is not swapped under the pointer
+    if !editor.anim.key_drag {
+        editor.bypass_change_detection().follow_clip_files();
+    }
+}
+
 /// Moves the playhead while the clip plays.
 fn advance(mut editor: ResMut<Editor>, time: Res<Time>) {
     if !staged(&editor) || !editor.anim.playing {
@@ -1032,6 +1617,7 @@ fn pose(
     editor: Res<Editor>,
     stages: Query<(Entity, &AnimStage)>,
     mut transforms: Query<&mut Transform>,
+    mut morphed: Query<&mut MorphWeights>,
     mut bound: Local<Bound>,
     mut pose: Local<Vec<BoneTransform>>,
 ) {
@@ -1062,6 +1648,24 @@ fn pose(
         }
     }
 
+    let by_name = |pose: &mut Vec<BoneTransform>, turned: &[(String, Quat)]| {
+        for (name, rotation) in turned {
+            if let Some(index) = bones.iter().position(|bone| bone.name == *name) {
+                pose[index].rotation = *rotation;
+            }
+        }
+    };
+    if editor.anim.t_pose_edit {
+        // the pose clips are brought over from, to correct by hand
+        pose.clear();
+        pose.extend(bones.iter().map(|bone| bone.rest));
+        if let Some(rig) = editor.rig() {
+            by_name(&mut pose, &rig.t_pose);
+        }
+    } else if let Some(preview) = editor.ik_preview() {
+        by_name(&mut pose, &preview.turned);
+    }
+
     for (entity, bone) in stage.entities.iter().zip(pose.iter()) {
         if let Ok(mut transform) = transforms.get_mut(*entity) {
             transform.set_if_neq(Transform {
@@ -1069,6 +1673,23 @@ fn pose(
                 rotation: bone.rotation,
                 scale: bone.scale,
             });
+        }
+    }
+
+    let machine = &editor.anim.machine;
+    let follows = machine.focus && machine.open.is_some();
+    for (index, (shape, (entity, slot))) in
+        editor.anim.shapes.iter().zip(&stage.shapes).enumerate()
+    {
+        // an animator leaves a shape none of its clips has where the model has it
+        let weight = match follows {
+            true => machine.shape(index).unwrap_or(shape.rest),
+            false => editor.shape_now(shape),
+        };
+        if let Ok(mut weights) = morphed.get_mut(*entity)
+            && weights.weights().get(*slot).is_some_and(|now| *now != weight)
+        {
+            weights.weights_mut()[*slot] = weight;
         }
     }
 }
@@ -1196,7 +1817,9 @@ fn hold_grip(
         if !staged(&editor) || editor.anim.playing {
             return None;
         }
-        editor.clip()?;
+        if !editor.anim.t_pose_edit {
+            editor.clip()?;
+        }
         let entity = *stages.iter().next()?.entities.get(editor.anim.selected?)?;
         Some(globals.get(entity).ok()?.compute_transform())
     })();
@@ -1238,15 +1861,48 @@ fn drag_grip(
         .and_then(|entity| grips.get(entity).ok());
     let Some(grip) = grip else {
         if drag.take().is_some()
+            && !editor.anim.t_pose_edit
             && let Some(doc) = editor.clip_doc_mut()
         {
             doc.settle();
         }
         return;
     };
+    if editor.anim.t_pose_edit {
+        let bone = editor
+            .anim
+            .selected
+            .and_then(|at| Some((at, *stages.iter().next()?.entities.get(at)?)));
+        if let Some((at, entity)) = bone
+            && settings.mode == TransformGizmoMode::Rotate
+        {
+            let above = parents
+                .get(entity)
+                .ok()
+                .and_then(|parent| globals.get(parent.parent()).ok())
+                .copied()
+                .unwrap_or_default();
+            let (_, above, _) = above.to_scale_rotation_translation();
+            let name = editor.anim.bones[at].name.clone();
+            let began = drag.is_none();
+            if began {
+                *drag = Some(BoneDrag {
+                    grip: *grip,
+                    bone: editor.anim.bones[at].rest,
+                });
+            }
+            editor.turn_t_pose(!began, &name, above.inverse() * grip.rotation);
+        }
+        return;
+    }
     let Some((name, now)) = editor.bone_now() else {
         return;
     };
+    // a pose that is only shown changes nothing of the clip
+    let showing = settings.mode == TransformGizmoMode::Translate
+        && editor.anim.ik
+        && editor.anim.ik_preview
+        && editor.ik_chain().is_some();
     let entity = (|| {
         stages
             .iter()
@@ -1260,8 +1916,10 @@ fn drag_grip(
     };
     let time = editor.clip_frame(editor.anim.time);
     if drag.is_none() {
-        editor.anim.time = time;
-        if let Some(doc) = editor.clip_doc_mut() {
+        if !showing {
+            editor.anim.time = time;
+        }
+        if !showing && let Some(doc) = editor.clip_doc_mut() {
             doc.checkpoint(false);
         }
         *drag = Some(BoneDrag {
@@ -1299,7 +1957,10 @@ fn drag_grip(
             .affine()
             .inverse()
             .transform_point3(grip.translation);
-        editor.ik_reach(target);
+        match showing {
+            true => editor.ik_show(target),
+            false => editor.ik_reach(target),
+        }
         return;
     }
     let Some(doc) = editor.clip_doc_mut() else {
@@ -1330,7 +1991,6 @@ fn drag_grip(
 pub(crate) mod tests {
     use std::path::{Path, PathBuf};
 
-    use mge_anim::key_times;
     use mge_format::{Document, Vec3Channel};
 
     use super::*;
@@ -1460,6 +2120,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_shape_is_keyed_at_the_playhead() {
+        let (mut editor, root) = editor("anim_shape");
+        let shape = Shape {
+            mesh: "face".to_owned(),
+            target: "smile".to_owned(),
+            rest: 0.25,
+        };
+        // without a track the model's own weight shows
+        assert_eq!(editor.shape_now(&shape), 0.25);
+        assert!(!editor.morph_keyed("face", "smile"));
+
+        editor.seek_clip(0.0);
+        editor.key_morph("face", "smile", 0.0);
+        editor.seek_clip(0.52);
+        editor.key_morph("face", "smile", 1.0);
+        editor.key_morph("face", "smile", f32::NAN);
+        let keys = &editor.clip().unwrap().morph("face", "smile").unwrap().weight;
+        let times: Vec<f32> = keys.keys.iter().map(|key| key.t).collect();
+        assert_eq!(times, [0.0, 0.5]);
+        assert!(editor.morph_keyed("face", "smile"));
+        editor.seek_clip(0.25);
+        assert!((editor.shape_now(&shape) - 0.5).abs() < 1e-4);
+        assert!(!editor.morph_keyed("face", "smile"));
+
+        // the last key takes the track along
+        editor.unkey_morph("face", "smile");
+        assert_eq!(editor.clip().unwrap().morphs.len(), 1);
+        for time in [0.0, 0.5] {
+            editor.seek_clip(time);
+            editor.unkey_morph("face", "smile");
+        }
+        assert!(editor.clip().unwrap().morphs.is_empty());
+        editor.undo();
+        assert_eq!(editor.clip().unwrap().morphs.len(), 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn a_pose_keys_only_what_it_changes() {
         let (mut editor, root) = editor("anim_pose");
         editor.seek_clip(0.5);
@@ -1504,7 +2202,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    fn bones(names: &[(&str, Option<usize>, Vec3)]) -> Vec<Bone> {
+    pub(crate) fn bones(names: &[(&str, Option<usize>, Vec3)]) -> Vec<Bone> {
         let mut bones: Vec<Bone> = Vec::new();
         for (name, parent, translation) in names {
             bones.push(Bone {
@@ -1519,6 +2217,113 @@ pub(crate) mod tests {
             });
         }
         bones
+    }
+
+    #[test]
+    fn keys_of_shapes_are_rows_of_the_timeline() {
+        let (mut editor, root) = editor("anim_shape_keys");
+        editor.anim.shapes = vec![Shape {
+            mesh: "Face".into(),
+            target: "smile".into(),
+            rest: 0.25,
+        }];
+        let same = |times: &[f32], wanted: &[f32]| {
+            let near = |(a, b): (&f32, &f32)| (a - b).abs() < 1e-4;
+            assert!(
+                times.len() == wanted.len() && times.iter().zip(wanted).all(near),
+                "{times:?} are not {wanted:?}"
+            );
+        };
+        let times = |editor: &Editor| row_keys(editor.clip().unwrap(), MORPH).unwrap_or_default();
+        let picked = |editor: &Editor| -> Vec<f32> {
+            assert!(editor.anim.keys.iter().all(|key| key.0 == MORPH));
+            editor.anim.keys.iter().map(|key| key.1).collect()
+        };
+
+        // a key where there is none yet shows what the model shows
+        editor.key_morph_at("Face", "smile", 0.5);
+        same(&picked(&editor), &[0.5]);
+        let track = editor.clip().unwrap().morph("Face", "smile").unwrap();
+        assert_eq!(track.weight.keys[0].v, 0.25);
+
+        editor.move_keys(0.2);
+        same(&times(&editor), &[0.7]);
+        same(&picked(&editor), &[0.7]);
+        editor.duplicate_keys(-0.5);
+        same(&times(&editor), &[0.2, 0.7]);
+
+        // copies land at the playhead, with the keys of bones
+        editor.select_all_keys();
+        let bones = editor.anim.keys.iter().filter(|key| key.0 < MORPH).count();
+        assert_eq!(editor.anim.keys.len(), bones + 2);
+        editor.anim.keys.retain(|key| key.0 >= MORPH);
+        editor.copy_keys();
+        editor.seek_clip(0.4);
+        editor.paste_keys();
+        same(&times(&editor), &[0.2, 0.4, 0.7, 0.9]);
+        same(&picked(&editor), &[0.4, 0.9]);
+
+        // the playhead stops at them
+        editor.seek_clip(0.25);
+        editor.step_key(true);
+        assert!((editor.anim.time - 0.4).abs() < 1e-4);
+
+        // without its last key the shape is left to the model, and undo brings it back
+        editor.select_track_keys(MORPH, false);
+        editor.delete_keys();
+        assert!(editor.clip().unwrap().morphs.is_empty());
+        assert!(editor.anim.keys.is_empty());
+        editor.undo();
+        same(&times(&editor), &[0.2, 0.4, 0.7, 0.9]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_t_pose_is_turned_by_hand() {
+        let (mut editor, root) = editor("anim_t_pose_turn");
+        editor.anim.model = Some(AssetRef::new("assets/models/hero.glb"));
+        let turn = Quat::from_rotation_z(0.3);
+        editor.turn_t_pose(false, "spine", turn);
+        editor.turn_t_pose(true, "spine", turn * turn);
+        let pose = editor.rig().unwrap().t_pose.clone();
+        assert_eq!(pose, [("spine".to_owned(), turn * turn)]);
+        editor.undo();
+        assert!(editor.rig().is_none_or(|rig| rig.t_pose.is_empty()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_weight_of_a_shape_is_a_curve_like_any_other() {
+        let (mut editor, root) = editor("anim_shape_curve");
+        editor.key_morph_at("Face", "smile", 0.0);
+        editor.key_morph_at("Face", "smile", 1.0);
+        let weight = CurveId::ALL[0];
+
+        // a bone that is selected comes first, a shape counts without one
+        editor.anim.selected = Some(0);
+        editor.anim.shape = Some(("Face".to_owned(), "smile".to_owned()));
+        assert_eq!(editor.curve_track(), Some(0));
+        editor.anim.selected = None;
+        assert_eq!(editor.curve_track(), Some(MORPH));
+        let track = curve_track_of(editor.clip().unwrap(), MORPH).unwrap();
+        assert_eq!(mge_anim::curve_of(&track, weight).unwrap().keys.len(), 2);
+        assert!(mge_anim::curve_of(&track, CurveId::ALL[3]).is_none());
+
+        let keys = |editor: &Editor| editor.clip().unwrap().morphs[0].weight.keys.clone();
+        editor.insert_curve_key(weight, 0.5);
+        assert_eq!(keys(&editor).len(), 3);
+        assert_eq!(editor.anim.curve_keys, [(weight, 0.5)]);
+        editor.set_curve_interp(Interp::Step);
+        assert_eq!(keys(&editor)[1].interp, Interp::Step);
+        editor.delete_curve_keys();
+        assert_eq!(keys(&editor).len(), 2);
+        editor.undo();
+        assert_eq!(keys(&editor).len(), 3);
+
+        // a shape without keys in the clip has no curve to show
+        editor.anim.shape = Some(("Face".to_owned(), "frown".to_owned()));
+        assert_eq!(editor.curve_track(), None);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1632,6 +2437,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn changes_of_the_rig_are_undone_and_branch() {
+        let (mut editor, root) = editor("anim_rig_undo");
+        editor.anim.model = Some(AssetRef::new("assets/models/hero.glb"));
+        editor.anim.selected = Some(1);
+        editor.add_ik_chain();
+        editor.set_human(HumanBone::Hips, "hips");
+        let chains = |editor: &Editor| editor.rig().unwrap().ik_chains.len();
+        assert_eq!(chains(&editor), 1);
+        assert!(editor.can_undo());
+
+        editor.undo();
+        assert_eq!(editor.rig().unwrap().human(HumanBone::Hips), None);
+        editor.undo();
+        assert_eq!(chains(&editor), 0);
+        assert!(!editor.can_undo());
+        editor.redo();
+        editor.redo();
+        assert_eq!(editor.rig().unwrap().human(HumanBone::Hips), Some("hips"));
+        assert!(!editor.can_redo());
+
+        // a change after going back keeps what was taken back on a branch
+        editor.undo();
+        editor.set_human(HumanBone::Hips, "spine");
+        let doc = editor.rig_doc().unwrap();
+        assert_eq!(doc.history.len(), 4);
+        let taken_back = (0..4)
+            .find(|step| doc.history.step(*step).state.human(HumanBone::Hips) == Some("hips"))
+            .unwrap();
+        editor.rig_doc_mut().unwrap().jump(taken_back);
+        assert_eq!(editor.rig().unwrap().human(HumanBone::Hips), Some("hips"));
+        assert_eq!(chains(&editor), 1);
+
+        // a change of the clip takes undo back to the clip
+        editor.seek_clip(0.5);
+        editor.key_bone();
+        editor.undo();
+        assert_eq!(editor.rig().unwrap().human(HumanBone::Hips), Some("hips"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn the_end_of_an_ik_chain_is_moved_by_the_bones_above_it() {
         let (mut editor, root) = editor("anim_ik");
         editor.anim.model = Some(AssetRef::new("assets/models/hero.glb"));
@@ -1724,6 +2570,198 @@ pub(crate) mod tests {
         let path = editor.clip_doc().unwrap().path.clone();
         assert!(root.join(path.as_str()).is_file(), "{}", editor.status);
         assert_ne!(path.as_str(), "assets/anims/walk.anim.ron");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_playhead_steps_by_frames_and_keys() {
+        let (mut editor, root) = editor("anim_steps");
+        editor.key_bone_at("spine", 0.52);
+        assert_eq!(times(&editor, 1), [0.0, 0.5, 1.0]);
+        // the bone that got the key is the one at hand, and so is the key
+        assert_eq!(editor.anim.selected, Some(1));
+        assert_eq!(editor.anim.keys, [(1, 0.5)]);
+
+        editor.seek_clip(0.0);
+        editor.step_frame(1);
+        assert!((editor.anim.time - 0.1).abs() < 1e-5);
+        // the ends hold
+        editor.step_frame(-5);
+        assert_eq!(editor.anim.time, 0.0);
+        editor.step_key(false);
+        assert_eq!(editor.anim.time, 0.0);
+        editor.step_key(true);
+        assert_eq!(editor.anim.time, 0.5);
+        editor.step_key(true);
+        assert_eq!(editor.anim.time, 1.0);
+        editor.step_key(true);
+        editor.step_frame(1);
+        assert_eq!(editor.anim.time, 1.0);
+        editor.step_key(false);
+        assert_eq!(editor.anim.time, 0.5);
+        // stepping stops the clip
+        editor.anim.playing = true;
+        editor.step_frame(1);
+        assert!(!editor.anim.playing);
+
+        // without a clip nothing happens
+        editor.close_clip();
+        editor.step_frame(1);
+        editor.step_key(true);
+        editor.key_bone_at("spine", 0.2);
+        editor.select_all_keys();
+        editor.duplicate_keys(0.5);
+        assert!(editor.anim.keys.is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn keys_are_selected_copied_aside_and_forgotten_when_gone() {
+        let (mut editor, root) = editor("anim_select");
+        editor.select_all_keys();
+        assert_eq!(editor.anim.keys.len(), 4);
+        editor.select_track_keys(1, false);
+        assert_eq!(editor.anim.keys, [(1, 0.0), (1, 1.0)]);
+        editor.select_track_keys(0, true);
+        editor.select_track_keys(0, true);
+        assert_eq!(editor.anim.keys.len(), 4);
+        // a track that is not there selects nothing and keeps what is
+        editor.select_track_keys(9, false);
+        assert_eq!(editor.anim.keys.len(), 4);
+
+        // a copy lands beside the keys, they stay
+        editor.anim.keys = vec![(0, 0.0)];
+        editor.duplicate_keys(0.3);
+        assert_eq!(times(&editor, 0), [0.0, 0.3, 1.0]);
+        assert_eq!(editor.anim.keys, [(0, 0.3)]);
+        // not before the start, and not onto itself
+        editor.anim.keys = vec![(0, 0.0)];
+        editor.duplicate_keys(-0.5);
+        editor.duplicate_keys(0.0);
+        assert_eq!(times(&editor, 0), [0.0, 0.3, 1.0]);
+        // past the end the clip grows
+        editor.anim.keys = vec![(0, 1.0)];
+        editor.duplicate_keys(0.5);
+        assert_eq!(times(&editor, 0), [0.0, 0.3, 1.0, 1.5]);
+        assert_eq!(editor.clip().unwrap().duration, 1.5);
+
+        // an undo takes the key away, the selection does not point at nothing
+        assert_eq!(editor.anim.keys, [(0, 1.5)]);
+        editor.undo();
+        editor.prune_keys();
+        assert!(editor.anim.keys.is_empty(), "{:?}", editor.anim.keys);
+        editor.anim.keys = vec![(0, 0.0), (7, 0.0), (1, 0.25)];
+        editor.anim.event = Some(3);
+        editor.prune_keys();
+        assert_eq!(editor.anim.keys, [(0, 0.0)]);
+        assert_eq!(editor.anim.event, None);
+        // moving or deleting with a stale selection is harmless
+        editor.anim.keys = vec![(7, 0.0), (0, 0.77)];
+        editor.move_keys(0.2);
+        editor.delete_keys();
+        editor.copy_keys();
+        assert_eq!(times(&editor, 0), [0.0, 0.3, 1.0]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_clip_follows_what_happens_to_its_file() {
+        let (mut editor, root) = editor("anim_files");
+        let file = root.join("assets/anims/walk.anim.ron");
+        let other = |duration: f32| {
+            let mut clip = AnimClipDef::new(duration);
+            clip.track_mut("hips").translation =
+                Vec3Channel::Sampled(vec![(0.0, Vec3::ZERO), (duration, Vec3::X)]);
+            clip.to_ron().unwrap()
+        };
+
+        // untouched here: what was written elsewhere is taken, undo brings the old back
+        editor.anim.keys = vec![(1, 1.0)];
+        editor.anim.time = 1.0;
+        std::fs::write(&file, other(0.5)).unwrap();
+        editor.follow_clip_files();
+        let doc = editor.clip_doc().unwrap();
+        assert_eq!((doc.disk, doc.dirty), (Disk::Same, false), "{}", editor.status);
+        assert_eq!(editor.clip().unwrap().tracks.len(), 1);
+        // selection and playhead fit the new clip
+        assert!(editor.anim.keys.is_empty());
+        assert_eq!(editor.anim.time, 0.5);
+        editor.follow_clip_files();
+        assert_eq!(editor.clip().unwrap().duration, 0.5);
+        editor.undo();
+        assert_eq!(editor.clip().unwrap().tracks.len(), 2);
+        editor.redo();
+
+        // changed on both sides: nothing is taken or written until the user chose
+        editor.edit_clip(false, |clip| clip.looping = false);
+        std::fs::write(&file, other(0.25)).unwrap();
+        editor.follow_clip_files();
+        assert_eq!(editor.clip_doc().unwrap().disk, Disk::Changed);
+        assert_eq!(editor.clip().unwrap().duration, 0.5);
+        editor.save();
+        assert!(editor.status.contains("changed outside"), "{}", editor.status);
+        let on_disk = AnimClipDef::decode(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(on_disk.duration, 0.25);
+        // "keep mine"
+        editor.rewrite_open_clip();
+        let doc = editor.clip_doc().unwrap();
+        assert_eq!((doc.disk, doc.dirty), (Disk::Same, false));
+        let on_disk = AnimClipDef::decode(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(on_disk.duration, 0.5);
+        // "take the file"
+        editor.edit_clip(false, |clip| clip.looping = true);
+        std::fs::write(&file, other(0.75)).unwrap();
+        editor.follow_clip_files();
+        editor.reload_open_clip();
+        assert_eq!(editor.clip().unwrap().duration, 0.75);
+        assert!(!editor.clip_doc().unwrap().dirty);
+
+        // a file that can not be read leaves the clip alone and is not read every second
+        std::fs::write(&file, "not a clip").unwrap();
+        editor.follow_clip_files();
+        assert_eq!(editor.clip_doc().unwrap().disk, Disk::Broken, "{}", editor.status);
+        assert_eq!(editor.clip().unwrap().duration, 0.75);
+        editor.status.clear();
+        editor.follow_clip_files();
+        assert!(editor.status.is_empty(), "{}", editor.status);
+        std::fs::write(&file, other(0.6)).unwrap();
+        editor.follow_clip_files();
+        assert_eq!(editor.clip_doc().unwrap().disk, Disk::Same, "{}", editor.status);
+        assert_eq!(editor.clip().unwrap().duration, 0.6);
+
+        // gone: the clip stays open, a save does not bring the file back by itself
+        std::fs::remove_file(&file).unwrap();
+        editor.follow_clip_files();
+        assert_eq!(editor.clip_doc().unwrap().disk, Disk::Gone);
+        assert!(editor.clip().is_some());
+        editor.rewrite_open_clip();
+        assert!(file.is_file());
+        assert_eq!(editor.clip_doc().unwrap().disk, Disk::Same);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_open_clip_goes_along_when_its_file_is_renamed() {
+        let (mut editor, root) = editor("anim_rename");
+        editor.edit_clip(false, |clip| clip.looping = false);
+        let new = editor.project.rename_asset("assets/anims/walk.anim.ron", "run").unwrap();
+        // the name changes, what kind of file it is does not
+        assert_eq!(new, "assets/anims/run.anim.ron");
+        assert_eq!(editor.clip_doc().unwrap().path.as_str(), new);
+        editor.follow_clip_files();
+        assert_eq!(editor.clip_doc().unwrap().disk, Disk::Same);
+        editor.project.save().unwrap();
+        assert!(root.join(&new).is_file());
+        assert!(!root.join("assets/anims/walk.anim.ron").exists());
+        let text = std::fs::read(root.join(&new)).unwrap();
+        assert!(!AnimClipDef::decode(&text).unwrap().looping);
+
+        // deleted in the editor: the next save does not bring it back
+        editor.edit_clip(false, |clip| clip.looping = true);
+        editor.project.remove_asset(&new).unwrap();
+        editor.project.save().unwrap();
+        assert!(!root.join(&new).exists());
+        assert_eq!(editor.clip_doc().unwrap().disk, Disk::Gone);
         let _ = std::fs::remove_dir_all(root);
     }
 }

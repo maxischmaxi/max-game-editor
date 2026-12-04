@@ -1,7 +1,8 @@
 //! What a model's skeleton means: which bone is which body part, and its ik chains.
 //!
-//! A file next to the model, only the editor reads it. Games get the clips made with it.
+//! A file next to the model. Games read it for ik chains and to play clips of other models.
 
+use bevy_math::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{AssetRef, Document, DocumentKind};
@@ -98,6 +99,40 @@ pub struct IkChainDef {
     /// Bone the middle of a chain of two bends towards.
     #[serde(default)]
     pub pole: Option<String>,
+    /// How much of a target the chain takes on at most.
+    #[serde(default = "one")]
+    pub weight: f32,
+    /// The tip turns the way a target faces, when the target says so.
+    #[serde(default)]
+    pub rotate_tip: bool,
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+impl IkChainDef {
+    pub fn new(name: impl Into<String>, tip: impl Into<String>, length: u32) -> Self {
+        Self {
+            name: name.into(),
+            tip: tip.into(),
+            length,
+            pole: None,
+            weight: 1.0,
+            rotate_tip: false,
+        }
+    }
+}
+
+/// A bone of the model as it stands at rest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RigBone {
+    pub name: String,
+    /// Index into the bones, always one that comes before.
+    pub parent: Option<u32>,
+    pub translation: Vec3,
+    pub rotation: Quat,
+    pub scale: Vec3,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -110,6 +145,13 @@ pub struct RigDef {
     pub humanoid: Vec<(HumanBone, String)>,
     #[serde(default)]
     pub ik_chains: Vec<IkChainDef>,
+    /// The bones of the model, parents first. Written by the editor, so games can play clips
+    /// of another model without reading the model of the clip.
+    #[serde(default)]
+    pub skeleton: Vec<RigBone>,
+    /// Rotations that put the bones into a T pose, for a model that rests in another pose.
+    #[serde(default)]
+    pub t_pose: Vec<(String, Quat)>,
 }
 
 impl RigDef {
@@ -119,6 +161,8 @@ impl RigDef {
             scene,
             humanoid: Vec::new(),
             ik_chains: Vec::new(),
+            skeleton: Vec::new(),
+            t_pose: Vec::new(),
         }
     }
 
@@ -171,16 +215,28 @@ mod tests {
         let mut rig = RigDef::new(AssetRef::new("assets/models/hero.glb"), 0);
         rig.set_human(HumanBone::Head, "mixamorig:Head");
         rig.set_human(HumanBone::Hips, "mixamorig:Hips");
-        rig.ik_chains.push(IkChainDef {
-            name: "left leg".to_owned(),
-            tip: "mixamorig:LeftFoot".to_owned(),
-            length: 2,
-            pole: None,
+        rig.skeleton.push(RigBone {
+            name: "mixamorig:Hips".to_owned(),
+            parent: None,
+            translation: Vec3::Y,
+            rotation: Quat::from_rotation_x(0.5),
+            scale: Vec3::ONE,
         });
+        rig.t_pose
+            .push(("mixamorig:LeftArm".to_owned(), Quat::from_rotation_z(0.7)));
+        rig.ik_chains
+            .push(IkChainDef::new("left leg", "mixamorig:LeftFoot", 2));
         assert_eq!(rig.humanoid[0].0, HumanBone::Hips);
         assert_eq!(RigDef::from_ron(&rig.to_ron().unwrap()).unwrap(), rig);
         assert_eq!(RigDef::from_bytes(&rig.to_bytes().unwrap()).unwrap(), rig);
         rig.set_human(HumanBone::Head, "");
         assert_eq!(rig.human(HumanBone::Head), None);
+    }
+
+    #[test]
+    fn a_chain_saved_before_it_had_a_weight_takes_all_of_a_target() {
+        let text = r#"(name: "arm", tip: "hand", length: 2)"#;
+        let chain: IkChainDef = ron::from_str(text).unwrap();
+        assert_eq!(chain, IkChainDef::new("arm", "hand", 2));
     }
 }

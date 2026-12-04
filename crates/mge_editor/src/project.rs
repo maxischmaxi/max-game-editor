@@ -17,6 +17,7 @@ use mge_format::{
 use mge_runtime::{SKY_TEMPLATE_SHADER, TEMPLATE_SHADER, terrain::TerrainField};
 
 use crate::history::History;
+use crate::undo_tree::UndoTree;
 
 const MODEL_EXTENSIONS: [&str; 2] = ["glb", "gltf"];
 const IMAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "webp", "ktx2", "hdr", "exr"];
@@ -89,18 +90,91 @@ pub struct ClipDoc {
     pub dirty: bool,
     /// Counts up with every change, poses that were worked out are thrown away by it.
     pub revision: u32,
+    /// What became of the file since it was read or written.
+    pub disk: Disk,
+    /// The file as it was read or written last.
+    stamp: Option<FileStamp>,
     undo: Vec<AnimClipDef>,
     redo: Vec<AnimClipDef>,
     edited: Option<Instant>,
 }
 
+/// A file of the project compared with what the editor holds of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Disk {
+    #[default]
+    Same,
+    /// Deleted or moved away by something else.
+    Gone,
+    /// Written by something else.
+    Changed,
+    /// Written by something else into what cannot be read.
+    Broken,
+}
+
+type FileStamp = (std::time::SystemTime, u64);
+
+fn stamp_of(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// Name and extension of a file, "idle.anim.ron" -> ("idle", "anim.ron").
+pub fn split_file_name(base: &str) -> (&str, &str) {
+    for extension in [CLIP_EXTENSION, ANIMATOR_EXTENSION] {
+        if let Some(stem) = base.strip_suffix(extension) {
+            return (stem, &extension[1..]);
+        }
+    }
+    base.rsplit_once('.').unwrap_or((base, ""))
+}
+
 const ANIMATOR_UNDO: usize = 64;
 
-/// What the skeleton of a model means, a file next to it. Changes to it are not undone.
+/// What the skeleton of a model means, a file next to it.
 pub struct RigDoc {
     pub path: AssetRef,
     pub def: RigDef,
     pub dirty: bool,
+    /// Every state it had since it was opened. Going back and changing it starts a branch.
+    pub history: UndoTree<RigDef>,
+}
+
+impl RigDoc {
+    pub fn new(path: AssetRef, def: RigDef) -> Self {
+        let history = UndoTree::new(def.clone(), "Opened");
+        Self {
+            path,
+            def,
+            dirty: false,
+            history,
+        }
+    }
+
+    /// Makes the step the history went to the state of the rig.
+    fn follow(&mut self) {
+        let state = self.history.step(self.history.current()).state.clone();
+        self.dirty |= state != self.def;
+        self.def = state;
+    }
+
+    pub fn undo(&mut self) {
+        if self.history.undo().is_some() {
+            self.follow();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if self.history.redo().is_some() {
+            self.follow();
+        }
+    }
+
+    pub fn jump(&mut self, step: usize) {
+        if self.history.jump(step).is_some() {
+            self.follow();
+        }
+    }
 }
 
 /// An animator that was opened.
@@ -202,6 +276,8 @@ impl ClipDoc {
             def,
             dirty,
             revision: 0,
+            disk: Disk::Same,
+            stamp: None,
             undo: Vec::new(),
             redo: Vec::new(),
             edited: None,
@@ -1020,7 +1096,26 @@ impl Project {
                 return Err(format!("it is still used by {}", material.name).into());
             }
         }
+        for doc in &self.animators {
+            if doc.def.refs().iter().any(|reference| reference.as_str() == file) {
+                return Err(format!("it is still used by {}", doc.path.as_str()).into());
+            }
+        }
+        for other in self.assets.iter().filter(|other| is_animator(other)) {
+            let open = self.animators.iter().any(|doc| doc.path.as_str() == other);
+            let text = fs::read_to_string(self.root.join(other)).unwrap_or_default();
+            if !open && text.contains(&quoted) {
+                return Err(format!("it is still used by {other}").into());
+            }
+        }
         fs::remove_file(self.root.join(file))?;
+        // what is open of it must not come back with the next save
+        for doc in &mut self.clips {
+            if doc.path.as_str() == file {
+                doc.dirty = false;
+                doc.disk = Disk::Gone;
+            }
+        }
         self.assets.retain(|other| other != file);
         self.kinds = AssetKinds::of(&self.assets);
         self.scans = self.scans.wrapping_add(1);
@@ -1075,7 +1170,7 @@ impl Project {
     pub fn rename_asset(&mut self, file: &str, name: &str) -> Result<String> {
         check_name(name, ". ")?;
         let (folder, base) = file.rsplit_once('/').unwrap_or(("", file));
-        let extension = base.rsplit_once('.').map_or("", |(_, extension)| extension);
+        let extension = split_file_name(base).1;
         let mut target = format!("{folder}/{name}");
         if !extension.is_empty() {
             target = format!("{target}.{extension}");
@@ -1096,6 +1191,17 @@ impl Project {
         let old = AssetRef::new(file);
         let new = AssetRef::new(target.clone());
         self.move_file(&old, &new)?;
+        // what is open of the file goes with it
+        for doc in &mut self.clips {
+            if doc.path == old {
+                doc.path = new.clone();
+            }
+        }
+        for doc in &mut self.animators {
+            if doc.path == old {
+                doc.path = new.clone();
+            }
+        }
         self.scan_assets();
         self.redirect(&old, &new)?;
         Ok(target)
@@ -1159,9 +1265,68 @@ impl Project {
                 self.write_material(index)?;
             }
         }
+        self.redirect_animation(old, new)?;
         write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
         self.world_dirty = false;
         self.save()
+    }
+
+    /// Clips name their model and animators their clips, also the ones that are not open.
+    fn redirect_animation(&mut self, old: &AssetRef, new: &AssetRef) -> Result<()> {
+        // the rig of a model lies next to it and goes where it goes
+        let (old_rig, new_rig) = (RigDef::path_for(old), RigDef::path_for(new));
+        if self.root.join(old_rig.as_str()).is_file() {
+            self.move_file(&old_rig, &new_rig)?;
+            let path = self.root.join(new_rig.as_str());
+            let (from, to) = (format!("\"{}\"", old.as_str()), format!("\"{}\"", new.as_str()));
+            if let Ok(text) = fs::read_to_string(&path)
+                && text.contains(&from)
+            {
+                write(&path, text.replace(&from, &to))?;
+            }
+        }
+        for doc in &mut self.rigs {
+            if doc.path == old_rig {
+                doc.path = new_rig.clone();
+                doc.def.model = new.clone();
+                doc.dirty = true;
+            }
+        }
+        for doc in &mut self.clips {
+            if doc.def.model.as_ref() == Some(old) {
+                doc.def.model = Some(new.clone());
+                doc.touch();
+            }
+        }
+        for doc in &mut self.animators {
+            let mut changed = false;
+            doc.def.visit_refs(&mut |reference| {
+                if reference == old {
+                    *reference = new.clone();
+                    changed = true;
+                }
+            });
+            if changed {
+                doc.dirty = true;
+                doc.revision += 1;
+            }
+        }
+        let (from, to) = (format!("\"{}\"", old.as_str()), format!("\"{}\"", new.as_str()));
+        for file in &self.assets {
+            let open = self.clips.iter().any(|doc| doc.path.as_str() == file)
+                || self.animators.iter().any(|doc| doc.path.as_str() == file);
+            if open || !(is_clip(file) || is_animator(file)) {
+                continue;
+            }
+            let path = self.root.join(file);
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            if text.contains(&from) {
+                write(&path, text.replace(&from, &to))?;
+            }
+        }
+        Ok(())
     }
 
     /// Deletes the file of a removed document and updates the manifest.
@@ -1268,6 +1433,7 @@ impl Project {
         self.assets = files;
         self.kinds = AssetKinds::of(&self.assets);
         self.scans = self.scans.wrapping_add(1);
+        self.check_clips();
         for file in colliders {
             if self.colliders.iter().any(|doc| doc.path.as_str() == file) {
                 continue;
@@ -1337,9 +1503,13 @@ impl Project {
             }
         }
         for doc in &mut self.clips {
-            if doc.dirty {
-                write(&self.root.join(doc.path.as_str()), doc.def.to_ron()?)?;
+            // one that something else wrote waits for the choice which of the two stays
+            if doc.dirty && !matches!(doc.disk, Disk::Changed | Disk::Broken) {
+                let file = self.root.join(doc.path.as_str());
+                write(&file, doc.def.to_ron()?)?;
                 doc.dirty = false;
+                doc.stamp = stamp_of(&file);
+                doc.disk = Disk::Same;
             }
         }
         for doc in &mut self.animators {
@@ -1350,6 +1520,11 @@ impl Project {
         }
         for doc in &mut self.rigs {
             if doc.dirty {
+                // the bones go along, a game does not read the model of a clip for them
+                let model = self.root.join(doc.def.model.as_str());
+                if let Ok(bones) = crate::gltf_anim::rig_bones(&model, doc.def.scene) {
+                    doc.def.skeleton = bones;
+                }
                 write(&self.root.join(doc.path.as_str()), doc.def.to_ron()?)?;
                 doc.dirty = false;
             }
@@ -1367,23 +1542,81 @@ impl Project {
             .ok()
             .and_then(|bytes| RigDef::decode(&bytes).ok())
             .unwrap_or_else(|| RigDef::new(model.clone(), scene));
-        self.rigs.push(RigDoc {
-            path,
-            def,
-            dirty: false,
-        });
+        self.rigs.push(RigDoc::new(path, def));
         self.rigs.len() - 1
     }
 
     /// Index of the clip at `path`, read from its file the first time.
     pub fn clip(&mut self, path: &AssetRef) -> Result<usize> {
+        let file = self.root.join(path.as_str());
         if let Some(index) = self.clips.iter().position(|doc| doc.path == *path) {
+            // one whose file went away is read again, there may be a new file by its name
+            let doc = &mut self.clips[index];
+            if doc.disk == Disk::Gone && !doc.dirty {
+                *doc = ClipDoc::new(path.clone(), AnimClipDef::decode(&fs::read(&file)?)?, false);
+                doc.stamp = stamp_of(&file);
+            }
             return Ok(index);
         }
-        let bytes = fs::read(self.root.join(path.as_str()))?;
-        let def = AnimClipDef::decode(&bytes)?;
-        self.clips.push(ClipDoc::new(path.clone(), def, false));
+        let def = AnimClipDef::decode(&fs::read(&file)?)?;
+        let mut doc = ClipDoc::new(path.clone(), def, false);
+        doc.stamp = stamp_of(&file);
+        self.clips.push(doc);
         Ok(self.clips.len() - 1)
+    }
+
+    /// Looks what became of the files of the clips that are open.
+    pub fn check_clips(&mut self) {
+        for doc in &mut self.clips {
+            // a clip that was never on disk has nothing to compare with
+            let Some(stamp) = doc.stamp else { continue };
+            doc.disk = match stamp_of(&self.root.join(doc.path.as_str())) {
+                None => Disk::Gone,
+                Some(now) if now != stamp => Disk::Changed,
+                // what could not be read stays so until the file is written again
+                Some(_) if doc.disk == Disk::Broken => Disk::Broken,
+                Some(_) => Disk::Same,
+            };
+        }
+    }
+
+    /// Takes over the file of a clip that something else wrote. The state before stays
+    /// in its undo steps.
+    pub fn reload_clip(&mut self, index: usize) -> Result<()> {
+        let file = self.root.join(self.clips[index].path.as_str());
+        let read = fs::read(&file)
+            .map_err(Into::into)
+            .and_then(|bytes| Ok::<_, Box<dyn std::error::Error + Send + Sync>>(AnimClipDef::decode(&bytes)?));
+        let doc = &mut self.clips[index];
+        let def = match read {
+            Ok(def) => def,
+            Err(error) => {
+                // not read again until the file changes once more
+                doc.stamp = stamp_of(&file).or(doc.stamp);
+                doc.disk = Disk::Broken;
+                return Err(error);
+            }
+        };
+        doc.checkpoint(false);
+        doc.def = def;
+        doc.settle();
+        doc.revision += 1;
+        doc.dirty = false;
+        doc.stamp = stamp_of(&file);
+        doc.disk = Disk::Same;
+        Ok(())
+    }
+
+    /// Writes a clip over whatever its file holds now, or anew when it is gone.
+    pub fn rewrite_clip(&mut self, index: usize) -> Result<()> {
+        let doc = &mut self.clips[index];
+        let file = self.root.join(doc.path.as_str());
+        write(&file, doc.def.to_ron()?)?;
+        doc.dirty = false;
+        doc.stamp = stamp_of(&file);
+        doc.disk = Disk::Same;
+        self.scan_assets();
+        Ok(())
     }
 
     /// Index of the animator stored at `path`, read from disk when it is not open yet.
@@ -1464,9 +1697,11 @@ impl Project {
             path = format!("{folder}/{name}_{count}{CLIP_EXTENSION}");
         }
         def.model = model.cloned();
-        write(&self.root.join(&path), def.to_ron()?)?;
-        self.clips
-            .push(ClipDoc::new(AssetRef::new(path), def, false));
+        let file = self.root.join(&path);
+        write(&file, def.to_ron()?)?;
+        let mut doc = ClipDoc::new(AssetRef::new(path), def, false);
+        doc.stamp = stamp_of(&file);
+        self.clips.push(doc);
         self.scan_assets();
         Ok(self.clips.len() - 1)
     }

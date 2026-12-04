@@ -26,6 +26,21 @@ pub struct AnimClipDef {
     pub events: Vec<AnimEventDef>,
     #[serde(default)]
     pub root_motion: RootMotionDef,
+    /// Weights of morph targets over time.
+    #[serde(default)]
+    pub morphs: Vec<MorphTrackDef>,
+}
+
+/// How far one morph target of a mesh is in, from 0 to 1.
+///
+/// Targets go by name as bones do, so a clip fits every model that names them alike.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MorphTrackDef {
+    /// Name of the node that carries the mesh, empty for every mesh with such a target.
+    #[serde(default)]
+    pub mesh: String,
+    pub target: String,
+    pub weight: ScalarCurve,
 }
 
 fn default_frame_rate() -> f32 {
@@ -46,7 +61,34 @@ impl AnimClipDef {
             tracks: Vec::new(),
             events: Vec::new(),
             root_motion: RootMotionDef::default(),
+            morphs: Vec::new(),
         }
+    }
+
+    pub fn morph(&self, mesh: &str, target: &str) -> Option<&MorphTrackDef> {
+        self.morphs
+            .iter()
+            .find(|track| track.mesh == mesh && track.target == target)
+    }
+
+    /// The track of a morph target, added when the target has none yet.
+    pub fn morph_mut(&mut self, mesh: &str, target: &str) -> &mut MorphTrackDef {
+        let found = self
+            .morphs
+            .iter()
+            .position(|track| track.mesh == mesh && track.target == target);
+        let index = match found {
+            Some(index) => index,
+            None => {
+                self.morphs.push(MorphTrackDef {
+                    mesh: mesh.to_owned(),
+                    target: target.to_owned(),
+                    weight: ScalarCurve::default(),
+                });
+                self.morphs.len() - 1
+            }
+        };
+        &mut self.morphs[index]
     }
 
     pub fn track(&self, bone: &str) -> Option<&BoneTrackDef> {
@@ -253,7 +295,22 @@ mod tests {
             bone: "hips".into(),
             mode: RootMotionMode::Planar,
         };
+        clip.morph_mut("face", "smile").weight = ScalarCurve {
+            keys: vec![ScalarKey::new(0.0, 0.0), ScalarKey::new(1.0, 1.0)],
+        };
         clip
+    }
+
+    #[test]
+    fn a_clip_from_before_morphs_still_reads() {
+        let old = "(model: None, duration: 2.0, tracks: [], events: [])";
+        let clip: AnimClipDef = ron::from_str(old).unwrap();
+        assert!(clip.morphs.is_empty());
+        let mut clip = sample();
+        assert_eq!(clip.morph("face", "smile").unwrap().weight.keys.len(), 2);
+        assert!(clip.morph("", "smile").is_none());
+        clip.morph_mut("face", "smile");
+        assert_eq!(clip.morphs.len(), 1);
     }
 
     #[test]

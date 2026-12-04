@@ -83,6 +83,8 @@ pub fn motion_clips(
                 motion_clips(&child.1, value, weight * part, out);
             }
         }
+        // A machine plays the states inside it, the machine asks for those itself.
+        MotionDef::Machine(_) => {}
     }
 }
 

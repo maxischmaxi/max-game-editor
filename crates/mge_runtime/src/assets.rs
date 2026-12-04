@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use bevy::asset::io::Reader;
 use bevy::asset::{AssetLoader, AssetPath, LoadContext, UntypedAssetId};
 use bevy::gltf::GltfAssetLabel;
@@ -8,12 +10,13 @@ use bevy::prelude::*;
 use bevy::world_serialization::WorldAsset;
 use mge_format::{
     AlphaModeDef, AssetRef, BlendDef, ColliderAssetDef, ColliderShape, ComponentDef, Document,
-    EntityDef, FormatError, MapDef, MaterialDef, MeshShape, OverridePatch, PrefabDef, Rgba,
+    EntityDef, FormatError, MapDef, MaterialDef, MeshShape, OverridePatch, PrefabDef, Rgba, RigDef,
     StandardMaterialDef, TerrainDef, TerrainTile, WorldDef,
 };
 use thiserror::Error;
 
 use crate::anim::MgeAnimatorAsset;
+use crate::ik::read_rigs;
 use crate::lod::MgeLod;
 use crate::paths::{resolve, world_root};
 use crate::shader_material::{MgeShaderExt, MgeShaderMaterial, TEXTURE_SLOTS};
@@ -90,6 +93,8 @@ pub struct Deps {
     pub colliders: HashMap<AssetRef, Handle<MgeCollider>>,
     pub lods: HashMap<AssetRef, Handle<MgeLod>>,
     pub animators: HashMap<AssetRef, Handle<MgeAnimatorAsset>>,
+    /// What the editor set up for the skeleton of a model that has an animator, by model.
+    pub rigs: HashMap<AssetRef, Arc<RigDef>>,
     /// Terrain tiles by their coordinate.
     pub tiles: HashMap<IVec2, Handle<MgeTerrainTile>>,
 }
@@ -314,6 +319,8 @@ pub enum MgeLoadError {
     Format(#[from] FormatError),
     #[error("texture file is damaged")]
     Texture,
+    #[error("animator can not be played: {0}")]
+    Animator(String),
 }
 
 pub(crate) async fn read_document<D: Document>(reader: &mut dyn Reader) -> Result<D, MgeLoadError> {
@@ -384,6 +391,7 @@ impl AssetLoader for MgeMapLoader {
         let def: MapDef = read_document(reader).await?;
         let root = world_root(ctx.path());
         let mut deps = Deps::collect(&def.entities, &root, ctx);
+        deps.rigs = read_rigs(&def.entities, &root, ctx).await;
         if let Some(terrain) = &def.terrain {
             deps.add_terrain(terrain, &root, ctx);
         }
@@ -473,7 +481,8 @@ impl AssetLoader for MgePrefabLoader {
     ) -> Result<MgePrefab, MgeLoadError> {
         let def: PrefabDef = read_document(reader).await?;
         let root = world_root(ctx.path());
-        let deps = Deps::collect(&def.entities, &root, ctx);
+        let mut deps = Deps::collect(&def.entities, &root, ctx);
+        deps.rigs = read_rigs(&def.entities, &root, ctx).await;
         Ok(MgePrefab { def, deps })
     }
 
