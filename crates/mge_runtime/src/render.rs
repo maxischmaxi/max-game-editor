@@ -4,6 +4,8 @@ use bevy::light::{
     CascadeShadowConfigBuilder, DirectionalLightShadowMap, PointLightShadowMap,
 };
 use bevy::prelude::*;
+
+use crate::graphics::NoGraphicsSettings;
 use bevy::render::{
     RenderPlugin,
     settings::{InstanceFlags, RenderCreation, WgpuSettings},
@@ -38,10 +40,12 @@ pub fn render_plugin() -> RenderPlugin {
 /// What the renderer spends on shadows and draw calls.
 ///
 /// Set through [`MgePlugin`](crate::MgePlugin), later changed as a resource.
-/// Every light with shadows draws the scene once more, a directional one once
+/// Lights and cameras with [`NoGraphicsSettings`] are left alone. Every light with shadows draws the scene once more, a directional one once
 /// per cascade, so these are the settings that move the frame rate most.
 #[derive(Resource, Clone, Debug, PartialEq)]
 pub struct RenderSettings {
+    /// Off keeps every light from casting shadows.
+    pub shadows: bool,
     /// Cascades of directional lights, 1 to 4.
     pub shadow_cascades: usize,
     /// How far from the camera directional lights still cast shadows.
@@ -63,6 +67,7 @@ pub struct RenderSettings {
 impl Default for RenderSettings {
     fn default() -> Self {
         Self {
+            shadows: true,
             shadow_cascades: 4,
             shadow_distance: 150.0,
             shadow_map_size: 2048,
@@ -77,10 +82,19 @@ impl Default for RenderSettings {
 #[derive(Component)]
 pub(crate) struct ShadowsOverBudget;
 
+/// Marks a directional light whose shadows [`RenderSettings::shadows`] turned off.
+#[derive(Component)]
+struct ShadowsSwitchedOff;
+
+/// Carries [`RenderSettings`] to lights and cameras, in `PostUpdate`.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct RenderSettingsSystems;
+
 pub(crate) fn plugin(app: &mut App, settings: RenderSettings) {
     app.insert_resource(settings).add_systems(
         PostUpdate,
-        (shadow_maps, cascades, shadow_budget, draw_mode)
+        (shadow_maps, cascades, shadow_switch, shadow_budget, draw_mode)
+            .in_set(RenderSettingsSystems)
             .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
     );
 }
@@ -106,8 +120,8 @@ fn shadow_maps(
 fn cascades(
     settings: Res<RenderSettings>,
     mut commands: Commands,
-    all: Query<Entity, With<DirectionalLight>>,
-    added: Query<Entity, Added<DirectionalLight>>,
+    all: Query<Entity, (With<DirectionalLight>, Without<NoGraphicsSettings>)>,
+    added: Query<Entity, (Added<DirectionalLight>, Without<NoGraphicsSettings>)>,
 ) {
     let config = || {
         let distance = settings.shadow_distance.max(1.0);
@@ -130,14 +144,33 @@ fn cascades(
     }
 }
 
+fn shadow_switch(
+    settings: Res<RenderSettings>,
+    mut commands: Commands,
+    mut lights: Query<
+        (Entity, &mut DirectionalLight, Has<ShadowsSwitchedOff>),
+        Without<NoGraphicsSettings>,
+    >,
+) {
+    for (entity, mut light, off) in &mut lights {
+        if !settings.shadows && light.shadow_maps_enabled {
+            light.shadow_maps_enabled = false;
+            commands.entity(entity).try_insert(ShadowsSwitchedOff);
+        } else if settings.shadows && off {
+            light.shadow_maps_enabled = true;
+            commands.entity(entity).try_remove::<ShadowsSwitchedOff>();
+        }
+    }
+}
+
 type Budgeted = (Entity, &'static GlobalTransform, Has<ShadowsOverBudget>);
 
 fn shadow_budget(
     settings: Res<RenderSettings>,
     mut commands: Commands,
     cameras: Query<&GlobalTransform, With<Camera3d>>,
-    mut spots: Query<(Budgeted, &mut SpotLight)>,
-    mut points: Query<(Budgeted, &mut PointLight)>,
+    mut spots: Query<(Budgeted, &mut SpotLight), Without<NoGraphicsSettings>>,
+    mut points: Query<(Budgeted, &mut PointLight), Without<NoGraphicsSettings>>,
     mut wanted: Local<Vec<(f32, Entity)>>,
 ) {
     wanted.clear();
@@ -157,7 +190,10 @@ fn shadow_budget(
             wanted.push((distance(transform), entity));
         }
     }
-    let budget = settings.local_shadows.unwrap_or(usize::MAX);
+    let budget = match settings.shadows {
+        true => settings.local_shadows.unwrap_or(usize::MAX),
+        false => 0,
+    };
     if wanted.len() > budget {
         wanted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     }
@@ -188,7 +224,10 @@ fn shadow_budget(
 fn draw_mode(
     settings: Res<RenderSettings>,
     mut commands: Commands,
-    cameras: Query<(Entity, Has<NoIndirectDrawing>), With<Camera3d>>,
+    cameras: Query<
+        (Entity, Has<NoIndirectDrawing>),
+        (With<Camera3d>, Without<NoGraphicsSettings>),
+    >,
 ) {
     for (entity, direct) in &cameras {
         if direct != settings.direct_drawing {

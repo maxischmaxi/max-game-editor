@@ -12,7 +12,7 @@ use bevy::{
 };
 use bevy_egui::PrimaryEguiContext;
 use mge_format::MapKind;
-use mge_runtime::{DofSettings, SkyCamera};
+use mge_runtime::{DofSettings, GraphicsCamera, SkyCamera};
 
 use crate::{preview::LiveIndex, state::Editor, workspace::Workspace};
 
@@ -141,6 +141,7 @@ fn match_map_kind(
             commands.spawn((
                 Camera3d::default(),
                 ViewportCamera,
+                GraphicsCamera,
                 TransformGizmoCamera,
                 OrbitCamera {
                     speed: editor.settings.fly_speed,
@@ -202,6 +203,7 @@ fn measure(time: Res<Time<Real>>, mut editor: ResMut<Editor>, mut seen: Local<(f
 fn preview_dof(
     mut commands: Commands,
     editor: Res<Editor>,
+    settings: Res<DofSettings>,
     camera: Query<(Entity, Option<&DepthOfField>), (With<ViewportCamera>, With<Camera3d>)>,
 ) {
     let Ok((entity, current)) = camera.single() else {
@@ -210,7 +212,7 @@ fn preview_dof(
     let wanted = editor
         .selected_lens()
         .filter(|_| editor.preview_dof && !editor.staging())
-        .and_then(|(_, dof)| mge_runtime::depth_of_field(&dof, &DofSettings::default()));
+        .and_then(|(_, dof)| mge_runtime::depth_of_field(&dof, &settings));
     match (wanted, current) {
         (Some(wanted), Some(current)) if same_lens(&wanted, current) => {}
         (Some(wanted), _) => {
@@ -254,20 +256,18 @@ fn sky_effects(
 }
 
 /// The viewport and the overlay of the transform gizmo draw into one
-/// picture, so both take the samples per pixel of the settings.
-#[allow(clippy::type_complexity)]
+/// picture, so the overlay takes the samples per pixel of the viewport.
 fn antialiasing(
     mut commands: Commands,
-    editor: Res<Editor>,
-    cameras: Query<
-        (Entity, &Camera, Option<&Msaa>, Has<ViewportCamera>),
-        Or<(With<ViewportCamera>, With<Camera3d>)>,
-    >,
+    viewport: Query<&Msaa, (With<ViewportCamera>, With<Camera3d>)>,
+    overlays: Query<(Entity, &Camera, Option<&Msaa>), (With<Camera3d>, Without<ViewportCamera>)>,
 ) {
-    let wanted = editor.settings.msaa();
-    for (entity, camera, msaa, viewport) in &cameras {
-        if (viewport || camera.order == GIZMO_ORDER) && msaa != Some(&wanted) {
-            commands.entity(entity).try_insert(wanted);
+    let Ok(wanted) = viewport.single() else {
+        return;
+    };
+    for (entity, camera, msaa) in &overlays {
+        if camera.order == GIZMO_ORDER && msaa != Some(wanted) {
+            commands.entity(entity).try_insert(*wanted);
         }
     }
 }

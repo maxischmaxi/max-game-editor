@@ -105,6 +105,37 @@
 //! pick a shader in the editor. It replaces only the fragment stage and gets
 //! everything the built in sky gets, start from [`SKY_TEMPLATE_SHADER`].
 //!
+//! # Graphics options
+//!
+//! [`GraphicsSettings`] is everything an options menu offers in one resource:
+//! vsync, window mode and resolution, anti-aliasing, shadows, textures, detail
+//! levels and effects. Hand it to [`MgePlugin`] and change it whenever the
+//! player does, the runtime carries it to the window, the cameras and the
+//! lights:
+//!
+//! ```ignore
+//! app.add_plugins(MgePlugin {
+//!     graphics: GraphicsSettings::load_or_default("graphics.ron"),
+//!     ..default()
+//! });
+//!
+//! fn menu(mut graphics: ResMut<GraphicsSettings>) {
+//!     graphics.apply_preset(GraphicsPreset::Medium); // keeps the display
+//!     graphics.display.vsync = Vsync::Off;
+//!     graphics.shadows.distance = 200.0; // any single value
+//!     let _ = graphics.save("graphics.ron");
+//! }
+//! ```
+//!
+//! None of it is in your way. A group is only carried over when it changes,
+//! so what stays at its default leaves your window, your cameras and
+//! [`RenderSettings`], [`LodSettings`], [`DofSettings`] and [`SkyConfig`] as
+//! you set them up. [`GraphicsConfig`] hands whole groups back to you, for
+//! example the window, [`NoGraphicsSettings`] keeps one camera or light out,
+//! and with `all_cameras` off only cameras with [`GraphicsCamera`] follow.
+//! Texture options show on what is loaded after the change,
+//! [`GraphicsSettings::needs_reload`] tells when that is the case.
+//!
 //! # Animation
 //!
 //! A model with an animator set up in the editor carries [`MgeAnimator`] as
@@ -166,6 +197,7 @@ pub mod assets;
 pub mod bench;
 pub mod components;
 mod dof;
+mod graphics;
 mod lod;
 pub mod mipmaps;
 pub mod paths;
@@ -193,6 +225,12 @@ pub use assets::{
 };
 pub use components::*;
 pub use dof::{DofSettings, MgeDepthOfField, depth_of_field};
+pub use graphics::{
+    AmbientOcclusion, AntiAliasing, DepthOfFieldQuality, DetailSettings, DisplayMode,
+    DisplaySettings, DrawCalls, EffectSettings, GraphicsCamera, GraphicsConfig, GraphicsError,
+    GraphicsPreset,
+    GraphicsSettings, NoGraphicsSettings, ShadowFiltering, ShadowSettings, TextureSettings, Vsync,
+};
 pub use lod::{
     LOD_MESH_NAME, LodBias, LodCopyOf, LodCrossfade, LodLevel, LodOf, LodOverride, LodSettings,
     MgeLod, MgeLodMeshes, ModelLod,
@@ -214,6 +252,12 @@ pub mod prelude {
     pub use crate::assets::{MgeCollider, MgeMap, MgeMaterial, MgePrefab, MgeWorld};
     pub use crate::components::*;
     pub use crate::dof::{DofSettings, MgeDepthOfField};
+    pub use crate::graphics::{
+        AmbientOcclusion, AntiAliasing, DepthOfFieldQuality, DisplayMode, DrawCalls,
+        GraphicsCamera, GraphicsConfig, GraphicsPreset, GraphicsSettings, NoGraphicsSettings, ShadowFiltering,
+        Vsync,
+    };
+    pub use crate::render::RenderSettings;
     pub use crate::lod::{
         LodBias, LodCopyOf, LodCrossfade, LodLevel, LodOf, LodOverride, LodSettings, ModelLod,
     };
@@ -260,6 +304,12 @@ pub struct MgePlugin {
     pub sky: SkyConfig,
     /// Shadows and draw calls, later changed through the [`RenderSettings`] resource.
     pub render: RenderSettings,
+    /// The graphics options of the game, later changed through the
+    /// [`GraphicsSettings`] resource. What is not at its default here wins
+    /// over the fields above.
+    pub graphics: GraphicsSettings,
+    /// Which of the graphics options the runtime carries out.
+    pub graphics_config: GraphicsConfig,
 }
 
 static ANISOTROPY: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(16);
@@ -274,6 +324,19 @@ pub(crate) fn terrain_texture_size() -> u32 {
 
 pub(crate) fn fast_materials() -> bool {
     FAST_MATERIALS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Textures loaded from here on use these.
+pub(crate) fn set_texture_options(anisotropy: u16, terrain_size: u32, fast_materials: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    ANISOTROPY.store(anisotropy.clamp(1, 16), Relaxed);
+    TERRAIN_TEXTURE_SIZE.store(
+        terrain_size
+            .clamp(16, terrain::material::MAX_LAYER_TEXTURE_SIZE)
+            .next_power_of_two(),
+        Relaxed,
+    );
+    FAST_MATERIALS.store(fast_materials, Relaxed);
 }
 
 /// The anisotropy tiled textures are sampled with.
@@ -292,23 +355,29 @@ impl Default for MgePlugin {
             depth_of_field: DofSettings::default(),
             sky: SkyConfig::default(),
             render: RenderSettings::default(),
+            graphics: GraphicsSettings::default(),
+            graphics_config: GraphicsConfig::default(),
         }
     }
 }
 
 impl Plugin for MgePlugin {
     fn build(&self, app: &mut App) {
-        ANISOTROPY.store(
-            self.anisotropy.clamp(1, 16),
-            std::sync::atomic::Ordering::Relaxed,
+        set_texture_options(
+            self.anisotropy,
+            self.terrain_texture_size,
+            self.fast_materials,
         );
-        TERRAIN_TEXTURE_SIZE.store(
-            self.terrain_texture_size
-                .clamp(16, terrain::material::MAX_LAYER_TEXTURE_SIZE)
-                .next_power_of_two(),
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        FAST_MATERIALS.store(self.fast_materials, std::sync::atomic::Ordering::Relaxed);
+        // before the first asset loads, the rest follows with the first frame
+        let textures = self.graphics.clone().clamped().textures;
+        let config = &self.graphics_config;
+        if config.enabled && config.textures && textures != TextureSettings::default() {
+            set_texture_options(
+                textures.anisotropy,
+                textures.terrain_size,
+                textures.fast_materials,
+            );
+        }
         // needs the renderer, headless apps only get the asset type
         bevy::asset::embedded_asset!(app, "surface.wesl");
         bevy::asset::embedded_asset!(app, "terrain.wesl");
@@ -356,6 +425,7 @@ impl Plugin for MgePlugin {
         tilemap::plugin(app);
         terrain::sync::plugin(app);
         sky::plugin(app, self.sky.clone());
+        graphics::plugin(app, self.graphics.clone(), self.graphics_config.clone());
         if rendered {
             render::plugin(app, self.render.clone());
             dof::plugin(app, self.depth_of_field.clone());

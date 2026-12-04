@@ -15,7 +15,7 @@ use bevy::render::diagnostic::RenderDiagnosticsPlugin;
 use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
 use bevy::window::{PresentMode, PrimaryWindow};
 
-use crate::RenderSettings;
+use crate::{AmbientOcclusion, AntiAliasing, DrawCalls, GraphicsPreset, GraphicsSettings};
 use crate::components::MapReady;
 use crate::lod::LodSettings;
 use crate::sky::material::SkyDome;
@@ -145,19 +145,55 @@ impl BenchConfig {
     }
 }
 
-/// Toggles with a value that set the [`RenderSettings`] of a run:
-/// `cascades=<n>`, `shadow_distance=<m>`, `shadow_map=<px>`,
-/// `local_shadows=<n>`, `direct` and `indirect`.
-fn render_toggles(config: &BenchConfig, settings: &mut RenderSettings) {
-    for toggle in &config.toggles {
-        let (name, value) = toggle.split_once('=').unwrap_or((toggle, ""));
+/// Toggles that set the [`GraphicsSettings`] of a run: `preset=<low|medium|
+/// high|ultra>`, `aa=<off|fxaa|msaa2|msaa4|msaa8|taa>`, `ao=<off|low|medium|
+/// high|ultra>`, `cascades=<n>`, `shadow_distance=<m>`, `shadow_map=<px>`,
+/// `local_shadows=<n>`, `direct` and `indirect`. A preset comes first.
+pub fn graphics_toggles(config: &BenchConfig, settings: &mut GraphicsSettings) {
+    let toggles = || {
+        config
+            .toggles
+            .iter()
+            .map(|toggle| toggle.split_once('=').unwrap_or((toggle, "")))
+    };
+    for (name, value) in toggles() {
+        let preset = match (name, value) {
+            ("preset", "low") => GraphicsPreset::Low,
+            ("preset", "medium") => GraphicsPreset::Medium,
+            ("preset", "high") => GraphicsPreset::High,
+            ("preset", "ultra") => GraphicsPreset::Ultra,
+            _ => continue,
+        };
+        settings.apply_preset(preset);
+    }
+    for (name, value) in toggles() {
+        let shadows = &mut settings.shadows;
         match name {
-            "cascades" => settings.shadow_cascades = value.parse().unwrap_or(4),
-            "shadow_distance" => settings.shadow_distance = value.parse().unwrap_or(150.0),
-            "shadow_map" => settings.shadow_map_size = value.parse().unwrap_or(2048),
-            "local_shadows" => settings.local_shadows = value.parse().ok(),
-            "direct" => settings.direct_drawing = true,
-            "indirect" => settings.direct_drawing = false,
+            "cascades" => shadows.cascades = value.parse().unwrap_or(4),
+            "shadow_distance" => shadows.distance = value.parse().unwrap_or(150.0),
+            "shadow_map" => shadows.map_size = value.parse().unwrap_or(2048),
+            "local_shadows" => shadows.local_lights = value.parse().ok(),
+            "direct" => settings.direct_drawing = DrawCalls::Direct,
+            "indirect" => settings.direct_drawing = DrawCalls::Indirect,
+            "aa" => {
+                settings.anti_aliasing = match value {
+                    "off" => AntiAliasing::Off,
+                    "fxaa" => AntiAliasing::Fxaa,
+                    "msaa2" => AntiAliasing::Msaa2,
+                    "msaa8" => AntiAliasing::Msaa8,
+                    "taa" => AntiAliasing::Taa,
+                    _ => AntiAliasing::Msaa4,
+                }
+            }
+            "ao" => {
+                settings.effects.ambient_occlusion = match value {
+                    "low" => AmbientOcclusion::Low,
+                    "medium" => AmbientOcclusion::Medium,
+                    "high" => AmbientOcclusion::High,
+                    "ultra" => AmbientOcclusion::Ultra,
+                    _ => AmbientOcclusion::Off,
+                }
+            }
             _ => {}
         }
     }
@@ -207,9 +243,13 @@ impl Plugin for BenchPlugin {
         if config.has("no_lod") {
             app.world_mut().resource_mut::<LodSettings>().enabled = false;
         }
-        // toggles like `cascades=2`, see `render_toggles`
-        if let Some(mut settings) = app.world_mut().get_resource_mut::<RenderSettings>() {
-            render_toggles(&config, &mut settings);
+        // toggles like `cascades=2`, see `graphics_toggles`
+        if let Some(mut settings) = app.world_mut().get_resource_mut::<GraphicsSettings>() {
+            let mut wanted = settings.clone();
+            graphics_toggles(&config, &mut wanted);
+            if *settings != wanted {
+                *settings = wanted;
+            }
         }
         app.insert_resource(config)
             .init_resource::<Bench>()

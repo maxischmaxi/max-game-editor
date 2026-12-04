@@ -12,6 +12,11 @@ use bevy_egui::{
     egui::{self, Rect, Sense, pos2, vec2},
 };
 
+use mge_runtime::{
+    AmbientOcclusion, AntiAliasing, DepthOfFieldQuality, DrawCalls, GraphicsPreset,
+    ShadowFiltering,
+};
+
 use crate::{
     browse::{Fuzzy, Sort},
     settings::Settings,
@@ -34,33 +39,48 @@ const WIDE_ROW: f32 = 480.0;
 const SEARCH_WIDTH: f32 = 260.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Category {
+pub enum Category {
     Mouse,
     Camera,
     Viewport,
+    Graphics,
     Snapping,
     Saving,
     Assets,
 }
 
 impl Category {
-    const ALL: [Category; 6] = [
+    pub const ALL: [Category; 7] = [
         Category::Mouse,
         Category::Camera,
         Category::Viewport,
+        Category::Graphics,
         Category::Snapping,
         Category::Saving,
         Category::Assets,
     ];
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Category::Mouse => "Mouse",
             Category::Camera => "Camera",
             Category::Viewport => "Viewport",
+            Category::Graphics => "Graphics",
             Category::Snapping => "Snapping",
             Category::Saving => "Saving",
             Category::Assets => "Asset Browser",
+        }
+    }
+
+    fn about(self) -> &'static str {
+        match self {
+            Category::Mouse => "How the mouse moves the camera.",
+            Category::Camera => "The camera of the viewport.",
+            Category::Viewport => "What the viewport shows on top of the map.",
+            Category::Graphics => "How the viewport is drawn. A game sets its own options.",
+            Category::Snapping => "Steps the gizmo snaps to.",
+            Category::Saving => "When the project is saved.",
+            Category::Assets => "How the asset browser lists files.",
         }
     }
 
@@ -69,6 +89,7 @@ impl Category {
             Category::Mouse => icon::MOUSE,
             Category::Camera => icon::VIDEO_CAMERA,
             Category::Viewport => icon::MONITOR,
+            Category::Graphics => icon::SLIDERS_HORIZONTAL,
             Category::Snapping => icon::MAGNET,
             Category::Saving => icon::FLOPPY_DISK,
             Category::Assets => icon::FOLDER_SIMPLE,
@@ -79,30 +100,50 @@ impl Category {
 /// One setting: how it is found, shown and reset.
 struct Entry {
     category: Category,
+    /// Caption the setting is grouped under inside its category, may be empty.
+    group: &'static str,
     label: &'static str,
     help: &'static str,
     /// Extra words the search knows it by.
     keywords: &'static str,
-    /// Only read when the editor starts.
-    restart: bool,
+    /// Only shows on assets loaded after the change.
+    reload: bool,
+    /// Why the setting does nothing right now.
+    blocked: fn(&Settings) -> Option<&'static str>,
     show: fn(&mut egui::Ui, &mut Settings),
     same: fn(&Settings, &Settings) -> bool,
     reset: fn(&mut Settings, &Settings),
 }
 
 macro_rules! entry {
-    ($category:ident, $field:ident, $label:literal, $help:literal, $keywords:literal, $restart:literal, $show:expr) => {
+    ($category:ident, $($field:ident).+, $label:literal, $help:literal, $keywords:literal, $show:expr) => {
         Entry {
             category: Category::$category,
+            group: "",
             label: $label,
             help: $help,
             keywords: $keywords,
-            restart: $restart,
+            reload: false,
+            blocked: |_| None,
             show: $show,
-            same: |a, b| a.$field == b.$field,
-            reset: |s, defaults| s.$field = defaults.$field.clone(),
+            same: |a, b| a.$($field).+ == b.$($field).+,
+            reset: |s, defaults| s.$($field).+ = defaults.$($field).+.clone(),
         }
     };
+}
+
+/// A graphics setting with its group.
+macro_rules! graphics {
+    ($group:literal, $($field:ident).+, $label:literal, $help:literal, $keywords:literal, $show:expr) => {
+        Entry {
+            group: $group,
+            ..entry!(Graphics, graphics.$($field).+, $label, $help, $keywords, $show)
+        }
+    };
+}
+
+fn shadows_off(s: &Settings) -> Option<&'static str> {
+    (!s.graphics.shadows.enabled).then_some("Shadows are off.")
 }
 
 const ENTRIES: &[Entry] = &[
@@ -112,7 +153,6 @@ const ENTRIES: &[Entry] = &[
         "Look sensitivity",
         "How fast the camera turns while the right button is held.",
         "mouse rotate turn speed",
-        false,
         |ui, s| factor(ui, &mut s.look_sensitivity)
     ),
     entry!(
@@ -121,7 +161,6 @@ const ENTRIES: &[Entry] = &[
         "Invert Y",
         "Moving the mouse up looks down.",
         "vertical flip look",
-        false,
         |ui, s| toggle(ui, &mut s.invert_y)
     ),
     entry!(
@@ -130,7 +169,6 @@ const ENTRIES: &[Entry] = &[
         "Pan sensitivity",
         "How far the camera moves while dragging with the middle button.",
         "middle drag move",
-        false,
         |ui, s| factor(ui, &mut s.pan_sensitivity)
     ),
     entry!(
@@ -139,7 +177,6 @@ const ENTRIES: &[Entry] = &[
         "Wheel sensitivity",
         "What one step of the mouse wheel does.",
         "scroll zoom",
-        false,
         |ui, s| factor(ui, &mut s.wheel_sensitivity)
     ),
     entry!(
@@ -148,7 +185,6 @@ const ENTRIES: &[Entry] = &[
         "Fly speed",
         "Speed a camera starts with, the wheel changes it while flying.",
         "move wasd velocity",
-        false,
         |ui, s| {
             ui.add(
                 theme::Slider::new(&mut s.fly_speed, 0.5..=500.0)
@@ -163,7 +199,6 @@ const ENTRIES: &[Entry] = &[
         "Shift factor",
         "Flying speed is multiplied by this while shift is held.",
         "fast sprint boost",
-        false,
         |ui, s| {
             ui.add(
                 theme::Slider::new(&mut s.fast_factor, 1.0..=20.0)
@@ -178,7 +213,6 @@ const ENTRIES: &[Entry] = &[
         "Field of view",
         "Vertical angle the camera sees.",
         "fov zoom angle",
-        false,
         |ui, s| {
             ui.add(theme::Slider::new(&mut s.field_of_view, 20.0..=120.0).suffix("°"));
         }
@@ -189,7 +223,6 @@ const ENTRIES: &[Entry] = &[
         "Show coordinates",
         "Position readout in the corner of the viewport.",
         "position overlay hud",
-        false,
         |ui, s| toggle(ui, &mut s.show_coordinates)
     ),
     entry!(
@@ -198,7 +231,6 @@ const ENTRIES: &[Entry] = &[
         "Show grid",
         "Ground grid in 3D maps.",
         "floor lines",
-        false,
         |ui, s| toggle(ui, &mut s.show_grid)
     ),
     entry!(
@@ -207,123 +239,346 @@ const ENTRIES: &[Entry] = &[
         "VSync",
         "Waits for the display: no tearing and less power, a little more latency.",
         "vertical sync tearing fps frame rate",
-        false,
         |ui, s| toggle(ui, &mut s.vsync)
     ),
-    entry!(
-        Viewport,
-        anisotropy,
-        "Texture filtering",
-        "Anisotropic filtering of tiled textures, lower is faster on weak graphics cards.",
-        "anisotropic quality performance",
-        true,
-        |ui, s| choice(
-            ui,
-            "anisotropy",
-            &mut s.anisotropy,
-            &[1, 2, 4, 8, 16],
-            |v| format!("{v}×")
-        )
-    ),
-    entry!(
-        Viewport,
-        terrain_texture_size,
-        "Terrain textures",
-        "Largest edge of the terrain layer textures, smaller needs less graphics memory.",
-        "resolution memory vram quality",
-        true,
-        |ui, s| choice(
-            ui,
-            "terrain textures",
-            &mut s.terrain_texture_size,
-            &[128, 256, 512, 1024],
-            |v| format!("{v} px")
-        )
-    ),
-    entry!(
-        Viewport,
-        fast_materials,
-        "Fast materials",
-        "Blended materials dither and terrain drops weak layers.",
-        "performance quality speed",
-        true,
-        |ui, s| toggle(ui, &mut s.fast_materials)
-    ),
-    entry!(
-        Viewport,
-        msaa,
-        "Anti-aliasing",
-        "Samples per pixel, fewer is faster on large viewports.",
-        "msaa multisampling edges quality performance",
-        false,
-        |ui, s| choice(ui, "msaa", &mut s.msaa, &[1, 2, 4], |v| match v {
-            1 => "Off".to_string(),
-            v => format!("{v}×"),
-        })
-    ),
-    entry!(
-        Viewport,
-        shadow_cascades,
-        "Sun shadow cascades",
-        "Every cascade draws the map once more, fewer is faster and coarser in the distance.",
-        "shadows quality performance directional",
-        false,
-        |ui, s| choice(ui, "shadow cascades", &mut s.shadow_cascades, &[1, 2, 3, 4], |v| {
-            v.to_string()
-        })
-    ),
-    entry!(
-        Viewport,
-        shadow_distance,
-        "Sun shadow distance",
-        "How far from the camera the sun casts shadows, nearer makes them sharper.",
-        "shadows range quality directional",
-        false,
-        |ui, s| {
-            ui.add(theme::Slider::new(&mut s.shadow_distance, 20.0..=500.0).suffix(" m"));
-        }
-    ),
-    entry!(
-        Viewport,
-        shadow_map_size,
-        "Shadow resolution",
-        "Edge of a shadow map of the sun and of spot lights.",
-        "shadows quality memory vram performance",
-        false,
-        |ui, s| choice(
-            ui,
-            "shadow map",
-            &mut s.shadow_map_size,
-            &[512, 1024, 2048, 4096],
-            |v| format!("{v} px")
-        )
-    ),
-    entry!(
-        Viewport,
-        local_shadows,
-        "Lights with shadows",
-        "Spot and point lights casting shadows at once, the nearest win. Every one draws the map again.",
-        "shadows spot point lights budget performance",
-        false,
-        |ui, s| choice(
-            ui,
-            "local shadows",
-            &mut s.local_shadows,
-            &[0, 1, 2, 4, 8],
-            |v| match v {
-                0 => "All".to_string(),
-                v => v.to_string(),
+    Entry {
+        group: "Quality",
+        same: |a, b| a.graphics == b.graphics,
+        reset: |s, defaults| s.graphics = defaults.graphics.clone(),
+        ..entry!(
+            Graphics,
+            graphics,
+            "Preset",
+            "Sets every option below at once. None is marked while options differ from all of them.",
+            "quality low medium high ultra performance",
+            |ui, s| {
+                let current = s.graphics.matching_preset();
+                let at = GraphicsPreset::ALL.iter().position(|preset| Some(*preset) == current);
+                let labels = GraphicsPreset::ALL.map(GraphicsPreset::label);
+                if let Some(picked) = segments(ui, "preset", at, &labels) {
+                    s.graphics.apply_preset(GraphicsPreset::ALL[picked]);
+                }
             }
         )
+    },
+    graphics!(
+        "Anti-aliasing",
+        anti_aliasing,
+        "Anti-aliasing",
+        "Smooths edges. MSAA draws more samples per pixel, FXAA and TAA work on the finished image.",
+        "msaa fxaa taa multisampling edges jaggies quality performance",
+        |ui, s| choice(
+            ui,
+            "anti-aliasing",
+            &mut s.graphics.anti_aliasing,
+            &[
+                AntiAliasing::Off,
+                AntiAliasing::Fxaa,
+                AntiAliasing::Msaa2,
+                AntiAliasing::Msaa4,
+                AntiAliasing::Msaa8,
+                AntiAliasing::Taa,
+            ],
+            |v| match v {
+                AntiAliasing::Off => "Off",
+                AntiAliasing::Fxaa => "FXAA",
+                AntiAliasing::Msaa2 => "MSAA 2×",
+                AntiAliasing::Msaa4 => "MSAA 4×",
+                AntiAliasing::Msaa8 => "MSAA 8×",
+                AntiAliasing::Taa => "TAA",
+            }
+            .to_owned()
+        )
     ),
-    entry!(
-        Viewport,
+    graphics!(
+        "Shadows",
+        shadows.enabled,
+        "Shadows",
+        "Off keeps every light from casting shadows.",
+        "shadow lights performance",
+        |ui, s| toggle(ui, &mut s.graphics.shadows.enabled)
+    ),
+    Entry {
+        blocked: shadows_off,
+        ..graphics!(
+            "Shadows",
+            shadows.cascades,
+            "Sun shadow cascades",
+            "Every cascade draws the map once more, fewer is faster and coarser in the distance.",
+            "shadows quality performance directional",
+            |ui, s| {
+                let at = s.graphics.shadows.cascades.checked_sub(1);
+                if let Some(picked) = segments(ui, "cascades", at, &["1", "2", "3", "4"]) {
+                    s.graphics.shadows.cascades = picked + 1;
+                }
+            }
+        )
+    },
+    Entry {
+        blocked: shadows_off,
+        ..graphics!(
+            "Shadows",
+            shadows.distance,
+            "Sun shadow distance",
+            "How far from the camera the sun casts shadows, nearer makes them sharper.",
+            "shadows range quality directional",
+            |ui, s| {
+                ui.add(
+                    theme::Slider::new(&mut s.graphics.shadows.distance, 20.0..=500.0)
+                        .fixed_decimals(0)
+                        .suffix(" m"),
+                );
+            }
+        )
+    },
+    Entry {
+        blocked: shadows_off,
+        ..graphics!(
+            "Shadows",
+            shadows.map_size,
+            "Shadow resolution",
+            "Edge of a shadow map of the sun and of spot lights.",
+            "shadows quality memory vram performance",
+            |ui, s| choice(
+                ui,
+                "shadow map",
+                &mut s.graphics.shadows.map_size,
+                &[512, 1024, 2048, 4096],
+                |v| format!("{v} px")
+            )
+        )
+    },
+    Entry {
+        blocked: shadows_off,
+        ..graphics!(
+            "Shadows",
+            shadows.point_map_size,
+            "Point light shadow resolution",
+            "Edge of each of the six shadow maps of a point light.",
+            "shadows quality memory vram performance omni",
+            |ui, s| choice(
+                ui,
+                "point shadow map",
+                &mut s.graphics.shadows.point_map_size,
+                &[256, 512, 1024, 2048],
+                |v| format!("{v} px")
+            )
+        )
+    },
+    Entry {
+        blocked: shadows_off,
+        ..graphics!(
+            "Shadows",
+            shadows.local_lights,
+            "Lights with shadows",
+            "Spot and point lights casting shadows at once, the nearest win. Every one draws the map again.",
+            "shadows spot point lights budget performance",
+            |ui, s| choice(
+                ui,
+                "local shadows",
+                &mut s.graphics.shadows.local_lights,
+                &[Some(0), Some(1), Some(2), Some(4), Some(8), None],
+                |v| match v {
+                    None => "All".to_owned(),
+                    Some(0) => "None".to_owned(),
+                    Some(v) => v.to_string(),
+                }
+            )
+        )
+    },
+    Entry {
+        blocked: shadows_off,
+        ..graphics!(
+            "Shadows",
+            shadows.filtering,
+            "Shadow edges",
+            "How the edge of a shadow is softened. Temporal is grainy without TAA.",
+            "shadows filtering soft hard pcf quality",
+            |ui, s| choice(
+                ui,
+                "shadow filtering",
+                &mut s.graphics.shadows.filtering,
+                &[
+                    ShadowFiltering::Fast,
+                    ShadowFiltering::Smooth,
+                    ShadowFiltering::Temporal,
+                ],
+                |v| match v {
+                    ShadowFiltering::Fast => "Fast",
+                    ShadowFiltering::Smooth => "Smooth",
+                    ShadowFiltering::Temporal => "Temporal",
+                }
+                .to_owned()
+            )
+        )
+    },
+    Entry {
+        reload: true,
+        ..graphics!(
+            "Textures",
+            textures.anisotropy,
+            "Texture filtering",
+            "Anisotropic filtering of tiled textures, lower is faster on weak graphics cards.",
+            "anisotropic quality performance",
+            |ui, s| choice(
+                ui,
+                "anisotropy",
+                &mut s.graphics.textures.anisotropy,
+                &[1, 2, 4, 8, 16],
+                |v| format!("{v}×")
+            )
+        )
+    },
+    Entry {
+        reload: true,
+        ..graphics!(
+            "Textures",
+            textures.terrain_size,
+            "Terrain textures",
+            "Largest edge of the terrain layer textures, smaller needs less graphics memory.",
+            "resolution memory vram quality",
+            |ui, s| choice(
+                ui,
+                "terrain textures",
+                &mut s.graphics.textures.terrain_size,
+                &[128, 256, 512, 1024],
+                |v| format!("{v} px")
+            )
+        )
+    },
+    Entry {
+        reload: true,
+        ..graphics!(
+            "Textures",
+            textures.fast_materials,
+            "Fast materials",
+            "Blended materials dither and terrain drops weak layers.",
+            "performance quality speed",
+            |ui, s| toggle(ui, &mut s.graphics.textures.fast_materials)
+        )
+    },
+    graphics!(
+        "Detail",
+        detail.bias,
+        "Detail distance",
+        "Scales how far away models switch to coarser levels, higher keeps detail for longer.",
+        "lod level of detail bias quality performance",
+        |ui, s| {
+            ui.add(
+                theme::Slider::new(&mut s.graphics.detail.bias, 0.25..=4.0)
+                    .fixed_decimals(2)
+                    .suffix("×"),
+            );
+        }
+    ),
+    graphics!(
+        "Effects",
+        effects.hdr,
+        "HDR",
+        "Draws with a wide range of brightness, what bloom and the sky glow build on.",
+        "high dynamic range brightness",
+        |ui, s| toggle(ui, &mut s.graphics.effects.hdr)
+    ),
+    Entry {
+        blocked: |s| (!s.graphics.effects.hdr).then_some("Needs HDR."),
+        ..graphics!(
+            "Effects",
+            effects.bloom,
+            "Bloom",
+            "Bright things glow.",
+            "glow light",
+            |ui, s| toggle(ui, &mut s.graphics.effects.bloom)
+        )
+    },
+    graphics!(
+        "Effects",
+        effects.fog,
+        "Fog",
+        "Fog and haze of the sky.",
+        "haze atmosphere distance",
+        |ui, s| toggle(ui, &mut s.graphics.effects.fog)
+    ),
+    graphics!(
+        "Effects",
+        effects.tonemapping,
+        "Tonemapping",
+        "The tonemapping a sky asks for, off keeps the default of the camera.",
+        "colors exposure grading",
+        |ui, s| toggle(ui, &mut s.graphics.effects.tonemapping)
+    ),
+    graphics!(
+        "Effects",
+        effects.depth_of_field,
+        "Depth of field",
+        "Blur outside the focus of a camera. Fast always uses the cheap blur.",
+        "dof blur bokeh focus",
+        |ui, s| choice(
+            ui,
+            "depth of field",
+            &mut s.graphics.effects.depth_of_field,
+            &[
+                DepthOfFieldQuality::Off,
+                DepthOfFieldQuality::Fast,
+                DepthOfFieldQuality::Full,
+            ],
+            |v| match v {
+                DepthOfFieldQuality::Off => "Off",
+                DepthOfFieldQuality::Fast => "Fast",
+                DepthOfFieldQuality::Full => "Full",
+            }
+            .to_owned()
+        )
+    ),
+    Entry {
+        blocked: |s| s
+            .graphics
+            .anti_aliasing
+            .is_msaa()
+            .then_some("Not drawn with MSAA, pick another anti-aliasing."),
+        ..graphics!(
+            "Effects",
+            effects.ambient_occlusion,
+            "Ambient occlusion",
+            "Darkens creases and where things touch.",
+            "ssao ao shading contact",
+            |ui, s| choice(
+                ui,
+                "ambient occlusion",
+                &mut s.graphics.effects.ambient_occlusion,
+                &[
+                    AmbientOcclusion::Off,
+                    AmbientOcclusion::Low,
+                    AmbientOcclusion::Medium,
+                    AmbientOcclusion::High,
+                    AmbientOcclusion::Ultra,
+                ],
+                |v| match v {
+                    AmbientOcclusion::Off => "Off",
+                    AmbientOcclusion::Low => "Low",
+                    AmbientOcclusion::Medium => "Medium",
+                    AmbientOcclusion::High => "High",
+                    AmbientOcclusion::Ultra => "Ultra",
+                }
+                .to_owned()
+            )
+        )
+    },
+    graphics!(
+        "Advanced",
         direct_drawing,
         "Direct drawing",
         "Draws meshes without building the draw calls on the graphics card, which is faster in most maps.",
         "indirect draw calls culling occlusion performance",
-        false,
-        |ui, s| toggle(ui, &mut s.direct_drawing)
+        |ui, s| {
+            let mut on = s.graphics.direct_drawing == DrawCalls::Direct;
+            if theme::switch(ui, &mut on).changed() {
+                s.graphics.direct_drawing = if on {
+                    DrawCalls::Direct
+                } else {
+                    DrawCalls::Indirect
+                };
+            }
+        }
     ),
     entry!(
         Snapping,
@@ -331,7 +586,6 @@ const ENTRIES: &[Entry] = &[
         "Move step",
         "Distance moves snap to while snapping is on.",
         "translate grid snap",
-        false,
         |ui, s| step(ui, &mut s.snap_translate, 0.05, "")
     ),
     entry!(
@@ -340,7 +594,6 @@ const ENTRIES: &[Entry] = &[
         "Rotate step",
         "Angle rotations snap to while snapping is on.",
         "rotation angle snap",
-        false,
         |ui, s| step(ui, &mut s.snap_rotate, 1.0, "°")
     ),
     entry!(
@@ -349,7 +602,6 @@ const ENTRIES: &[Entry] = &[
         "Scale step",
         "Amount scaling snaps to while snapping is on.",
         "size snap",
-        false,
         |ui, s| step(ui, &mut s.snap_scale, 0.01, "")
     ),
     entry!(
@@ -358,7 +610,6 @@ const ENTRIES: &[Entry] = &[
         "Autosave",
         "Saves the project every few minutes while it has unsaved changes.",
         "auto save backup interval minutes",
-        false,
         |ui, s| {
             let mut on = s.autosave_minutes > 0;
             if theme::switch(ui, &mut on).changed() {
@@ -379,7 +630,6 @@ const ENTRIES: &[Entry] = &[
         "Tiles",
         "Shows assets as tiles with previews instead of rows.",
         "grid thumbnails previews view",
-        false,
         |ui, s| toggle(ui, &mut s.assets_grid)
     ),
     entry!(
@@ -388,7 +638,6 @@ const ENTRIES: &[Entry] = &[
         "Tile size",
         "Edge of a tile in the asset browser.",
         "thumbnail preview size",
-        false,
         |ui, s| {
             ui.add(
                 theme::Slider::new(&mut s.assets_tile, 64.0..=192.0)
@@ -403,7 +652,6 @@ const ENTRIES: &[Entry] = &[
         "Sort by",
         "Order of the assets in the browser.",
         "order sorting",
-        false,
         |ui, s| choice(ui, "asset sort", &mut s.assets_sort, &Sort::ALL, |v| v
             .label()
             .to_owned())
@@ -414,7 +662,6 @@ const ENTRIES: &[Entry] = &[
         "Descending",
         "Reverses the order of the assets.",
         "reverse order sorting",
-        false,
         |ui, s| toggle(ui, &mut s.assets_descending)
     ),
 ];
@@ -448,6 +695,63 @@ fn choice<T: PartialEq + Copy>(
         });
 }
 
+/// Row of text cells with one of them marked, as wide as there is room.
+/// Returns the cell that was clicked.
+fn segments(ui: &mut egui::Ui, salt: &str, current: Option<usize>, labels: &[&str]) -> Option<usize> {
+    let pad = 2.0;
+    let width = ui.available_width().min(240.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, theme::CONTROL), Sense::hover());
+    let id = ui.id().with(("segments", salt));
+    let enabled = ui.is_enabled();
+    let cell = vec2(
+        (width - pad * 2.0) / labels.len() as f32,
+        theme::CONTROL - pad * 2.0,
+    );
+    let cell_rect =
+        |index: f32| Rect::from_min_size(rect.min + vec2(pad + cell.x * index, pad), cell);
+    let painter = ui.painter();
+    painter.rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), theme::BG);
+    if let Some(current) = current {
+        let slide = ui
+            .ctx()
+            .animate_value_with_time(id.with("slide"), current as f32, 0.16);
+        painter.rect_filled(
+            cell_rect(slide),
+            egui::CornerRadius::same(theme::RADIUS - 2),
+            if enabled {
+                theme::SURFACE_ACTIVE
+            } else {
+                theme::SURFACE
+            },
+        );
+    }
+    let mut clicked = None;
+    for (index, label) in labels.iter().enumerate() {
+        let item = cell_rect(index as f32);
+        let response = ui.interact(item, id.with(index), Sense::click());
+        if response.clicked() {
+            clicked = Some(index);
+        }
+        let color = if !enabled {
+            theme::TEXT_WEAK.gamma_multiply(0.6)
+        } else if Some(index) == current {
+            theme::TEXT_STRONG
+        } else if response.hovered() {
+            theme::TEXT
+        } else {
+            theme::TEXT_WEAK
+        };
+        ui.painter().text(
+            item.center(),
+            egui::Align2::CENTER_CENTER,
+            *label,
+            egui::FontId::proportional(12.5),
+            color,
+        );
+    }
+    clicked
+}
+
 /// An entry the search let through, with the letters of its label that were hit.
 struct Shown {
     index: usize,
@@ -473,17 +777,25 @@ fn search(query: &str) -> Vec<Shown> {
                 let hits = fuzzy.hits(entry.label);
                 return Some(Shown { index, hits });
             }
+            // the long texts only count where they hold every word, letters
+            // scattered over a description would let nearly all through
             let all = format!(
-                "{} {} {} {}",
+                "{} {} {} {} {}",
                 entry.label,
                 entry.category.label(),
+                entry.group,
                 entry.keywords,
                 entry.help
-            );
-            fuzzy.score(&all).map(|_| Shown {
-                index,
-                hits: Vec::new(),
-            })
+            )
+            .to_lowercase();
+            let words = query.to_lowercase();
+            words
+                .split_whitespace()
+                .all(|word| all.contains(word))
+                .then(|| Shown {
+                    index,
+                    hits: Vec::new(),
+                })
         })
         .collect()
 }
@@ -637,7 +949,7 @@ fn body(ui: &mut egui::Ui, settings: &mut Settings, view: &mut SettingsView) -> 
     let mut close = false;
     part(ui, page_rect, |ui| close = page(ui, settings, view, &shown));
     let mut opened = None;
-    part(ui, footer_rect, |ui| opened = footer(ui, settings));
+    part(ui, footer_rect, |ui| opened = footer(ui, settings, view));
     ui.allocate_rect(full, Sense::hover());
     if let Some(folder) = opened
         && let Err(error) = open_folder(&folder)
@@ -664,6 +976,15 @@ fn column(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 
 fn sidebar(ui: &mut egui::Ui, view: &mut SettingsView, shown: &[Shown], compact: bool) {
     let total = shown.len();
+    let searching = !view.query.trim().is_empty();
+    // a count says how many matches there are, without a search it is noise
+    let note = |count: usize| {
+        if searching {
+            count.to_string()
+        } else {
+            String::new()
+        }
+    };
     let count_of = |category: Category| {
         shown
             .iter()
@@ -680,7 +1001,11 @@ fn sidebar(ui: &mut egui::Ui, view: &mut SettingsView, shown: &[Shown], compact:
             ui.add_space(4.0);
             for (at, category) in Category::ALL.into_iter().enumerate() {
                 let mut on = view.category == Some(at);
-                let tip = format!("{} ({})", category.label(), count_of(category));
+                let tip = if searching {
+                    format!("{} ({})", category.label(), count_of(category))
+                } else {
+                    category.label().to_owned()
+                };
                 if theme::icon_toggle(ui, &mut on, category.icon(), &tip).clicked() {
                     view.category = Some(at);
                 }
@@ -692,11 +1017,11 @@ fn sidebar(ui: &mut egui::Ui, view: &mut SettingsView, shown: &[Shown], compact:
         ui.add_space(8.0);
         ui.label(
             egui::RichText::new("Settings")
-                .font(egui::FontId::new(16.0, theme::strong_family()))
-                .color(theme::TEXT_STRONG),
+                .font(egui::FontId::new(13.0, theme::strong_family()))
+                .color(theme::TEXT_WEAK),
         );
     });
-    ui.add_space(14.0);
+    ui.add_space(10.0);
     egui::ScrollArea::vertical()
         .id_salt("settings side")
         .auto_shrink(false)
@@ -707,14 +1032,18 @@ fn sidebar(ui: &mut egui::Ui, view: &mut SettingsView, shown: &[Shown], compact:
                 view.category.is_none(),
                 0,
                 icon::STACK,
-                "All",
-                &total.to_string(),
+                "All Settings",
+                &note(total),
                 total == 0,
             )
             .clicked()
             {
                 view.category = None;
             }
+            ui.add_space(6.0);
+            let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+            ui.painter()
+                .hline(line.x_range(), line.center().y, egui::Stroke::new(1.0, theme::BORDER));
             ui.add_space(6.0);
             for (at, category) in Category::ALL.into_iter().enumerate() {
                 let count = count_of(category);
@@ -724,7 +1053,7 @@ fn sidebar(ui: &mut egui::Ui, view: &mut SettingsView, shown: &[Shown], compact:
                     0,
                     category.icon(),
                     category.label(),
-                    &count.to_string(),
+                    &note(count),
                     count == 0,
                 );
                 if row.clicked() {
@@ -774,23 +1103,38 @@ fn page(
                     // the title already names a single category
                     if wanted.is_none() {
                         if !first {
-                            ui.add_space(22.0);
+                            ui.add_space(26.0);
                         }
                         group_title(ui, category);
                     }
-                    first = false;
-                    card(ui, |ui| {
-                        for (at, shown) in rows.into_iter().enumerate() {
-                            row(
-                                ui,
-                                &ENTRIES[shown.index],
-                                &shown.hits,
-                                at == 0,
-                                settings,
-                                &defaults,
-                            );
+                    let mut at = 0;
+                    while at < rows.len() {
+                        let group = ENTRIES[rows[at].index].group;
+                        let end = rows[at..]
+                            .iter()
+                            .position(|shown| ENTRIES[shown.index].group != group)
+                            .map_or(rows.len(), |more| at + more);
+                        if !group.is_empty() {
+                            if at > 0 || wanted.is_some() && !first {
+                                ui.add_space(18.0);
+                            }
+                            caption(ui, group);
                         }
-                    });
+                        first = false;
+                        card(ui, |ui| {
+                            for (line, shown) in rows[at..end].iter().enumerate() {
+                                row(
+                                    ui,
+                                    &ENTRIES[shown.index],
+                                    &shown.hits,
+                                    line == 0,
+                                    settings,
+                                    &defaults,
+                                );
+                            }
+                        });
+                        at = end;
+                    }
                 }
                 ui.add_space(24.0);
             });
@@ -807,8 +1151,9 @@ fn header(
     let title = wanted.map_or("All Settings", Category::label);
     let query = view.query.trim().to_owned();
     let subtitle = match (count, query.is_empty()) {
-        (1, true) => "1 setting".to_owned(),
-        (n, true) => format!("{n} settings"),
+        (_, true) => wanted
+            .map_or("Preferences of the editor, saved as they change.", Category::about)
+            .to_owned(),
         (1, false) => format!("1 match for “{query}”"),
         (n, false) => format!("{n} matches for “{query}”"),
     };
@@ -817,13 +1162,16 @@ fn header(
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.label(
                 egui::RichText::new(title)
-                    .font(egui::FontId::new(20.0, theme::strong_family()))
+                    .font(egui::FontId::new(18.0, theme::strong_family()))
                     .color(theme::TEXT_STRONG),
             );
-            ui.label(
-                egui::RichText::new(subtitle)
-                    .size(12.0)
-                    .color(theme::TEXT_WEAK),
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(subtitle)
+                        .size(12.0)
+                        .color(theme::TEXT_WEAK),
+                )
+                .truncate(),
             );
         });
     };
@@ -909,26 +1257,37 @@ fn search_field(ui: &mut egui::Ui, view: &mut SettingsView, width: f32) -> bool 
 fn group_title(ui: &mut egui::Ui, category: Category) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        ui.add_space(2.0);
         ui.label(
             egui::RichText::new(category.icon())
-                .font(theme::icon_font(14.0))
-                .color(theme::TEXT_WEAK),
+                .font(theme::icon_font(15.0))
+                .color(theme::ACCENT_HOVER),
         );
         ui.label(
             egui::RichText::new(category.label())
-                .font(egui::FontId::new(13.0, theme::strong_family()))
-                .color(theme::TEXT),
+                .font(egui::FontId::new(14.0, theme::strong_family()))
+                .color(theme::TEXT_STRONG),
         );
     });
-    ui.add_space(8.0);
+    ui.add_space(10.0);
 }
 
-/// Rounded box around the rows of one category.
+/// Quiet line above the card of a group.
+fn caption(ui: &mut egui::Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(2.0);
+        ui.label(
+            egui::RichText::new(text)
+                .font(egui::FontId::new(12.0, theme::strong_family()))
+                .color(theme::TEXT_WEAK),
+        );
+    });
+    ui.add_space(6.0);
+}
+
+/// Rounded box around the rows of one group.
 fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .fill(theme::PANEL)
-        .stroke((1.0, theme::BORDER))
         .corner_radius(theme::RADIUS + 2)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -948,9 +1307,10 @@ fn row(
     defaults: &Settings,
 ) {
     let modified = !(entry.same)(s, defaults);
+    let blocked = (entry.blocked)(s);
     let full = ui.available_rect_before_wrap();
     let wide = full.width() >= WIDE_ROW;
-    let pad = vec2(16.0, 12.0);
+    let pad = vec2(16.0, 11.0);
     let left = full.left() + pad.x;
     let right = full.right() - pad.x;
     let top = full.top() + pad.y;
@@ -972,7 +1332,7 @@ fn row(
                     pos2(text_right.max(left + 60.0), full.bottom().max(top + 400.0)),
                 ))
                 .layout(egui::Layout::top_down(egui::Align::Min)),
-            |ui| describe(ui, entry, hits, modified),
+            |ui| describe(ui, entry, hits, modified, blocked),
         )
         .response
         .rect;
@@ -997,7 +1357,7 @@ fn row(
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.spacing_mut().slider_width =
                 (control.width() - reset - 8.0 - 70.0).clamp(60.0, 200.0);
-            ui.scope(|ui| {
+            ui.add_enabled_ui(blocked.is_none(), |ui| {
                 ui.set_max_width(control.width() - reset - 8.0);
                 (entry.show)(ui, s);
             });
@@ -1024,7 +1384,7 @@ fn row(
             egui::Shape::rect_filled(
                 rect.shrink(3.0),
                 egui::CornerRadius::same(theme::RADIUS),
-                theme::SURFACE.gamma_multiply(0.5),
+                theme::SURFACE.gamma_multiply(0.45),
             ),
         );
     }
@@ -1032,31 +1392,41 @@ fn row(
 }
 
 /// Name with its badges and the description below.
-fn describe(ui: &mut egui::Ui, entry: &Entry, hits: &[usize], modified: bool) {
+fn describe(
+    ui: &mut egui::Ui,
+    entry: &Entry,
+    hits: &[usize],
+    modified: bool,
+    blocked: Option<&str>,
+) {
     ui.spacing_mut().item_spacing.y = 3.0;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        let color = if modified {
+        let color = if blocked.is_some() {
+            theme::TEXT_WEAK
+        } else if modified {
             theme::TEXT_STRONG
         } else {
             theme::TEXT
         };
-        ui.label(theme::highlighted(entry.label, hits, color, 13.5));
+        ui.label(theme::highlighted(entry.label, hits, color, 13.0));
         if modified {
             let (dot, response) = ui.allocate_exact_size(vec2(6.0, 14.0), Sense::hover());
             ui.painter().circle_filled(dot.center(), 3.0, theme::ACCENT);
             response.on_hover_text("Changed from the default");
         }
-        if entry.restart {
+        if entry.reload {
             egui::Frame::new()
                 .fill(theme::WARN.gamma_multiply(0.14))
                 .corner_radius(4)
                 .inner_margin(egui::Margin::symmetric(6, 1))
                 .show(ui, |ui| {
-                    ui.label(egui::RichText::new("Restart").size(10.5).color(theme::WARN));
+                    ui.label(egui::RichText::new("Reload").size(10.5).color(theme::WARN));
                 })
                 .response
-                .on_hover_text("Takes effect after a restart of the editor");
+                .on_hover_text(
+                    "Shows on what is loaded from now on, reopen the project to see it everywhere",
+                );
         }
     });
     ui.add(
@@ -1067,6 +1437,16 @@ fn describe(ui: &mut egui::Ui, entry: &Entry, hits: &[usize], modified: bool) {
         )
         .wrap(),
     );
+    if let Some(reason) = blocked {
+        ui.add(
+            egui::Label::new(theme::with_icon(
+                icon::INFO,
+                reason,
+                theme::WARN.gamma_multiply(0.85),
+            ))
+            .wrap(),
+        );
+    }
 }
 
 fn empty(ui: &mut egui::Ui, view: &mut SettingsView) {
@@ -1095,7 +1475,11 @@ fn empty(ui: &mut egui::Ui, view: &mut SettingsView) {
 }
 
 /// File path and reset. Returns a folder to open.
-fn footer(ui: &mut egui::Ui, settings: &mut Settings) -> Option<std::path::PathBuf> {
+fn footer(
+    ui: &mut egui::Ui,
+    settings: &mut Settings,
+    view: &mut SettingsView,
+) -> Option<std::path::PathBuf> {
     let mut opened = None;
     let rect = ui.max_rect().shrink2(vec2(16.0, 0.0));
     ui.scope_builder(
@@ -1105,9 +1489,10 @@ fn footer(ui: &mut egui::Ui, settings: &mut Settings) -> Option<std::path::PathB
         |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let changed = *settings != Settings::default();
-            // the reset comes first so a narrow window cuts the path instead
-            let reset_width = 110.0;
-            let path_width = (ui.available_width() - reset_width - 12.0).max(0.0);
+            view.confirm_reset &= changed;
+            // the buttons come first so a narrow window cuts the path instead
+            let buttons = if view.confirm_reset { 300.0 } else { 110.0 };
+            let path_width = (ui.available_width() - buttons - 12.0).max(0.0);
             ui.allocate_ui_with_layout(
                 vec2(path_width, theme::CONTROL),
                 egui::Layout::left_to_right(egui::Align::Center),
@@ -1136,6 +1521,23 @@ fn footer(ui: &mut egui::Ui, settings: &mut Settings) -> Option<std::path::PathB
                 },
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if view.confirm_reset {
+                    if theme::danger_button(ui, icon::ARROW_COUNTER_CLOCKWISE, "Reset").clicked() {
+                        *settings = Settings::default();
+                        view.confirm_reset = false;
+                    }
+                    if ui.button("Cancel").clicked()
+                        || ui.input(|input| input.key_pressed(egui::Key::Escape))
+                    {
+                        view.confirm_reset = false;
+                    }
+                    ui.label(
+                        egui::RichText::new("Reset every setting?")
+                            .size(12.0)
+                            .color(theme::TEXT),
+                    );
+                    return;
+                }
                 let reset = ui.add_enabled(
                     changed,
                     egui::Button::new(theme::with_icon(
@@ -1148,7 +1550,7 @@ fn footer(ui: &mut egui::Ui, settings: &mut Settings) -> Option<std::path::PathB
                     .on_hover_text("Puts every setting back to its default")
                     .clicked()
                 {
-                    *settings = Settings::default();
+                    view.confirm_reset = true;
                 }
             });
         },
@@ -1189,10 +1591,13 @@ mod tests {
                         fly_speed: 2.0,
                         ..Settings::default()
                     };
+                    // rows that are blocked lay out as well
+                    settings.graphics.shadows.enabled = false;
+                    settings.graphics.effects.hdr = false;
                     let mut view = SettingsView {
                         query: query.into(),
                         category,
-                        focus_search: false,
+                        ..Default::default()
                     };
                     let input = egui::RawInput {
                         screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, height))),
@@ -1220,6 +1625,7 @@ mod tests {
             assets_sort: Sort::Size,
             ..Default::default()
         };
+        changed.graphics.apply_preset(GraphicsPreset::Low);
         for entry in ENTRIES {
             assert!((entry.same)(&defaults, &defaults), "{}", entry.label);
             (entry.reset)(&mut changed, &defaults);
@@ -1239,6 +1645,8 @@ mod tests {
         assert!(labels("look sens").contains(&"Look sensitivity"));
         assert!(labels("autosave").contains(&"Autosave"));
         assert!(labels("tearing").contains(&"VSync"));
+        assert!(labels("msaa").contains(&"Anti-aliasing"));
+        assert!(labels("ultra").contains(&"Preset"));
         assert!(labels("xyzzy").is_empty());
         assert_eq!(labels("").len(), ENTRIES.len());
         // letters hit in the label are marked
@@ -1248,5 +1656,30 @@ mod tests {
             .find(|shown| ENTRIES[shown.index].label == "Fly speed")
             .unwrap();
         assert_eq!(fly.hits, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn graphics_rows_follow_presets_and_what_blocks_them() {
+        let find = |label: &str| ENTRIES.iter().find(|entry| entry.label == label).unwrap();
+        let mut settings = Settings::default();
+        assert_eq!((find("Bloom").blocked)(&settings), None);
+        settings.graphics.apply_preset(GraphicsPreset::Low);
+        assert!((find("Bloom").blocked)(&settings).is_some());
+        assert_eq!((find("Ambient occlusion").blocked)(&settings), None);
+        settings.graphics.shadows.enabled = false;
+        assert!((find("Shadow resolution").blocked)(&settings).is_some());
+        // every graphics setting sits in a group, groups are not torn apart
+        let groups: Vec<&str> = ENTRIES
+            .iter()
+            .filter(|entry| entry.category == Category::Graphics)
+            .map(|entry| entry.group)
+            .collect();
+        assert!(groups.iter().all(|group| !group.is_empty()));
+        let mut seen = groups.clone();
+        seen.dedup();
+        let mut unique = seen.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(seen.len(), unique.len());
     }
 }

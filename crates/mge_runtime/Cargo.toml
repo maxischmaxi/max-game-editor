@@ -15,6 +15,8 @@ bench = []
 mge_format.workspace = true
 mge_anim.workspace = true
 thiserror.workspace = true
+serde.workspace = true
+ron.workspace = true
 miniz_oxide.workspace = true
 avian3d = { workspace = true, optional = true }
 avian2d = { workspace = true, optional = true }
@@ -24,6 +26,7 @@ bevy = { workspace = true, features = [
     "bevy_log",
     "bevy_pbr",
     "bevy_post_process",
+    "bevy_anti_alias",
     "bevy_gltf",
     "bevy_sprite_render",
     "bevy_world_serialization",

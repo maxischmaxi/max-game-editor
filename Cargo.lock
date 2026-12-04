@@ -4406,6 +4406,8 @@ dependencies = [
  "mge_format",
  "miniz_oxide 0.8.9",
  "png",
+ "ron",
+ "serde",
  "thiserror 2.0.21",
 ]
 

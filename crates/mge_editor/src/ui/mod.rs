@@ -11,7 +11,7 @@ mod import;
 mod inspector;
 mod lod;
 mod material;
-mod settings;
+pub mod settings;
 mod sky;
 mod terraform;
 mod timeline;

@@ -2181,4 +2181,6 @@ pub struct SettingsView {
     /// Index of the category in the sidebar, None shows all.
     pub category: Option<usize>,
     pub focus_search: bool,
+    /// Reset all waits for its confirmation.
+    pub confirm_reset: bool,
 }

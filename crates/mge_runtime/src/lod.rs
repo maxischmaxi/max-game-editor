@@ -186,7 +186,7 @@ impl Default for LodSettings {
 }
 
 /// Blend between two levels.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub enum LodCrossfade {
     /// As set up for each model in the editor.
     #[default]

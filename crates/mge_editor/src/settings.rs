@@ -9,7 +9,7 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
-use mge_runtime::RenderSettings;
+use mge_runtime::{AntiAliasing, DrawCalls, GraphicsSettings, ShadowSettings};
 
 use crate::{recent::Recent, state::Editor};
 
@@ -33,24 +33,8 @@ pub struct Settings {
     pub show_coordinates: bool,
     pub show_grid: bool,
     pub vsync: bool,
-    /// Anisotropic filtering of tiled textures, 1 to 16. Read when the editor starts.
-    pub anisotropy: u16,
-    /// Largest edge of the terrain layer textures.
-    pub terrain_texture_size: u32,
-    /// Fewer texture reads for blended materials and terrain.
-    pub fast_materials: bool,
-    /// Samples per pixel of the viewport: 1, 2 or 4.
-    pub msaa: u8,
-    /// Cascades of the sun shadow, 1 to 4.
-    pub shadow_cascades: u8,
-    /// How far from the camera the sun still casts shadows.
-    pub shadow_distance: f32,
-    /// Edge of a shadow map of the sun and of spot lights.
-    pub shadow_map_size: u32,
-    /// Spot and point lights casting shadows at once, 0 for all of them.
-    pub local_shadows: u8,
-    /// Draws meshes without the culling on the graphics card.
-    pub direct_drawing: bool,
+    /// What the viewport is drawn with. The window is left to the editor.
+    pub graphics: GraphicsSettings,
     pub snap_translate: f32,
     /// In degrees.
     pub snap_rotate: f32,
@@ -82,15 +66,7 @@ impl Default for Settings {
             show_coordinates: true,
             show_grid: true,
             vsync: true,
-            anisotropy: 16,
-            terrain_texture_size: 1024,
-            fast_materials: false,
-            msaa: 4,
-            shadow_cascades: 3,
-            shadow_distance: 100.0,
-            shadow_map_size: 2048,
-            local_shadows: 4,
-            direct_drawing: true,
+            graphics: Self::default_graphics(),
             snap_translate: 0.5,
             snap_rotate: 15.0,
             snap_scale: 0.1,
@@ -117,13 +93,34 @@ impl Settings {
             .unwrap_or_default()
     }
 
+    /// The high preset with shadows that reach as far as an editor needs.
+    pub fn default_graphics() -> GraphicsSettings {
+        GraphicsSettings {
+            shadows: ShadowSettings {
+                cascades: 3,
+                distance: 100.0,
+                local_lights: Some(4),
+                ..default()
+            },
+            ..default()
+        }
+    }
+
     /// An unreadable file counts as no settings.
     pub fn read(file: &Path) -> Self {
-        std::fs::read_to_string(file)
-            .ok()
-            .and_then(|text| ron::from_str::<Self>(&text).ok())
-            .unwrap_or_default()
-            .clamped()
+        let Ok(text) = std::fs::read_to_string(file) else {
+            return Self::default();
+        };
+        let Ok(mut settings) = ron::from_str::<Self>(&text) else {
+            return Self::default();
+        };
+        // lets the optional fields of the old layout be written bare
+        let bare = ron::Options::default()
+            .with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME);
+        if let Ok(old) = bare.from_str::<Flat>(&text) {
+            old.carry(&mut settings.graphics);
+        }
+        settings.clamped()
     }
 
     pub fn write(&self, file: &Path) -> std::io::Result<()> {
@@ -143,20 +140,7 @@ impl Settings {
         self.fly_speed = self.fly_speed.clamp(0.5, 2000.0);
         self.fast_factor = self.fast_factor.clamp(1.0, 20.0);
         self.field_of_view = self.field_of_view.clamp(20.0, 120.0);
-        self.anisotropy = self.anisotropy.clamp(1, 16).next_power_of_two();
-        self.terrain_texture_size = self
-            .terrain_texture_size
-            .clamp(128, 1024)
-            .next_power_of_two();
-        self.msaa = match self.msaa {
-            0 | 1 => 1,
-            2 | 3 => 2,
-            _ => 4,
-        };
-        self.shadow_cascades = self.shadow_cascades.clamp(1, 4);
-        self.shadow_distance = self.shadow_distance.clamp(10.0, 1000.0);
-        self.shadow_map_size = self.shadow_map_size.clamp(512, 4096).next_power_of_two();
-        self.local_shadows = self.local_shadows.min(16);
+        self.graphics = self.graphics.clamped();
         self.snap_translate = self.snap_translate.clamp(0.001, 100.0);
         self.assets_tile = self.assets_tile.clamp(64.0, 192.0);
         self.snap_rotate = self.snap_rotate.clamp(0.1, 180.0);
@@ -166,47 +150,75 @@ impl Settings {
     }
 }
 
+/// Graphics settings of files written before they were one group.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Flat {
+    graphics: Option<serde::de::IgnoredAny>,
+    anisotropy: Option<u16>,
+    terrain_texture_size: Option<u32>,
+    fast_materials: Option<bool>,
+    msaa: Option<u8>,
+    shadow_cascades: Option<u8>,
+    shadow_distance: Option<f32>,
+    shadow_map_size: Option<u32>,
+    local_shadows: Option<u8>,
+    direct_drawing: Option<bool>,
+}
+
+impl Flat {
+    fn carry(self, graphics: &mut GraphicsSettings) {
+        // a file with the group has nothing older to say
+        if self.graphics.is_some() {
+            return;
+        }
+        let textures = &mut graphics.textures;
+        textures.anisotropy = self.anisotropy.unwrap_or(textures.anisotropy);
+        textures.terrain_size = self.terrain_texture_size.unwrap_or(textures.terrain_size);
+        textures.fast_materials = self.fast_materials.unwrap_or(textures.fast_materials);
+        if let Some(samples) = self.msaa {
+            graphics.anti_aliasing = match samples {
+                0 | 1 => AntiAliasing::Off,
+                2 | 3 => AntiAliasing::Msaa2,
+                _ => AntiAliasing::Msaa4,
+            };
+        }
+        let shadows = &mut graphics.shadows;
+        if let Some(cascades) = self.shadow_cascades {
+            shadows.cascades = cascades as usize;
+        }
+        shadows.distance = self.shadow_distance.unwrap_or(shadows.distance);
+        if let Some(size) = self.shadow_map_size {
+            shadows.map_size = size as usize;
+        }
+        if let Some(lights) = self.local_shadows {
+            shadows.local_lights = (lights > 0).then_some(lights as usize);
+        }
+        if let Some(direct) = self.direct_drawing {
+            graphics.direct_drawing = match direct {
+                true => DrawCalls::Direct,
+                false => DrawCalls::Indirect,
+            };
+        }
+    }
+}
+
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (persist, present_mode, render, autosave));
+    app.add_systems(Update, (persist, present_mode, graphics, autosave));
 }
 
-impl Settings {
-    /// What the runtime renders with in the viewport.
-    pub fn render(&self) -> RenderSettings {
-        RenderSettings {
-            shadow_cascades: self.shadow_cascades as usize,
-            shadow_distance: self.shadow_distance,
-            shadow_map_size: self.shadow_map_size as usize,
-            local_shadows: (self.local_shadows > 0).then_some(self.local_shadows as usize),
-            direct_drawing: self.direct_drawing,
-            ..default()
-        }
-    }
-
-    pub fn msaa(&self) -> Msaa {
-        match self.msaa {
-            1 => Msaa::Off,
-            2 => Msaa::Sample2,
-            _ => Msaa::Sample4,
-        }
-    }
-}
-
-/// Render settings apply while the editor runs.
-fn render(
+/// Graphics settings apply while the editor runs.
+fn graphics(
     editor: Res<Editor>,
     bench: Option<Res<mge_runtime::bench::BenchConfig>>,
-    mut settings: ResMut<RenderSettings>,
-    mut applied: Local<Option<RenderSettings>>,
+    mut settings: ResMut<GraphicsSettings>,
 ) {
     // a benchmark sets them with its own switches
     if bench.is_some() {
         return;
     }
-    let wanted = editor.settings.render();
-    if applied.as_ref() != Some(&wanted) {
-        *settings = wanted.clone();
-        *applied = Some(wanted);
+    if *settings != editor.settings.graphics {
+        *settings = editor.settings.graphics.clone();
     }
 }
 
@@ -283,6 +295,18 @@ mod tests {
         assert_eq!(read.fly_speed, Settings::default().fly_speed);
         std::fs::write(&file, "not ron").unwrap();
         assert_eq!(Settings::read(&file), Settings::default());
+
+        // graphics settings of older files are carried over
+        std::fs::write(&file, "(msaa: 2, shadow_cascades: 2, local_shadows: 0, anisotropy: 4)").unwrap();
+        let graphics = Settings::read(&file).graphics;
+        assert_eq!(graphics.anti_aliasing, AntiAliasing::Msaa2);
+        assert_eq!(graphics.shadows.cascades, 2);
+        assert_eq!(graphics.shadows.local_lights, None);
+        assert_eq!(graphics.shadows.distance, 100.0);
+        assert_eq!(graphics.textures.anisotropy, 4);
+        // but do not win over the group once it is there
+        std::fs::write(&file, "(msaa: 2, graphics: (anti_aliasing: Taa))").unwrap();
+        assert_eq!(Settings::read(&file).graphics.anti_aliasing, AntiAliasing::Taa);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

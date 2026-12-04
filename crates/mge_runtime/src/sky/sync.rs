@@ -165,6 +165,23 @@ impl Drive<'_> {
         if slots.len() < count {
             slots.resize(count, Slot::None);
         }
+        // linked lights are found first, the caster is picked among them
+        for (index, slot) in slots.iter_mut().enumerate().take(count) {
+            let BodyLight::Linked { entity: id, .. } = self.sky.bodies[index].light else {
+                continue;
+            };
+            let known = match *slot {
+                Slot::Linked { id: own, entity } if own == id => entity,
+                _ => {
+                    release(commands, lights, slot);
+                    None
+                }
+            };
+            let entity = known
+                .filter(|entity| lights.contains(*entity))
+                .or_else(|| self.rescan.then(|| find(id)).flatten());
+            *slot = Slot::Linked { id, entity };
+        }
         let caster = self.caster(lights, slots);
         let sunset = color_of(self.sky.day.sunset_tint);
         for (index, slot) in slots.iter_mut().enumerate() {

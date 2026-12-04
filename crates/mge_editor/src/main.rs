@@ -126,10 +126,14 @@ fn main() {
         InfiniteGridPlugin,
         EguiPlugin::default(),
         MgePlugin {
-            anisotropy: editor.settings.anisotropy,
-            terrain_texture_size: editor.settings.terrain_texture_size,
-            fast_materials: editor.settings.fast_materials,
-            render: editor.settings.render(),
+            graphics: editor.settings.graphics.clone(),
+            // the window is the editor's, and only the viewport is drawn
+            // with the settings, not the cameras that bake or draw overlays
+            graphics_config: mge_runtime::GraphicsConfig {
+                display: false,
+                all_cameras: false,
+                ..default()
+            },
             // picking and the lod tab read the vertices of the generated meshes
             lod: mge_runtime::LodSettings {
                 keep_mesh_data: true,
