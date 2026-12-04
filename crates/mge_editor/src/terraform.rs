@@ -44,12 +44,13 @@ pub enum Tool {
     Erode,
     Paint,
     Hole,
+    Fill,
     Scatter,
     Erase,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 11] = [
+    pub const ALL: [Tool; 12] = [
         Tool::Raise,
         Tool::Lower,
         Tool::Smooth,
@@ -59,6 +60,7 @@ impl Tool {
         Tool::Erode,
         Tool::Paint,
         Tool::Hole,
+        Tool::Fill,
         Tool::Scatter,
         Tool::Erase,
     ];
@@ -74,6 +76,7 @@ impl Tool {
             Tool::Erode => "Erode",
             Tool::Paint => "Paint",
             Tool::Hole => "Hole",
+            Tool::Fill => "Fill hole",
             Tool::Scatter => "Scatter",
             Tool::Erase => "Erase",
         }
@@ -91,8 +94,36 @@ impl Tool {
             Tool::Erode => "Drag to let steep slopes slide down.",
             Tool::Paint => "Drag to paint the selected layer. Ctrl removes it.",
             Tool::Hole => "Drag to cut holes. Ctrl closes them.",
+            Tool::Fill => "Drag to close holes. Ctrl cuts them.",
             Tool::Scatter => "Drag to place the selected object. Ctrl removes it.",
             Tool::Erase => "Drag to remove placed objects of every kind.",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        use crate::theme::icon;
+        match self {
+            Tool::Raise => icon::ARROW_FAT_UP,
+            Tool::Lower => icon::ARROW_FAT_DOWN,
+            Tool::Smooth => icon::WAVES,
+            Tool::Flatten => icon::EQUALS,
+            Tool::Ramp => icon::STAIRS,
+            Tool::Noise => icon::GRAINS,
+            Tool::Erode => icon::WIND,
+            Tool::Paint => icon::PAINT_BRUSH,
+            Tool::Hole => icon::CIRCLE_DASHED,
+            Tool::Fill => icon::PAINT_BUCKET,
+            Tool::Scatter => icon::TREE_EVERGREEN,
+            Tool::Erase => icon::ERASER,
+        }
+    }
+
+    /// Tools of one group sit together in the tool strip.
+    pub fn group(self) -> u8 {
+        match self {
+            Tool::Paint | Tool::Hole | Tool::Fill => 1,
+            Tool::Scatter | Tool::Erase => 2,
+            _ => 0,
         }
     }
 
@@ -190,6 +221,7 @@ impl Terraform {
                 }
             }
             Tool::Hole => BrushEdit::Hole { open: !invert },
+            Tool::Fill => BrushEdit::Hole { open: invert },
             Tool::Scatter if invert => BrushEdit::Unscatter {
                 kind: Some(self.scatter_kind),
             },

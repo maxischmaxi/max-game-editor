@@ -27,6 +27,71 @@ pub fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
     ui.label(egui::RichText::new(tool.hint()).color(theme::TEXT_WEAK));
 }
 
+/// Icons to pick the tool, along the left edge of the viewport.
+pub fn tool_strip(ctx: &egui::Context, viewport: egui::Rect, editor: &mut Editor) {
+    const MARGIN: f32 = 10.0;
+    if !editor.terrain_allowed() || editor.terrain().is_none() {
+        return;
+    }
+    let area = egui::Area::new(egui::Id::new("terrain tool strip"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(viewport.left_top() + egui::vec2(MARGIN, MARGIN))
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(theme::SURFACE)
+                .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                .corner_radius(egui::CornerRadius::same(theme::RADIUS))
+                .inner_margin(egui::Margin::same(4))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.vertical(|ui| {
+                        let mut group = Tool::ALL[0].group();
+                        for tool in Tool::ALL {
+                            if tool.group() != group {
+                                group = tool.group();
+                                ui.separator();
+                            }
+                            let on = editor.terraform.tool == tool;
+                            let tip = format!("{}\n{}", tool.label(), tool.hint());
+                            if strip_button(ui, on, tool.icon(), &tip).clicked() {
+                                editor.terraform.tool = tool;
+                            }
+                        }
+                    });
+                });
+        });
+    // clicks on the strip do not paint
+    if area.response.contains_pointer() {
+        editor.viewport_hovered = false;
+    }
+}
+
+/// Icon toggle of the tool strip, larger than the usual one.
+fn strip_button(ui: &mut egui::Ui, on: bool, icon: &str, tip: &str) -> egui::Response {
+    const SIZE: f32 = theme::CONTROL * 1.5;
+    const FADE: f32 = 0.12;
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(SIZE), egui::Sense::click());
+    let ctx = ui.ctx();
+    let lit = ctx.animate_bool_with_time(response.id.with("on"), on, FADE);
+    let hover = ctx.animate_bool_with_time(response.id.with("hover"), response.hovered(), FADE);
+    let fill = egui::Color32::TRANSPARENT
+        .lerp_to_gamma(theme::SURFACE_HOVER, hover)
+        .lerp_to_gamma(theme::ACCENT_SOFT, lit);
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), fill);
+    let color = theme::TEXT_WEAK
+        .lerp_to_gamma(theme::TEXT_STRONG, hover)
+        .lerp_to_gamma(theme::ACCENT_HOVER, lit);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        icon,
+        theme::icon_font(24.0),
+        color,
+    );
+    response.on_hover_text(tip)
+}
+
 pub fn tools(ui: &mut egui::Ui, editor: &mut Editor) {
     if !editor.terrain_allowed() {
         ui.weak(NO_TERRAIN);
@@ -37,23 +102,9 @@ pub fn tools(ui: &mut egui::Ui, editor: &mut Editor) {
         return;
     };
 
-    theme::section(ui, "Tool");
-    ui.horizontal_wrapped(|ui| {
-        for tool in Tool::ALL {
-            let on = editor.terraform.tool == tool;
-            if ui
-                .selectable_label(on, tool.label())
-                .on_hover_text(tool.hint())
-                .clicked()
-            {
-                editor.terraform.tool = tool;
-            }
-        }
-    });
-    ui.add_space(2.0);
-    ui.label(egui::RichText::new(editor.terraform.tool.hint()).color(theme::TEXT_WEAK));
-
     theme::section(ui, "Brush");
+    ui.label(egui::RichText::new(editor.terraform.tool.hint()).color(theme::TEXT_WEAK));
+    ui.add_space(2.0);
     let state = &mut editor.terraform;
     grid(ui, "brush", |ui| {
         row(ui, "radius", |ui| {

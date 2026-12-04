@@ -27,7 +27,11 @@ pub fn overlay(ctx: &egui::Context, editor: &mut Editor) {
     hud(ctx, &painter, rect, editor);
     match editor.workspace {
         Workspace::Lod => super::lod::distance_slider(ctx, rect, editor),
-        Workspace::Scene | Workspace::Terraform => super::sky::time_slider(ctx, rect, editor),
+        Workspace::Scene => super::sky::time_slider(ctx, rect, editor),
+        Workspace::Terraform => {
+            super::sky::time_slider(ctx, rect, editor);
+            super::terraform::tool_strip(ctx, rect, editor);
+        }
         _ => {}
     }
 }
