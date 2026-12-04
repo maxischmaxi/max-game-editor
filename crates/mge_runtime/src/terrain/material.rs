@@ -72,6 +72,13 @@ pub struct TerrainLook {
     stale: bool,
 }
 
+impl TerrainLook {
+    /// The texture arrays of the layers are still being built.
+    pub fn is_building(&self) -> bool {
+        self.task.is_some() || self.stale
+    }
+}
+
 /// Base color, normal, metallic-roughness and occlusion texture of a layer.
 type LayerImages = [Option<AssetId<Image>>; 4];
 

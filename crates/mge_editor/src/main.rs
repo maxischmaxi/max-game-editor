@@ -1,5 +1,8 @@
-//! World editor. Usage: `mge_editor [project folder or world file]`, without
-//! a project the start window with the recent projects opens.
+//! World editor. Usage: `mge_editor [project folder or world file] [map]`,
+//! without a project the start window with the recent projects opens.
+//!
+//! The start window loads a project by starting the editor again with
+//! `--handoff`, which opens its window once everything is loaded.
 
 mod anim;
 mod anim_graph;
@@ -11,6 +14,7 @@ mod collider;
 mod export;
 mod fbx;
 mod glb_write;
+mod handoff;
 mod gltf_anim;
 mod history;
 mod import;
@@ -18,12 +22,14 @@ mod import_plan;
 mod impostor;
 mod launcher;
 mod lod;
+mod preload;
 mod preview;
 mod project;
 mod quiet;
 mod recent;
 mod settings;
 mod state;
+mod templates;
 mod terraform;
 mod theme;
 mod thumbnails;
@@ -48,20 +54,89 @@ use crate::{project::Project, state::Editor};
 /// Asset source the project folder is mounted as.
 pub const PROJECT_SOURCE: &str = "project";
 
+/// Update rates of the editor with its window open.
+pub fn winit_settings() -> WinitSettings {
+    WinitSettings {
+        focused_mode: UpdateMode::Continuous,
+        // a window in the background only needs to keep its jobs going
+        unfocused_mode: UpdateMode::reactive_low_power(std::time::Duration::from_millis(100)),
+    }
+}
+
+/// Renders the picture each template shows in the start window.
+fn shoot_templates(folder: &std::path::Path) -> std::io::Result<()> {
+    let scratch = std::env::temp_dir().join(format!("mge_templates_{}", std::process::id()));
+    std::fs::create_dir_all(folder)?;
+    std::fs::create_dir_all(&scratch)?;
+    for template in templates::Template::ALL {
+        let root = scratch.join(template.slug());
+        templates::create(template, &root).map_err(std::io::Error::other)?;
+        let file = folder.join(format!("{}.png", template.slug()));
+        // a picture that is left over would hide a run that wrote none
+        let _ = std::fs::remove_file(&file);
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .arg(&root)
+            .arg("--shoot")
+            .arg(&file)
+            .status()?;
+        if !status.success() || !file.is_file() {
+            return Err(std::io::Error::other(format!(
+                "{} ended with {status} and wrote no picture",
+                template.slug()
+            )));
+        }
+        println!("{}", file.display());
+    }
+    std::fs::remove_dir_all(&scratch)
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
     let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) else {
-        launcher::run();
+        launcher::run(launcher::Start::Home);
         return;
     };
+    if path.as_os_str() == "--shoot-templates" {
+        let folder = std::env::args_os().nth(2).map_or_else(
+            || PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/templates")),
+            PathBuf::from,
+        );
+        if let Err(error) = shoot_templates(&folder) {
+            eprintln!("could not shoot the templates: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let flag = |name: &str| args.iter().skip(2).position(|arg| arg == name).map(|at| at + 2);
+    let bench = mge_runtime::bench::BenchConfig::from_args(&args, "editor");
+    let export = args.get(2).is_some_and(|arg| arg == "--export");
+    // writes a picture of the viewport and ends
+    let shoot = flag("--shoot").map(|at| args.get(at + 1).map(PathBuf::from));
+    let handoff = flag(handoff::FLAG).is_some();
+    // optional name of the map to start with
+    let map = args.get(2).filter(|name| !name.starts_with("--")).cloned();
+    if !export && !handoff && bench.is_none() && shoot.is_none() {
+        launcher::run(launcher::Start::Load { path, map });
+        return;
+    }
+    if handoff {
+        handoff::emit(&handoff::Report::Stage {
+            progress: 0.05,
+            label: "Reading project".into(),
+        });
+    }
     let project = match Project::open(&path) {
         Ok(project) => project,
         Err(error) => {
             eprintln!("could not open {}: {error}", path.display());
+            if handoff {
+                handoff::emit(&handoff::Report::Error(error.to_string()));
+            }
             std::process::exit(1);
         }
     };
     // bakes the project without opening a window
-    if std::env::args().nth(2).as_deref() == Some("--export") {
+    if export {
         let Some(target) = std::env::args_os().nth(3).map(PathBuf::from) else {
             eprintln!("--export needs a folder");
             std::process::exit(2);
@@ -75,10 +150,16 @@ fn main() {
         }
         return;
     }
-    let args: Vec<String> = std::env::args().collect();
-    let bench = mge_runtime::bench::BenchConfig::from_args(&args, "editor");
-    if bench.is_none() {
-        recent::remember(&project.root);
+    let shoot = match shoot {
+        Some(Some(file)) => Some(file),
+        Some(None) => {
+            eprintln!("--shoot needs a file");
+            std::process::exit(2);
+        }
+        None => None,
+    };
+    if bench.is_none() && shoot.is_none() {
+        recent::remember(&project);
     }
     let root = project.root.to_string_lossy().into_owned();
     let title = format!("mge editor - {}", project.world.name);
@@ -87,15 +168,39 @@ fn main() {
     // back to where the project was left
     editor.workspace = workspace::last(&editor.project.root);
     editor.settings = settings::Settings::load();
-    // optional name of the map to start with
-    if let Some(name) = args.get(2).filter(|name| !name.starts_with("--")) {
+    if let Some(name) = &map {
         match editor.project.maps.iter().position(|map| &map.name == name) {
             Some(index) => editor.active_map = index,
             None => eprintln!("no map named {name:?}, opening the first one"),
         }
     }
+    if shoot.is_some() {
+        // an empty map has nothing but the grid to show
+        let entities = editor.project.maps.get(editor.active_map);
+        editor.settings.show_grid = entities.is_some_and(|map| map.def.entities.len() < 2);
+    }
+    // the window opens once the project is loaded, unless asked otherwise
+    let windowed = std::env::var_os("MGE_PRELOAD").is_some_and(|mode| mode == "window");
+    let finish = shoot.map(preload::Finish::Shoot);
+    let preloads = finish.is_some() || (handoff && !windowed);
     if let Some(config) = &bench {
         bench::prepare(&mut editor, config);
+    }
+
+    let window = Window {
+        title,
+        name: Some("mge-editor".into()),
+        ..default()
+    };
+    let window = match &bench {
+        Some(config) => config.window(window),
+        None => window,
+    };
+    if handoff {
+        handoff::emit(&handoff::Report::Stage {
+            progress: 0.1,
+            label: "Starting renderer".into(),
+        });
     }
 
     let mut app = App::new();
@@ -107,15 +212,11 @@ fn main() {
     app.add_plugins((
         DefaultPlugins
             .set(WindowPlugin {
-                primary_window: Some({
-                    let window = Window { title, ..default() };
-                    match &bench {
-                        Some(config) => config.window(window),
-                        None => window,
-                    }
-                }),
+                primary_window: (!preloads).then(|| window.clone()),
                 // closing asks first when there are unsaved changes
                 close_when_requested: false,
+                // the editor ends itself, also while it has no window yet
+                exit_condition: bevy::window::ExitCondition::DontExit,
                 ..default()
             })
             .set(mge_runtime::render_plugin())
@@ -153,18 +254,25 @@ fn main() {
             ..default()
         },
     ))
-    // a window in the background only needs to keep its jobs going
-    .insert_resource(WinitSettings {
-        focused_mode: UpdateMode::Continuous,
-        unfocused_mode: UpdateMode::reactive_low_power(std::time::Duration::from_millis(100)),
+    .insert_resource(if preloads {
+        preload::winit_settings()
+    } else {
+        winit_settings()
     })
     // the egui camera is spawned by the editor itself
     .insert_resource(EguiGlobalSettings {
         auto_create_primary_context: false,
         ..default()
     })
-    .insert_resource(editor)
-    .add_plugins((
+    .insert_resource(editor);
+    // before the plugins of the editor, their startup systems look for it
+    match finish {
+        Some(finish) => preload::plugin(&mut app, finish),
+        None if preloads => preload::plugin(&mut app, preload::Finish::OpenWindow(Box::new(window))),
+        None if handoff => preload::announce(&mut app),
+        None => {}
+    }
+    app.add_plugins((
         camera::plugin,
         preview::plugin,
         import::plugin,

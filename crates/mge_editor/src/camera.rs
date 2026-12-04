@@ -101,7 +101,16 @@ pub fn plugin(app: &mut App) {
         .add_systems(PostUpdate, rest_gizmo_camera);
 }
 
-fn setup(mut commands: Commands) {
+fn setup(mut commands: Commands, boot: Option<Res<crate::preload::Boot>>) {
+    // without a window yet the camera of the ui waits for it
+    if boot.is_none() {
+        spawn_ui_camera(&mut commands);
+    }
+    commands.spawn(InfiniteGrid);
+}
+
+/// Camera egui draws the editor with.
+pub fn spawn_ui_camera(commands: &mut Commands) {
     // egui draws over the whole window on top of the map camera,
     // order 1 is taken by the overlay camera of the transform gizmo
     commands.spawn((
@@ -118,7 +127,6 @@ fn setup(mut commands: Commands) {
             ..default()
         },
     ));
-    commands.spawn(InfiniteGrid);
 }
 
 /// Swaps the viewport camera when the edited document changes between 2d and 3d.
@@ -526,7 +534,7 @@ fn rest_gizmo_camera(
 }
 
 /// Point and distance that show the brush, or else the whole terrain.
-fn terrain_view(editor: &Editor) -> Option<(Vec3, f32)> {
+pub(crate) fn terrain_view(editor: &Editor) -> Option<(Vec3, f32)> {
     let field = editor.field();
     if let Some(cursor) = editor.terraform.cursor {
         return Some((cursor, (editor.terraform.brush.radius * 5.0).max(12.0)));

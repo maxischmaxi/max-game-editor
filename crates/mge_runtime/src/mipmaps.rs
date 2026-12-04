@@ -26,7 +26,7 @@ pub(crate) fn plugin(app: &mut App) {
 
 /// Textures of materials and the chains still being built.
 #[derive(Resource, Default)]
-struct MipQueue {
+pub struct MipQueue {
     /// Every texture a loaded material samples.
     wanted: HashSet<AssetId<Image>>,
     /// Wanted textures that may still lack their chain.
@@ -35,7 +35,8 @@ struct MipQueue {
 }
 
 impl MipQueue {
-    fn is_idle(&self) -> bool {
+    /// No chain is waiting or being built.
+    pub fn is_idle(&self) -> bool {
         self.pending.is_empty() && self.running.is_empty()
     }
 }

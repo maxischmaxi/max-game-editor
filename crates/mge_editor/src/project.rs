@@ -72,7 +72,7 @@ impl AssetKinds {
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-const WORLD_EXTENSION: &str = ".world.ron";
+pub(crate) const WORLD_EXTENSION: &str = ".world.ron";
 const COLLIDER_EXTENSION: &str = ".collider.ron";
 /// Undo steps a collider file keeps.
 const COLLIDER_UNDO: usize = 64;

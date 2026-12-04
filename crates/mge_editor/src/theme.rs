@@ -338,10 +338,44 @@ pub fn primary_button(ui: &mut Ui, icon: &str, text: &str) -> Response {
     ui.add(egui::Button::new(with_icon(icon, text, Color32::WHITE)).fill(ACCENT))
 }
 
-/// Entry of the start window: a name with a weaker line below it.
-pub fn project_row(ui: &mut Ui, enabled: bool, name: &str, detail: &str) -> Response {
-    let size = Vec2::new(ui.available_width(), 46.0);
-    let sense = if enabled {
+/// Small rounded label, right aligned at `right`. Returns its rect.
+fn paint_badge(painter: &egui::Painter, right: egui::Pos2, text: &str, fade: f32) -> egui::Rect {
+    let font = FontId::new(10.0, strong_family());
+    let galley = painter.layout_no_wrap(text.to_owned(), font, TEXT_WEAK.gamma_multiply(fade));
+    let size = galley.size() + Vec2::new(12.0, 4.0);
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(right.x - size.x, right.y - size.y / 2.0),
+        size,
+    );
+    painter.rect_filled(rect, CornerRadius::same(4), SURFACE_ACTIVE.gamma_multiply(fade));
+    painter.galley(
+        rect.min + Vec2::new(6.0, 2.0),
+        galley,
+        TEXT_WEAK.gamma_multiply(fade),
+    );
+    rect
+}
+
+/// What a row of the start window shows.
+pub struct ProjectRow<'a> {
+    pub icon: &'a str,
+    pub name: &'a str,
+    pub detail: &'a str,
+    /// Short label like the kind of the project.
+    pub badge: &'a str,
+    /// Weak text at the right end, like when it was opened.
+    pub trailing: &'a str,
+    pub enabled: bool,
+}
+
+/// Height of a [`project_row`].
+pub const PROJECT_ROW: f32 = 52.0;
+
+/// Entry of the start window: a name with a weaker line below it. The right
+/// end stays free for `reserve` pixels of buttons.
+pub fn project_row(ui: &mut Ui, row: &ProjectRow, reserve: f32) -> Response {
+    let size = Vec2::new(ui.available_width(), PROJECT_ROW);
+    let sense = if row.enabled {
         Sense::click()
     } else {
         Sense::hover()
@@ -349,43 +383,212 @@ pub fn project_row(ui: &mut Ui, enabled: bool, name: &str, detail: &str) -> Resp
     let (rect, response) = ui.allocate_exact_size(size, sense);
     let hover = ui.ctx().animate_bool_with_time(
         response.id.with("hover"),
-        response.hovered() && enabled,
+        response.hovered() && row.enabled,
         FAST,
     );
     ui.painter().rect_filled(
         rect,
         CornerRadius::same(8),
-        SURFACE.lerp_to_gamma(SURFACE_HOVER, hover),
+        Color32::TRANSPARENT.lerp_to_gamma(SURFACE, hover),
     );
-    let fade = if enabled { 1.0 } else { 0.45 };
-    let painter = ui.painter().with_clip_rect(
-        rect.shrink2(Vec2::new(40.0, 0.0))
-            .expand2(Vec2::new(28.0, 0.0)),
+    let fade = if row.enabled { 1.0 } else { 0.45 };
+    let painter = ui.painter();
+    // the icon sits on a tile of its own
+    let tile = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 28.0, rect.center().y),
+        Vec2::splat(34.0),
+    );
+    painter.rect_filled(
+        tile,
+        CornerRadius::same(8),
+        SURFACE.lerp_to_gamma(ACCENT_SOFT, hover).gamma_multiply(fade),
     );
     painter.text(
-        egui::pos2(rect.left() + 14.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        icon::FOLDER,
+        tile.center(),
+        egui::Align2::CENTER_CENTER,
+        row.icon,
         icon_font(18.0),
         TEXT_WEAK
             .lerp_to_gamma(ACCENT_HOVER, hover)
             .gamma_multiply(fade),
     );
-    painter.text(
-        egui::pos2(rect.left() + 44.0, rect.top() + 15.0),
+    let mut right = rect.right() - 12.0 - reserve;
+    if !row.trailing.is_empty() {
+        let text = painter.text(
+            egui::pos2(right, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            row.trailing,
+            FontId::proportional(11.5),
+            TEXT_WEAK.gamma_multiply(fade),
+        );
+        right = text.left() - 10.0;
+    }
+    if !row.badge.is_empty() {
+        let badge = paint_badge(painter, egui::pos2(right, rect.center().y), row.badge, fade);
+        right = badge.left() - 10.0;
+    }
+    let left = rect.left() + 56.0;
+    let text = painter.with_clip_rect(egui::Rect::from_min_max(
+        egui::pos2(left, rect.top()),
+        egui::pos2(right.max(left), rect.bottom()),
+    ));
+    text.text(
+        egui::pos2(left, rect.top() + 18.0),
         egui::Align2::LEFT_CENTER,
-        name,
+        row.name,
         FontId::new(13.5, strong_family()),
         TEXT_STRONG.gamma_multiply(fade),
     );
-    painter.text(
-        egui::pos2(rect.left() + 44.0, rect.bottom() - 14.0),
+    text.text(
+        egui::pos2(left, rect.bottom() - 16.0),
         egui::Align2::LEFT_CENTER,
-        detail,
+        row.detail,
         FontId::proportional(11.5),
         TEXT_WEAK.gamma_multiply(fade),
     );
     response
+}
+
+/// Entry of a navigation rail, lit while `selected`.
+pub fn nav_item(ui: &mut Ui, selected: bool, icon: &str, text: &str) -> Response {
+    let size = Vec2::new(ui.available_width(), 32.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let ctx = ui.ctx();
+    let lit = ctx.animate_bool_with_time(response.id.with("on"), selected, FAST);
+    let hover = ctx.animate_bool_with_time(response.id.with("hover"), response.hovered(), FAST);
+    let fill = Color32::TRANSPARENT
+        .lerp_to_gamma(SURFACE, hover)
+        .lerp_to_gamma(ACCENT_SOFT, lit);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(RADIUS), fill);
+    let color = TEXT
+        .lerp_to_gamma(TEXT_STRONG, hover)
+        .lerp_to_gamma(Color32::WHITE, lit);
+    ui.painter().text(
+        egui::pos2(rect.left() + 20.0, rect.center().y),
+        egui::Align2::CENTER_CENTER,
+        icon,
+        icon_font(16.0),
+        TEXT_WEAK.lerp_to_gamma(ACCENT_HOVER, lit.max(hover * 0.5)),
+    );
+    ui.painter().text(
+        egui::pos2(rect.left() + 38.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(13.0),
+        color,
+    );
+    response
+}
+
+/// Bar that fills from the left as `progress` goes from 0 to 1.
+pub fn progress_bar(ui: &mut Ui, progress: f32) -> Response {
+    let size = Vec2::new(ui.available_width(), 6.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let shown = ui.ctx().animate_value_with_time(
+        response.id.with("fill"),
+        progress.clamp(0.0, 1.0),
+        0.3,
+    );
+    let radius = CornerRadius::same(3);
+    ui.painter().rect_filled(rect, radius, SURFACE);
+    let mut fill = rect;
+    fill.set_width((rect.width() * shown).max(rect.height()));
+    ui.painter().rect_filled(fill, radius, ACCENT);
+    // a sheen runs along the bar, so a slow step still looks alive
+    let time = ui.input(|input| input.time) as f32;
+    let band = 80.0;
+    let at = fill.left() - band + (time * 0.7).fract() * (fill.width() + band);
+    let sheen = egui::Rect::from_min_max(
+        egui::pos2(at, fill.top()),
+        egui::pos2(at + band, fill.bottom()),
+    );
+    ui.painter()
+        .with_clip_rect(fill)
+        .rect_filled(sheen, radius, ACCENT_HOVER.gamma_multiply(0.7));
+    ui.ctx().request_repaint();
+    response
+}
+
+/// Height of the text below the picture of a [`template_card`].
+const CARD_TEXT: f32 = 44.0;
+
+/// Size of a [`template_card`] that is `width` wide.
+pub fn template_card_size(width: f32) -> Vec2 {
+    Vec2::new(width, (width * 0.625).round() + CARD_TEXT)
+}
+
+/// Card of the template picker: a picture with a name and a kind below it.
+pub fn template_card(
+    ui: &mut Ui,
+    width: f32,
+    selected: bool,
+    picture: Option<egui::TextureId>,
+    name: &str,
+    badge: &str,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(template_card_size(width), Sense::click());
+    let ctx = ui.ctx();
+    let lit = ctx.animate_bool_with_time(response.id.with("on"), selected, FAST);
+    let hover = ctx.animate_bool_with_time(response.id.with("hover"), response.hovered(), FAST);
+    let corner = 8;
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(corner),
+        SURFACE.lerp_to_gamma(SURFACE_HOVER, hover),
+    );
+    let mut image = rect;
+    image.set_height(rect.height() - CARD_TEXT);
+    let top = CornerRadius {
+        nw: corner,
+        ne: corner,
+        sw: 0,
+        se: 0,
+    };
+    match picture {
+        Some(texture) => {
+            let tint = Color32::from_gray(215).lerp_to_gamma(Color32::WHITE, hover.max(lit));
+            egui::Image::new((texture, image.size()))
+                .corner_radius(top)
+                .tint(tint)
+                .paint_at(ui, image);
+        }
+        None => {
+            ui.painter().rect_filled(image, top, PANEL);
+        }
+    }
+    let painter = ui.painter().with_clip_rect(rect.shrink(1.0));
+    let line = image.bottom() + CARD_TEXT / 2.0;
+    let badge = paint_badge(&painter, egui::pos2(rect.right() - 10.0, line), badge, 1.0);
+    painter
+        .with_clip_rect(egui::Rect::from_min_max(
+            egui::pos2(rect.left(), image.bottom()),
+            egui::pos2(badge.left() - 6.0, rect.bottom()),
+        ))
+        .text(
+            egui::pos2(rect.left() + 12.0, line),
+            egui::Align2::LEFT_CENTER,
+            name,
+            FontId::new(12.5, strong_family()),
+            TEXT.lerp_to_gamma(TEXT_STRONG, hover.max(lit)),
+        );
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(corner),
+        egui::Stroke::new(1.0 + lit * 0.5, BORDER.lerp_to_gamma(ACCENT, lit)),
+        egui::StrokeKind::Inside,
+    );
+    response
+}
+
+/// Single line of text to type into, with a hint while it is empty.
+pub fn text_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
+    ui.add(
+        egui::TextEdit::singleline(text)
+            .desired_width(width)
+            .hint_text(hint)
+            .margin(egui::Margin::symmetric(8, 5)),
+    )
 }
 
 /// Filled button for an action that destroys something.
