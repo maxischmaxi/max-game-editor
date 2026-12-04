@@ -250,6 +250,82 @@ const ENTRIES: &[Entry] = &[
         |ui, s| toggle(ui, &mut s.fast_materials)
     ),
     entry!(
+        Viewport,
+        msaa,
+        "Anti-aliasing",
+        "Samples per pixel, fewer is faster on large viewports.",
+        "msaa multisampling edges quality performance",
+        false,
+        |ui, s| choice(ui, "msaa", &mut s.msaa, &[1, 2, 4], |v| match v {
+            1 => "Off".to_string(),
+            v => format!("{v}×"),
+        })
+    ),
+    entry!(
+        Viewport,
+        shadow_cascades,
+        "Sun shadow cascades",
+        "Every cascade draws the map once more, fewer is faster and coarser in the distance.",
+        "shadows quality performance directional",
+        false,
+        |ui, s| choice(ui, "shadow cascades", &mut s.shadow_cascades, &[1, 2, 3, 4], |v| {
+            v.to_string()
+        })
+    ),
+    entry!(
+        Viewport,
+        shadow_distance,
+        "Sun shadow distance",
+        "How far from the camera the sun casts shadows, nearer makes them sharper.",
+        "shadows range quality directional",
+        false,
+        |ui, s| {
+            ui.add(theme::Slider::new(&mut s.shadow_distance, 20.0..=500.0).suffix(" m"));
+        }
+    ),
+    entry!(
+        Viewport,
+        shadow_map_size,
+        "Shadow resolution",
+        "Edge of a shadow map of the sun and of spot lights.",
+        "shadows quality memory vram performance",
+        false,
+        |ui, s| choice(
+            ui,
+            "shadow map",
+            &mut s.shadow_map_size,
+            &[512, 1024, 2048, 4096],
+            |v| format!("{v} px")
+        )
+    ),
+    entry!(
+        Viewport,
+        local_shadows,
+        "Lights with shadows",
+        "Spot and point lights casting shadows at once, the nearest win. Every one draws the map again.",
+        "shadows spot point lights budget performance",
+        false,
+        |ui, s| choice(
+            ui,
+            "local shadows",
+            &mut s.local_shadows,
+            &[0, 1, 2, 4, 8],
+            |v| match v {
+                0 => "All".to_string(),
+                v => v.to_string(),
+            }
+        )
+    ),
+    entry!(
+        Viewport,
+        direct_drawing,
+        "Direct drawing",
+        "Draws meshes without building the draw calls on the graphics card, which is faster in most maps.",
+        "indirect draw calls culling occlusion performance",
+        false,
+        |ui, s| toggle(ui, &mut s.direct_drawing)
+    ),
+    entry!(
         Snapping,
         snap_translate,
         "Move step",

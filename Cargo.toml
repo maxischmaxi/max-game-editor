@@ -41,3 +41,12 @@ opt-level = 3
 # bevy system parameters are complex by nature
 type_complexity = "allow"
 too_many_arguments = "allow"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# release speed with the symbols a profiler needs
+[profile.profiling]
+inherits = "release"
+debug = true

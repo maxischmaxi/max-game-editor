@@ -96,7 +96,7 @@ pub fn plugin(app: &mut App) {
             Update,
             (match_map_kind, fit_viewport, orbit, hold_pointer).chain(),
         )
-        .add_systems(Update, (show_grid, measure, preview_dof, sky_effects))
+        .add_systems(Update, (show_grid, measure, preview_dof, sky_effects, antialiasing))
         .add_systems(Update, keep_map_under_gizmo)
         .add_systems(PostUpdate, rest_gizmo_camera);
 }
@@ -250,6 +250,25 @@ fn sky_effects(
             true => commands.entity(overlay).insert(Hdr),
             false => commands.entity(overlay).remove::<Hdr>(),
         };
+    }
+}
+
+/// The viewport and the overlay of the transform gizmo draw into one
+/// picture, so both take the samples per pixel of the settings.
+#[allow(clippy::type_complexity)]
+fn antialiasing(
+    mut commands: Commands,
+    editor: Res<Editor>,
+    cameras: Query<
+        (Entity, &Camera, Option<&Msaa>, Has<ViewportCamera>),
+        Or<(With<ViewportCamera>, With<Camera3d>)>,
+    >,
+) {
+    let wanted = editor.settings.msaa();
+    for (entity, camera, msaa, viewport) in &cameras {
+        if (viewport || camera.order == GIZMO_ORDER) && msaa != Some(&wanted) {
+            commands.entity(entity).try_insert(wanted);
+        }
     }
 }
 

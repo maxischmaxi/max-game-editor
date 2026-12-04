@@ -390,7 +390,7 @@ struct SkyDraw {
 }
 
 #[derive(Component)]
-struct SkyDome;
+pub(crate) struct SkyDome;
 
 pub(crate) fn plugin(app: &mut App) {
     app.add_plugins(MaterialPlugin::<MgeSkyMaterial>::default())

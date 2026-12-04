@@ -104,13 +104,50 @@ struct Drive<'a> {
 }
 
 impl Drive<'_> {
-    /// The one own light that casts shadows, the strongest that wants to.
-    fn caster(&self) -> Option<usize> {
-        let strength = |index: usize| match self.sky.bodies[index].light {
-            BodyLight::Own(light) if light.shadows => {
-                light.illuminance * self.state.bodies[index].light_factor
+    /// The one light that casts shadows, the strongest that wants to.
+    ///
+    /// Every directional light with shadows renders the scene once more per
+    /// cascade, so a moon in the sky at noon must not cast next to the sun.
+    fn caster(&self, lights: &LightQuery, slots: &[Slot]) -> Option<usize> {
+        let strength = |index: usize| {
+            let factor = self.state.bodies[index].light_factor;
+            match self.sky.bodies[index].light {
+                BodyLight::Own(light) if light.shadows => light.illuminance * factor,
+                BodyLight::Linked { dim, .. } => {
+                    let Some(Slot::Linked {
+                        entity: Some(entity),
+                        ..
+                    }) = slots.get(index)
+                    else {
+                        return 0.0;
+                    };
+                    let Ok((light, _, _, base)) = lights.get(*entity) else {
+                        return 0.0;
+                    };
+                    // what the light is set to, not what the sky made of it
+                    let (illuminance, shadows) = match base {
+                        Some(base) => (
+                            if light.illuminance != base.applied_illuminance {
+                                light.illuminance
+                            } else {
+                                base.illuminance
+                            },
+                            if light.shadow_maps_enabled != base.applied_shadows {
+                                light.shadow_maps_enabled
+                            } else {
+                                base.shadows
+                            },
+                        ),
+                        None => (light.illuminance, light.shadow_maps_enabled),
+                    };
+                    match (shadows, dim) {
+                        (false, _) => 0.0,
+                        (true, true) => illuminance * factor,
+                        (true, false) => illuminance,
+                    }
+                }
+                _ => 0.0,
             }
-            _ => 0.0,
         };
         (0..self.state.bodies.len().min(MAX_SKY_BODIES))
             .filter(|index| strength(*index) > 0.0)
@@ -128,7 +165,7 @@ impl Drive<'_> {
         if slots.len() < count {
             slots.resize(count, Slot::None);
         }
-        let caster = self.caster();
+        let caster = self.caster(lights, slots);
         let sunset = color_of(self.sky.day.sunset_tint);
         for (index, slot) in slots.iter_mut().enumerate() {
             let Some(body) = self.sky.bodies.get(index).filter(|_| index < count) else {
@@ -250,7 +287,9 @@ impl Drive<'_> {
                     };
                     base.applied_rotation = rotation;
                     // a light that is dark has no shadows worth their views
-                    base.applied_shadows = base.shadows && base.applied_illuminance > 0.0;
+                    base.applied_shadows = base.shadows
+                        && base.applied_illuminance > 0.0
+                        && caster.is_none_or(|caster| caster == index);
                     if light.illuminance != base.applied_illuminance
                         || light.color != base.applied_color
                         || light.shadow_maps_enabled != base.applied_shadows

@@ -8,7 +8,7 @@ license.workspace = true
 mge_collider = { workspace = true }
 mge_lod.workspace = true
 mge_format.workspace = true
-mge_runtime.workspace = true
+mge_runtime = { workspace = true, features = ["bench"] }
 bevy = { workspace = true, features = [
     "default",
     "file_watcher",

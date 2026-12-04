@@ -363,6 +363,8 @@ fn build_mesh(shape: &MeshShape) -> Mesh {
 
 fn insert_light(commands: &mut EntityCommands, light: &LightDef) {
     let color = color_of(light.color);
+    // the definition decides anew whether the light wants shadows
+    commands.remove::<crate::render::ShadowsOverBudget>();
     match light.kind {
         LightKind::Directional { illuminance } => commands.insert(DirectionalLight {
             color,

@@ -14,7 +14,7 @@ struct Ball;
 fn main() {
     App::new()
         .add_plugins((
-            DefaultPlugins,
+            DefaultPlugins.set(mge_runtime::render_plugin()),
             PhysicsPlugins::default(),
             MgePlugin::default(),
         ))

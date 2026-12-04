@@ -9,6 +9,8 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
+use mge_runtime::RenderSettings;
+
 use crate::{recent::Recent, state::Editor};
 
 /// Missing fields take their default, so old files keep loading.
@@ -37,6 +39,18 @@ pub struct Settings {
     pub terrain_texture_size: u32,
     /// Fewer texture reads for blended materials and terrain.
     pub fast_materials: bool,
+    /// Samples per pixel of the viewport: 1, 2 or 4.
+    pub msaa: u8,
+    /// Cascades of the sun shadow, 1 to 4.
+    pub shadow_cascades: u8,
+    /// How far from the camera the sun still casts shadows.
+    pub shadow_distance: f32,
+    /// Edge of a shadow map of the sun and of spot lights.
+    pub shadow_map_size: u32,
+    /// Spot and point lights casting shadows at once, 0 for all of them.
+    pub local_shadows: u8,
+    /// Draws meshes without the culling on the graphics card.
+    pub direct_drawing: bool,
     pub snap_translate: f32,
     /// In degrees.
     pub snap_rotate: f32,
@@ -71,6 +85,12 @@ impl Default for Settings {
             anisotropy: 16,
             terrain_texture_size: 1024,
             fast_materials: false,
+            msaa: 4,
+            shadow_cascades: 3,
+            shadow_distance: 100.0,
+            shadow_map_size: 2048,
+            local_shadows: 4,
+            direct_drawing: true,
             snap_translate: 0.5,
             snap_rotate: 15.0,
             snap_scale: 0.1,
@@ -128,6 +148,15 @@ impl Settings {
             .terrain_texture_size
             .clamp(128, 1024)
             .next_power_of_two();
+        self.msaa = match self.msaa {
+            0 | 1 => 1,
+            2 | 3 => 2,
+            _ => 4,
+        };
+        self.shadow_cascades = self.shadow_cascades.clamp(1, 4);
+        self.shadow_distance = self.shadow_distance.clamp(10.0, 1000.0);
+        self.shadow_map_size = self.shadow_map_size.clamp(512, 4096).next_power_of_two();
+        self.local_shadows = self.local_shadows.min(16);
         self.snap_translate = self.snap_translate.clamp(0.001, 100.0);
         self.assets_tile = self.assets_tile.clamp(64.0, 192.0);
         self.snap_rotate = self.snap_rotate.clamp(0.1, 180.0);
@@ -138,7 +167,47 @@ impl Settings {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (persist, present_mode, autosave));
+    app.add_systems(Update, (persist, present_mode, render, autosave));
+}
+
+impl Settings {
+    /// What the runtime renders with in the viewport.
+    pub fn render(&self) -> RenderSettings {
+        RenderSettings {
+            shadow_cascades: self.shadow_cascades as usize,
+            shadow_distance: self.shadow_distance,
+            shadow_map_size: self.shadow_map_size as usize,
+            local_shadows: (self.local_shadows > 0).then_some(self.local_shadows as usize),
+            direct_drawing: self.direct_drawing,
+            ..default()
+        }
+    }
+
+    pub fn msaa(&self) -> Msaa {
+        match self.msaa {
+            1 => Msaa::Off,
+            2 => Msaa::Sample2,
+            _ => Msaa::Sample4,
+        }
+    }
+}
+
+/// Render settings apply while the editor runs.
+fn render(
+    editor: Res<Editor>,
+    bench: Option<Res<mge_runtime::bench::BenchConfig>>,
+    mut settings: ResMut<RenderSettings>,
+    mut applied: Local<Option<RenderSettings>>,
+) {
+    // a benchmark sets them with its own switches
+    if bench.is_some() {
+        return;
+    }
+    let wanted = editor.settings.render();
+    if applied.as_ref() != Some(&wanted) {
+        *settings = wanted.clone();
+        *applied = Some(wanted);
+    }
 }
 
 /// Writes changed settings once the mouse is let go, not on every step of a drag.
@@ -146,7 +215,12 @@ fn persist(
     editor: Res<Editor>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut saved: Local<Option<Settings>>,
+    bench: Option<Res<mge_runtime::bench::BenchConfig>>,
 ) {
+    // a benchmark changes settings only for its run
+    if bench.is_some() {
+        return;
+    }
     let saved = saved.get_or_insert_with(|| editor.settings.clone());
     if *saved == editor.settings || mouse.pressed(MouseButton::Left) {
         return;

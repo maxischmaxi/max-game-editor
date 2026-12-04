@@ -108,6 +108,9 @@
 pub use mge_format as format;
 
 pub mod assets;
+mod render;
+#[cfg(feature = "bench")]
+pub mod bench;
 pub mod components;
 mod dof;
 mod lod;
@@ -126,6 +129,7 @@ mod tilemap;
 
 use bevy::prelude::*;
 
+pub use render::{RenderSettings, render_plugin};
 pub use assets::{
     MgeCollider, MgeLoadError, MgeMap, MgeMaterial, MgePrefab, MgeTerrainTile, MgeWorld,
 };
@@ -191,6 +195,8 @@ pub struct MgePlugin {
     pub depth_of_field: DofSettings,
     /// Sky and day night cycle, later changed through the [`SkyConfig`] resource.
     pub sky: SkyConfig,
+    /// Shadows and draw calls, later changed through the [`RenderSettings`] resource.
+    pub render: RenderSettings,
 }
 
 static ANISOTROPY: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(16);
@@ -222,6 +228,7 @@ impl Default for MgePlugin {
             lod: LodSettings::default(),
             depth_of_field: DofSettings::default(),
             sky: SkyConfig::default(),
+            render: RenderSettings::default(),
         }
     }
 }
@@ -286,6 +293,7 @@ impl Plugin for MgePlugin {
         terrain::sync::plugin(app);
         sky::plugin(app, self.sky.clone());
         if rendered {
+            render::plugin(app, self.render.clone());
             dof::plugin(app, self.depth_of_field.clone());
             terrain::material::plugin(app);
             sky::material::plugin(app);

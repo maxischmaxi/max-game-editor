@@ -1,6 +1,7 @@
 //! World editor. Usage: `mge_editor [project folder or world file]`, without
 //! a project the start window with the recent projects opens.
 
+mod bench;
 mod browse;
 mod camera;
 mod collider;
@@ -67,7 +68,11 @@ fn main() {
         }
         return;
     }
-    recent::remember(&project.root);
+    let args: Vec<String> = std::env::args().collect();
+    let bench = mge_runtime::bench::BenchConfig::from_args(&args, "editor");
+    if bench.is_none() {
+        recent::remember(&project.root);
+    }
     let root = project.root.to_string_lossy().into_owned();
     let title = format!("mge editor - {}", project.world.name);
 
@@ -76,11 +81,14 @@ fn main() {
     editor.workspace = workspace::last(&editor.project.root);
     editor.settings = settings::Settings::load();
     // optional name of the map to start with
-    if let Some(name) = std::env::args().nth(2) {
-        match editor.project.maps.iter().position(|map| map.name == name) {
+    if let Some(name) = args.get(2).filter(|name| !name.starts_with("--")) {
+        match editor.project.maps.iter().position(|map| &map.name == name) {
             Some(index) => editor.active_map = index,
             None => eprintln!("no map named {name:?}, opening the first one"),
         }
+    }
+    if let Some(config) = &bench {
+        bench::prepare(&mut editor, config);
     }
 
     let mut app = App::new();
@@ -92,11 +100,18 @@ fn main() {
     app.add_plugins((
         DefaultPlugins
             .set(WindowPlugin {
-                primary_window: Some(Window { title, ..default() }),
+                primary_window: Some({
+                    let window = Window { title, ..default() };
+                    match &bench {
+                        Some(config) => config.window(window),
+                        None => window,
+                    }
+                }),
                 // closing asks first when there are unsaved changes
                 close_when_requested: false,
                 ..default()
             })
+            .set(mge_runtime::render_plugin())
             .set(bevy::log::LogPlugin {
                 fmt_layer: quiet::layer,
                 ..default()
@@ -108,6 +123,7 @@ fn main() {
             anisotropy: editor.settings.anisotropy,
             terrain_texture_size: editor.settings.terrain_texture_size,
             fast_materials: editor.settings.fast_materials,
+            render: editor.settings.render(),
             // picking and the lod tab read the vertices of the generated meshes
             lod: mge_runtime::LodSettings {
                 keep_mesh_data: true,
@@ -149,7 +165,10 @@ fn main() {
         settings::plugin,
         thumbnails::plugin,
         ui::plugin,
-    ))
-    .run();
+    ));
+    if let Some(config) = bench {
+        bench::plugin(&mut app, config);
+    }
+    app.run();
     recent::follow();
 }

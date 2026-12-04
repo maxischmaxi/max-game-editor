@@ -96,7 +96,9 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, leave)
         .add_systems(
             EguiPrimaryContextPass,
-            (color::service, color::capture, ui).chain(),
+            (color::service, color::capture, ui)
+                .chain()
+                .run_if(crate::bench::ui_shown),
         )
         .add_plugins(settings::plugin);
 }
