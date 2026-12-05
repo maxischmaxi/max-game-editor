@@ -23,6 +23,9 @@ pub struct ColliderAssetDef {
     /// Finished shapes, in model space.
     #[serde(default)]
     pub baked: Vec<BakedShape>,
+    /// Where every bone a shape follows rests, in model space.
+    #[serde(default)]
+    pub bones: Vec<BoneRestDef>,
 }
 
 impl ColliderAssetDef {
@@ -34,7 +37,16 @@ impl ColliderAssetDef {
             parts: Vec::new(),
             manual: Vec::new(),
             baked: Vec::new(),
+            bones: Vec::new(),
         }
+    }
+
+    /// Where a bone rests that shapes follow.
+    pub fn bone_rest(&self, name: &str) -> Option<&TransformDef> {
+        self.bones
+            .iter()
+            .find(|bone| bone.name == name)
+            .map(|bone| &bone.pose)
     }
 
     /// Collider file that belongs to a model, "models/tree.glb" -> "models/tree.collider.ron".
@@ -59,7 +71,8 @@ impl ColliderAssetDef {
 
 impl Document for ColliderAssetDef {
     const KIND: DocumentKind = DocumentKind::Collider;
-    const OLDEST_BINARY: u32 = 2;
+    // shapes carry the bone they follow since version 6
+    const OLDEST_BINARY: u32 = 6;
 }
 
 /// Size and content hash of a file, zero when unknown.
@@ -96,6 +109,27 @@ pub struct PartRule {
     pub enabled: bool,
     #[serde(default)]
     pub algorithm: Algorithm,
+    /// Bone or node of the model the shapes of this part move with.
+    #[serde(default)]
+    pub bone: Option<String>,
+}
+
+impl PartRule {
+    pub fn new(part: PartKey) -> Self {
+        Self {
+            part,
+            enabled: true,
+            algorithm: Algorithm::default(),
+            bone: None,
+        }
+    }
+}
+
+/// Rest pose of a bone, the pose the shapes that follow it were made in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoneRestDef {
+    pub name: String,
+    pub pose: TransformDef,
 }
 
 fn enabled() -> bool {
@@ -127,6 +161,36 @@ pub enum Algorithm {
     Fit(FitKind),
     /// The shapes were taken over into `manual`, nothing is generated anymore.
     Frozen,
+    /// One shape per bone of a skinned part, each moves with its bone.
+    Bones(BonesDef),
+}
+
+/// Settings of the shapes that follow the bones of a skinned part.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BonesDef {
+    pub shape: BoneShape,
+    /// What a bone moves has to be at least this long, in model units.
+    /// Smaller pieces like fingers join the bone above.
+    pub min_size: f32,
+}
+
+impl Default for BonesDef {
+    fn default() -> Self {
+        Self {
+            shape: BoneShape::default(),
+            min_size: 0.12,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum BoneShape {
+    #[default]
+    Capsule,
+    /// Box turned to wrap the piece tightly.
+    Box,
+    Hull,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -205,6 +269,9 @@ pub struct ManualShape {
     #[serde(default)]
     pub pose: TransformDef,
     pub geometry: BakedGeometry,
+    /// Bone or node of the model the shape moves with.
+    #[serde(default)]
+    pub bone: Option<String>,
 }
 
 /// Where a baked shape comes from, as an index into `parts` or `manual`.
@@ -217,9 +284,13 @@ pub enum ShapeOrigin {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BakedShape {
     pub origin: ShapeOrigin,
+    /// In model space, for a shape that follows a bone while the bone rests.
     #[serde(default)]
     pub pose: TransformDef,
     pub geometry: BakedGeometry,
+    /// Bone the shape moves with, its rest pose is in the `bones` of the file.
+    #[serde(default)]
+    pub bone: Option<String>,
 }
 
 /// Collision geometry ready to use. Sizes are full extents, not half extents.
@@ -311,6 +382,7 @@ mod tests {
                 },
                 enabled: true,
                 algorithm: Algorithm::Decomposition(VhacdDef::default()),
+                bone: None,
             },
             PartRule {
                 part: PartKey {
@@ -323,12 +395,18 @@ mod tests {
                 algorithm: Algorithm::Fit(FitKind::Cylinder {
                     axis: Some(Axis::X),
                 }),
+                bone: Some("wheel_fl".into()),
             },
         ];
         def.manual = vec![ManualShape {
             name: "bumper".into(),
             pose: TransformDef::from_translation(Vec3::Z),
             geometry: BakedGeometry::Box { size: Vec3::ONE },
+            bone: Some("bumper".into()),
+        }];
+        def.bones = vec![BoneRestDef {
+            name: "bumper".into(),
+            pose: TransformDef::from_translation(Vec3::Y),
         }];
         def.baked = vec![
             BakedShape {
@@ -338,6 +416,7 @@ mod tests {
                     points: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z],
                     indices: vec![[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]],
                 },
+                bone: None,
             },
             BakedShape {
                 origin: ShapeOrigin::Part(0),
@@ -347,11 +426,13 @@ mod tests {
                     origin: Vec3::ZERO,
                     cells: vec![IVec3::ZERO, IVec3::new(1, -2, 3)],
                 },
+                bone: None,
             },
             BakedShape {
                 origin: ShapeOrigin::Manual(0),
                 pose: TransformDef::from_translation(Vec3::Z),
                 geometry: BakedGeometry::Box { size: Vec3::ONE },
+                bone: Some("bumper".into()),
             },
         ];
         def
@@ -376,6 +457,17 @@ mod tests {
         assert!(def.parts[0].enabled);
         assert_eq!(def.parts[0].algorithm, Algorithm::ConvexHull);
         assert!(def.baked.is_empty());
+        assert!(def.parts[0].bone.is_none() && def.bones.is_empty());
+    }
+
+    #[test]
+    fn a_shape_finds_the_rest_of_its_bone() {
+        let def = sample();
+        assert_eq!(
+            def.bone_rest("bumper"),
+            Some(&TransformDef::from_translation(Vec3::Y))
+        );
+        assert!(def.bone_rest("roof").is_none());
     }
 
     #[test]

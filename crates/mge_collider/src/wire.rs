@@ -238,6 +238,7 @@ mod tests {
             origin: mge_format::ShapeOrigin::Manual(0),
             pose: TransformDef::from_translation(Vec3::X * 10.0),
             geometry: BakedGeometry::Sphere { radius: 1.0 },
+            bone: None,
         };
         assert!(
             shape_edges(&shape)

@@ -1,13 +1,16 @@
 //! Turns the neutral physics components into avian3d components.
 
 use avian3d::prelude::*;
+use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldAssetRoot;
 use mge_format::{
-    BakedGeometry, BakedShape, BodyKind, ColliderDef, ColliderShape, MapKind, MassDef, RigidBodyDef,
+    BakedGeometry, BodyKind, ColliderAssetDef, ColliderDef, ColliderShape, MapKind, MassDef,
+    RigidBodyDef,
 };
 
 use crate::assets::{MgeCollider, MgeTerrainTile};
+use crate::bones::MgeBoneFollow;
 use crate::components::{
     ColliderAssets, ColliderMeshes, MapInfo, MapReady, MgeColliders, MgeRigidBody,
 };
@@ -165,8 +168,11 @@ enum Built {
     FromScene(ColliderConstructor),
 }
 
+/// A bone a collider follows and where that bone rests inside the model.
+type Bone = (String, Affine3A);
+
 /// Colliders of one definition with their pose relative to its offset.
-type Pieces = Vec<(Transform, Built)>;
+type Pieces = Vec<(Transform, Built, Option<Bone>)>;
 
 /// Everything `build` looks up to resolve the shapes that live in other assets.
 struct Sources<'a> {
@@ -204,20 +210,27 @@ fn add_colliders(
         meshes: &meshes,
         baked: &baked,
     };
-    let built: Vec<(&ColliderDef, Transform, Built)> = defs
+    let built: Vec<(&ColliderDef, Transform, Built, Option<MgeBoneFollow>)> = defs
         .iter()
         .flat_map(|def| {
             let offset = transform_of(&def.offset);
             build(def, &sources)
                 .into_iter()
-                .map(move |(pose, built)| (def, offset * pose, built))
+                .map(move |(pose, built, bone)| {
+                    let follow = bone.map(|(bone, rest)| {
+                        MgeBoneFollow::new(bone, rest, pose.compute_affine())
+                            .with_offset(offset.compute_affine())
+                    });
+                    (def, offset * pose, built, follow)
+                })
         })
         .collect();
 
     // a single centered collider lives on the entity itself, anything else gets
     // child entities so every collider keeps its own offset and surface values
-    let on_entity = built.len() == 1 && built[0].1 == Transform::IDENTITY;
-    for (def, pose, built) in built {
+    // one that follows a bone moves on its own and needs an entity for that
+    let on_entity = built.len() == 1 && built[0].1 == Transform::IDENTITY && built[0].3.is_none();
+    for (def, pose, built, follow) in built {
         let on_entity = on_entity || matches!(built, Built::FromScene(_));
         let mut entity = if on_entity {
             commands.entity(add.entity)
@@ -234,6 +247,9 @@ fn add_colliders(
         ));
         if def.sensor {
             entity.insert(Sensor);
+        }
+        if let Some(follow) = follow {
+            entity.insert(follow);
         }
         match built {
             Built::Collider(collider) => entity.insert((collider, layers, density)),
@@ -265,9 +281,9 @@ fn build(def: &ColliderDef, sources: &Sources) -> Pieces {
                     ColliderConstructor::TrimeshFromMesh
                 };
                 return if sources.has_scene {
-                    vec![(Transform::IDENTITY, Built::FromScene(constructor))]
+                    vec![(Transform::IDENTITY, Built::FromScene(constructor), None)]
                 } else if sources.has_mesh {
-                    vec![(Transform::IDENTITY, Built::FromMesh(constructor))]
+                    vec![(Transform::IDENTITY, Built::FromMesh(constructor), None)]
                 } else {
                     warn!("mesh collider without a mesh on its entity");
                     Vec::new()
@@ -299,7 +315,7 @@ fn build(def: &ColliderDef, sources: &Sources) -> Pieces {
                 warn!("collider file {:?} is missing", asset.as_str());
                 return Vec::new();
             };
-            return baked_pieces(&baked.def.baked);
+            return baked_pieces(&baked.def);
         }
         // handled by the 2d bridge
         ColliderShape::Rect { .. }
@@ -307,7 +323,7 @@ fn build(def: &ColliderDef, sources: &Sources) -> Pieces {
         | ColliderShape::Capsule2d { .. }
         | ColliderShape::Polygon { .. } => return Vec::new(),
     };
-    vec![(Transform::IDENTITY, Built::Collider(collider))]
+    vec![(Transform::IDENTITY, Built::Collider(collider), None)]
 }
 
 // the format stores the full height, avian wants the cylinder part only
@@ -316,11 +332,22 @@ fn capsule(radius: f32, height: f32) -> Collider {
 }
 
 /// Convex shapes share one compound, triangle meshes and voxels cannot be
-/// part of one and get a collider each.
-fn baked_pieces(shapes: &[BakedShape]) -> Pieces {
+/// part of one and get a collider each. So does every shape that follows a
+/// bone, those move apart from each other.
+fn baked_pieces(def: &ColliderAssetDef) -> Pieces {
     let mut pieces = Pieces::new();
     let mut convex = Vec::new();
-    for shape in shapes {
+    for shape in &def.baked {
+        // a bone the file knows no rest of cannot be followed
+        let bone = shape.bone.as_ref().and_then(|bone| {
+            let rest = def
+                .bone_rest(bone)
+                .map(|rest| transform_of(rest).compute_affine());
+            if rest.is_none() {
+                warn!("a baked collider shape follows the unknown bone {bone:?}");
+            }
+            Some((bone.clone(), rest?))
+        });
         let pose = transform_of(&shape.pose).with_scale(Vec3::ONE);
         let collider = match &shape.geometry {
             BakedGeometry::Box { size } => Some(Collider::cuboid(size.x, size.y, size.z)),
@@ -342,15 +369,16 @@ fn baked_pieces(shapes: &[BakedShape]) -> Pieces {
             warn!("skipped a baked collider shape that is not valid");
             continue;
         };
-        if shape.geometry.is_convex() {
-            convex.push((pose.translation, pose.rotation, collider));
-        } else if let BakedGeometry::Voxels { origin, .. } = &shape.geometry {
+        if let BakedGeometry::Voxels { origin, .. } = &shape.geometry {
             pieces.push((
                 pose * Transform::from_translation(*origin),
                 Built::Collider(collider),
+                bone,
             ));
+        } else if bone.is_some() || !shape.geometry.is_convex() {
+            pieces.push((pose, Built::Collider(collider), bone));
         } else {
-            pieces.push((pose, Built::Collider(collider)));
+            convex.push((pose.translation, pose.rotation, collider));
         }
     }
     match convex.len() {
@@ -358,11 +386,12 @@ fn baked_pieces(shapes: &[BakedShape]) -> Pieces {
         1 => {
             let (translation, rotation, collider) = convex.remove(0);
             let pose = Transform::from_translation(translation).with_rotation(rotation);
-            pieces.push((pose, Built::Collider(collider)));
+            pieces.push((pose, Built::Collider(collider), None));
         }
         _ => pieces.push((
             Transform::IDENTITY,
             Built::Collider(Collider::compound(convex)),
+            None,
         )),
     }
     pieces

@@ -87,6 +87,7 @@ mod tests {
             origin: ShapeOrigin::Manual(0),
             pose,
             geometry,
+            bone: None,
         }
     }
 

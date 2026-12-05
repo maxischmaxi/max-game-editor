@@ -405,6 +405,7 @@ impl ColliderDoc {
                     ..shape.pose
                 },
                 geometry: shape.geometry.clone(),
+                bone: shape.bone.clone(),
             };
             self.wires.push(mge_collider::shape_edges(&shape));
             self.def.baked.push(shape);
@@ -1097,7 +1098,12 @@ impl Project {
             }
         }
         for doc in &self.animators {
-            if doc.def.refs().iter().any(|reference| reference.as_str() == file) {
+            if doc
+                .def
+                .refs()
+                .iter()
+                .any(|reference| reference.as_str() == file)
+            {
                 return Err(format!("it is still used by {}", doc.path.as_str()).into());
             }
         }
@@ -1278,7 +1284,10 @@ impl Project {
         if self.root.join(old_rig.as_str()).is_file() {
             self.move_file(&old_rig, &new_rig)?;
             let path = self.root.join(new_rig.as_str());
-            let (from, to) = (format!("\"{}\"", old.as_str()), format!("\"{}\"", new.as_str()));
+            let (from, to) = (
+                format!("\"{}\"", old.as_str()),
+                format!("\"{}\"", new.as_str()),
+            );
             if let Ok(text) = fs::read_to_string(&path)
                 && text.contains(&from)
             {
@@ -1311,7 +1320,10 @@ impl Project {
                 doc.revision += 1;
             }
         }
-        let (from, to) = (format!("\"{}\"", old.as_str()), format!("\"{}\"", new.as_str()));
+        let (from, to) = (
+            format!("\"{}\"", old.as_str()),
+            format!("\"{}\"", new.as_str()),
+        );
         for file in &self.assets {
             let open = self.clips.iter().any(|doc| doc.path.as_str() == file)
                 || self.animators.iter().any(|doc| doc.path.as_str() == file);
@@ -1584,9 +1596,9 @@ impl Project {
     /// in its undo steps.
     pub fn reload_clip(&mut self, index: usize) -> Result<()> {
         let file = self.root.join(self.clips[index].path.as_str());
-        let read = fs::read(&file)
-            .map_err(Into::into)
-            .and_then(|bytes| Ok::<_, Box<dyn std::error::Error + Send + Sync>>(AnimClipDef::decode(&bytes)?));
+        let read = fs::read(&file).map_err(Into::into).and_then(|bytes| {
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(AnimClipDef::decode(&bytes)?)
+        });
         let doc = &mut self.clips[index];
         let def = match read {
             Ok(def) => def,
@@ -1695,7 +1707,10 @@ impl Project {
     pub fn copy_clip(&mut self, path: &AssetRef) -> Result<usize> {
         let index = self.clip(path)?;
         let def = self.clips[index].def.clone();
-        let (folder, file) = path.as_str().rsplit_once('/').unwrap_or(("", path.as_str()));
+        let (folder, file) = path
+            .as_str()
+            .rsplit_once('/')
+            .unwrap_or(("", path.as_str()));
         let name = file.strip_suffix(CLIP_EXTENSION).unwrap_or(file);
         self.store_clip(folder, name, def)
     }

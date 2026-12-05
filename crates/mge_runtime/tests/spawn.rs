@@ -302,6 +302,7 @@ fn baked_colliders_become_avian_colliders() {
         origin: ShapeOrigin::Part(0),
         pose: TransformDef::IDENTITY,
         geometry,
+        bone: None,
     };
     let mut collider = ColliderAssetDef::new("models/rock.glb".into(), 0);
     collider.baked = vec![
@@ -350,4 +351,76 @@ fn baked_colliders_become_avian_colliders() {
         .filter(|(child, _)| child.parent() == rock)
         .count();
     assert_eq!(pieces, 3);
+}
+
+#[cfg(feature = "avian3d")]
+#[test]
+fn baked_colliders_follow_their_bones() {
+    use avian3d::prelude::*;
+
+    let root = write_world("baked_colliders_follow_their_bones");
+    let shape = |bone: Option<&str>, y| BakedShape {
+        origin: ShapeOrigin::Part(0),
+        pose: TransformDef::from_translation(Vec3::new(0.0, y, 0.0)),
+        geometry: BakedGeometry::Sphere { radius: 0.25 },
+        bone: bone.map(str::to_owned),
+    };
+    let mut collider = ColliderAssetDef::new("models/hero.glb".into(), 0);
+    collider.bones = vec![BoneRestDef {
+        name: "arm".into(),
+        pose: TransformDef::from_translation(Vec3::Y),
+    }];
+    collider.baked = vec![
+        shape(None, 0.0),
+        shape(None, 0.5),
+        shape(Some("arm"), 1.5),
+        // the file knows no rest of this bone, the shape stands still
+        shape(Some("tail"), 3.0),
+    ];
+    write(
+        &root,
+        "models/hero.collider.ron",
+        collider.to_ron().unwrap(),
+    );
+
+    let mut map = level();
+    let mut hero = EntityDef::new(EntityId(51), "hero");
+    hero.components = vec![ComponentDef::Collider(ColliderDef::new(
+        ColliderShape::Baked {
+            asset: AssetRef::new("models/hero.collider.ron"),
+        },
+    ))];
+    map.entities.push(hero);
+    write(&root, "maps/level.map.ron", map.to_ron().unwrap());
+
+    let mut app = app(root);
+    let world = app.world().resource::<AssetServer>().load("test.world.ron");
+    app.insert_resource(ActiveWorld(world));
+    app.world_mut().commands().spawn_map("level");
+    run_until(&mut app, |ready| ready.maps == 1);
+
+    // one compound of everything that stands still, and one collider per bone
+    let hero = find(&mut app, "hero")[0];
+    let mut pieces = app
+        .world_mut()
+        .query::<(Entity, &ChildOf, &Collider, Option<&MgeBoneFollow>)>();
+    let pieces: Vec<_> = pieces
+        .iter(app.world())
+        .filter(|(_, child, ..)| child.parent() == hero)
+        .map(|(entity, _, _, follow)| (entity, follow.map(|follow| follow.bone.clone())))
+        .collect();
+    assert_eq!(pieces.len(), 2);
+    let following: Vec<_> = pieces.iter().filter(|(_, bone)| bone.is_some()).collect();
+    assert_eq!(following.len(), 1);
+    let (arm, bone) = following[0];
+    assert_eq!(bone.as_deref(), Some("arm"));
+
+    // the model arrives with the bone lifted and turned
+    let turn = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+    let pose = Transform::from_xyz(0.0, 2.0, 0.0).with_rotation(turn);
+    app.world_mut()
+        .spawn((Name::new("arm"), pose, ChildOf(hero)));
+    app.update();
+    let at = app.world().get::<Transform>(*arm).unwrap().translation;
+    assert!(at.abs_diff_eq(Vec3::new(-0.5, 2.0, 0.0), 1e-5), "{at}");
 }

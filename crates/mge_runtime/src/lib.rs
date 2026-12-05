@@ -234,15 +234,16 @@
 pub use mge_format as format;
 
 mod anim;
-mod ik;
 pub mod assets;
 #[cfg(feature = "bench")]
 pub mod bench;
+mod bones;
 pub mod components;
 mod dof;
 #[cfg(feature = "avian3d")]
 mod feet;
 mod graphics;
+mod ik;
 mod lod;
 pub mod mipmaps;
 pub mod paths;
@@ -265,20 +266,21 @@ pub use anim::{
     MgeAnimSystems, MgeAnimator, MgeAnimatorAsset, MgeAnimatorLoader, MgeClip, MgeClipLoader,
     MgeSkeleton, RootMotion,
 };
-#[cfg(feature = "avian3d")]
-pub use feet::{DEFAULT_FOOT_SMOOTH, DEFAULT_MAX_STEP, FootIk};
-pub use ik::{DEFAULT_IK_FADE, DEFAULT_LOOK_LIMIT, IkGoal, IkTarget, MgePose, MgeRig};
 pub use assets::{
     MgeCollider, MgeLoadError, MgeMap, MgeMaterial, MgePrefab, MgeTerrainTile, MgeWorld,
 };
+pub use bones::MgeBoneFollow;
 pub use components::*;
 pub use dof::{DofSettings, MgeDepthOfField, depth_of_field};
+#[cfg(feature = "avian3d")]
+pub use feet::{DEFAULT_FOOT_SMOOTH, DEFAULT_MAX_STEP, FootIk};
 pub use graphics::{
     AmbientOcclusion, AntiAliasing, DepthOfFieldQuality, DetailSettings, DisplayMode,
     DisplaySettings, DrawCalls, EffectSettings, GraphicsCamera, GraphicsConfig, GraphicsError,
-    GraphicsPreset,
-    GraphicsSettings, NoGraphicsSettings, ShadowFiltering, ShadowSettings, TextureSettings, Vsync,
+    GraphicsPreset, GraphicsSettings, NoGraphicsSettings, ShadowFiltering, ShadowSettings,
+    TextureSettings, Vsync,
 };
+pub use ik::{DEFAULT_IK_FADE, DEFAULT_LOOK_LIMIT, IkGoal, IkTarget, MgePose, MgeRig};
 pub use lod::{
     LOD_MESH_NAME, LodBias, LodCopyOf, LodCrossfade, LodLevel, LodOf, LodOverride, LodSettings,
     MgeLod, MgeLodMeshes, ModelLod,
@@ -297,21 +299,22 @@ pub mod prelude {
         AnimEvent, AnimFinished, AnimStateEntered, EventValue, MgeAnimSystems, MgeAnimator,
         MgeAnimatorAsset, MgeClip, MgeSkeleton, RootMotion,
     };
-    #[cfg(feature = "avian3d")]
-    pub use crate::feet::FootIk;
-    pub use crate::ik::{IkGoal, IkTarget, MgePose, MgeRig};
     pub use crate::assets::{MgeCollider, MgeMap, MgeMaterial, MgePrefab, MgeWorld};
+    pub use crate::bones::MgeBoneFollow;
     pub use crate::components::*;
     pub use crate::dof::{DofSettings, MgeDepthOfField};
+    #[cfg(feature = "avian3d")]
+    pub use crate::feet::FootIk;
     pub use crate::graphics::{
         AmbientOcclusion, AntiAliasing, DepthOfFieldQuality, DisplayMode, DrawCalls,
-        GraphicsCamera, GraphicsConfig, GraphicsPreset, GraphicsSettings, NoGraphicsSettings, ShadowFiltering,
-        Vsync,
+        GraphicsCamera, GraphicsConfig, GraphicsPreset, GraphicsSettings, NoGraphicsSettings,
+        ShadowFiltering, Vsync,
     };
-    pub use crate::render::RenderSettings;
+    pub use crate::ik::{IkGoal, IkTarget, MgePose, MgeRig};
     pub use crate::lod::{
         LodBias, LodCopyOf, LodCrossfade, LodLevel, LodOf, LodOverride, LodSettings, ModelLod,
     };
+    pub use crate::render::RenderSettings;
     pub use crate::sky::{
         MapSky, MapSkyShader, NoSkyCamera, SkyCamera, SkyCameraSettings, SkyConfig, SkyMoon,
         SkyStatus, SkySun, SkySystems, TimeOfDay,
@@ -472,6 +475,7 @@ impl Plugin for MgePlugin {
                     .in_set(MgeSystems::Spawn),
             );
         anim::plugin(app);
+        bones::plugin(app);
         ik::plugin(app);
         lod::plugin(app, self.lod.clone());
         tilemap::plugin(app);

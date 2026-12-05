@@ -3,8 +3,8 @@
 use bevy::math::Vec3;
 use bevy_egui::egui::{self, DragValue};
 use mge_format::{
-    Algorithm, Axis, BakedGeometry, FitKind, ManualShape, PartRule, ShapeOrigin, VhacdDef,
-    VoxelFill,
+    Algorithm, Axis, BakedGeometry, BoneShape, BonesDef, FitKind, ManualShape, PartRule,
+    ShapeOrigin, VhacdDef, VoxelFill,
 };
 
 use super::inspector::{choice, drag, euler, fill, grid, readout, row, vec3};
@@ -27,6 +27,7 @@ fn algorithm_name(algorithm: &Algorithm) -> &'static str {
         Algorithm::Voxels { .. } => "voxels",
         Algorithm::Fit(_) => "fit primitive",
         Algorithm::Frozen => "frozen",
+        Algorithm::Bones(_) => "follow bones",
     }
 }
 
@@ -41,8 +42,13 @@ fn geometry_icon(geometry: &BakedGeometry) -> &'static str {
 }
 
 /// Algorithms a part can be generated with, at defaults that fit a model of `size`.
-fn algorithms(size: f32) -> Vec<(&'static str, Algorithm)> {
-    vec![
+/// One shape per bone is only offered for parts that bones move.
+fn algorithms(size: f32, skinned: bool) -> Vec<(&'static str, Algorithm)> {
+    let bones = BonesDef {
+        min_size: size * 0.07,
+        ..BonesDef::default()
+    };
+    let mut algorithms = vec![
         ("none", Algorithm::None),
         ("convex hull", Algorithm::ConvexHull),
         (
@@ -65,7 +71,45 @@ fn algorithms(size: f32) -> Vec<(&'static str, Algorithm)> {
             },
         ),
         ("fit primitive", Algorithm::Fit(FitKind::default())),
-    ]
+    ];
+    if skinned {
+        algorithms.push(("follow bones", Algorithm::Bones(bones)));
+    }
+    algorithms
+}
+
+/// Chooses the bone a shape moves with, none lets it stand still.
+fn bone_pick(ui: &mut egui::Ui, salt: &str, bone: &mut Option<String>, bones: &[String]) {
+    let current = bone.clone();
+    egui::ComboBox::from_id_salt(salt)
+        .selected_text(current.as_deref().unwrap_or("none"))
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(current.is_none(), "none").clicked() {
+                *bone = None;
+            }
+            for name in bones {
+                let selected = current.as_ref() == Some(name);
+                if ui.selectable_label(selected, name).clicked() {
+                    *bone = Some(name.clone());
+                }
+            }
+            // a bone of another model, it stays until it is changed
+            if let Some(current) = &current
+                && !bones.contains(current)
+            {
+                ui.colored_label(theme::WARN, format!("{current} is not in the model"));
+            }
+        })
+        .response
+        .on_hover_text("The shape moves with this bone when the model is animated");
+}
+
+fn bone_names(editor: &Editor) -> Vec<String> {
+    let mut names: Vec<String> = (editor.collider.bones.iter())
+        .map(|bone| bone.name.clone())
+        .collect();
+    names.sort();
+    names
 }
 
 /// Shapes that can be placed by hand: icon, name, hint.
@@ -266,7 +310,10 @@ pub fn parts(ui: &mut egui::Ui, editor: &mut Editor) {
                 }
                 ui.separator();
                 ui.menu_button("Algorithm", |ui| {
-                    for (name, algorithm) in algorithms(size) {
+                    let skinned = (editor.collider.parts.iter())
+                        .find(|part| part.key.same_part(&rule.part))
+                        .is_some_and(|part| part.skinned);
+                    for (name, algorithm) in algorithms(size, skinned) {
                         let current = algorithm_name(&rule.algorithm) == name;
                         if ui.selectable_label(current, theme::title(name)).clicked() {
                             act = Some(Act::Algorithm(index, algorithm));
@@ -417,14 +464,17 @@ fn apply(editor: &mut Editor, act: Act) {
         }
         Act::SpreadSettings(index) => editor.edit_collider(false, |def| {
             let algorithm = def.parts[index].algorithm.clone();
+            let bone = def.parts[index].bone.clone();
             for rule in &mut def.parts {
                 rule.algorithm = algorithm.clone();
+                rule.bone = bone.clone();
             }
         }),
         Act::ResetAll => editor.edit_collider(false, |def| {
             for rule in &mut def.parts {
                 rule.enabled = true;
                 rule.algorithm = Algorithm::default();
+                rule.bone = None;
             }
         }),
         Act::ToManual(index) => editor.convert_to_manual(index),
@@ -593,6 +643,10 @@ fn part_settings(ui: &mut egui::Ui, editor: &mut Editor, index: usize) {
             .count()
     });
     let mut rule = before.clone();
+    let skinned = (editor.collider.parts.iter())
+        .find(|part| part.key.same_part(&before.part))
+        .is_some_and(|part| part.skinned);
+    let bones = bone_names(editor);
 
     grid(ui, "part", |ui| {
         row(ui, "enabled", |ui| {
@@ -603,9 +657,18 @@ fn part_settings(ui: &mut egui::Ui, editor: &mut Editor, index: usize) {
                 ui,
                 algorithm_name(&rule.algorithm),
                 &mut rule.algorithm,
-                || algorithms(size),
+                || algorithms(size, skinned),
             );
         });
+        let generated = !matches!(
+            rule.algorithm,
+            Algorithm::None | Algorithm::Frozen | Algorithm::Bones(_)
+        );
+        if generated && (!bones.is_empty() || rule.bone.is_some()) {
+            row(ui, "bone", |ui| {
+                bone_pick(ui, "part bone", &mut rule.bone, &bones)
+            });
+        }
         match &mut rule.algorithm {
             Algorithm::Decomposition(vhacd) => {
                 row(ui, "max hulls", |ui| {
@@ -687,6 +750,28 @@ fn part_settings(ui: &mut egui::Ui, editor: &mut Editor, index: usize) {
                     });
                 }
             }
+            Algorithm::Bones(bones) => {
+                let current = match bones.shape {
+                    BoneShape::Capsule => "capsule",
+                    BoneShape::Box => "box (oriented)",
+                    BoneShape::Hull => "convex hull",
+                };
+                row(ui, "shape", |ui| {
+                    choice(ui, current, &mut bones.shape, || {
+                        vec![
+                            ("capsule", BoneShape::Capsule),
+                            ("box (oriented)", BoneShape::Box),
+                            ("convex hull", BoneShape::Hull),
+                        ]
+                    });
+                });
+                row(ui, "smallest piece", |ui| {
+                    drag(ui, &mut bones.min_size, f64::from(size) * 0.002, 0.0);
+                    ui.response().on_hover_text(
+                        "What a bone moves joins the bone above when it is smaller, like fingers",
+                    );
+                });
+            }
             Algorithm::None | Algorithm::ConvexHull | Algorithm::Trimesh | Algorithm::Frozen => {}
         }
     });
@@ -725,6 +810,7 @@ fn manual_settings(ui: &mut egui::Ui, editor: &mut Editor, index: usize) {
     };
     let mut shape: ManualShape = before.clone();
     let mut vertex = editor.collider.vertex;
+    let bones = bone_names(editor);
     let speed = f64::from(editor.collider.frame().map_or(1.0, |(_, size)| size)) * 0.002;
 
     grid(ui, "manual shape", |ui| {
@@ -735,6 +821,11 @@ fn manual_settings(ui: &mut egui::Ui, editor: &mut Editor, index: usize) {
             vec3(ui, &mut shape.pose.translation, speed);
         });
         row(ui, "rotation", |ui| euler(ui, &mut shape.pose.rotation));
+        if !bones.is_empty() || shape.bone.is_some() {
+            row(ui, "bone", |ui| {
+                bone_pick(ui, "manual bone", &mut shape.bone, &bones)
+            });
+        }
         match &mut shape.geometry {
             BakedGeometry::Box { size } => {
                 row(ui, "size", |ui| vec3(ui, size, speed));

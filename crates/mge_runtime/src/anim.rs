@@ -472,7 +472,8 @@ impl MgeAnimator {
         let (Some(def), Some(machine)) = (&self.def, &self.machine) else {
             return self.playing.clear();
         };
-        self.playing.resize_with(machine.layers.len(), Default::default);
+        self.playing
+            .resize_with(machine.layers.len(), Default::default);
         let mut path = Vec::new();
         for (index, (layer, at)) in machine.layers.iter().zip(&mut self.playing).enumerate() {
             path.clear();
@@ -627,22 +628,27 @@ impl MgeSkeleton {
     }
 }
 
+/// Orders the steps of the animation, also for what only follows the bones.
+pub(crate) fn plugin_sets(app: &mut App) {
+    app.configure_sets(
+        PostUpdate,
+        (
+            MgeAnimSystems::Advance,
+            MgeAnimSystems::Pose,
+            MgeAnimSystems::Ik,
+        )
+            .chain()
+            .before(TransformSystems::Propagate),
+    );
+}
+
 pub(crate) fn plugin(app: &mut App) {
+    plugin_sets(app);
     app.init_asset::<MgeClip>()
         .init_resource::<Retargeted>()
         .init_asset_loader::<MgeClipLoader>()
         .init_asset::<MgeAnimatorAsset>()
         .init_asset_loader::<MgeAnimatorLoader>()
-        .configure_sets(
-            PostUpdate,
-            (
-                MgeAnimSystems::Advance,
-                MgeAnimSystems::Pose,
-                MgeAnimSystems::Ik,
-            )
-                .chain()
-                .before(TransformSystems::Propagate),
-        )
         .add_observer(rebind)
         .add_systems(
             PostUpdate,
@@ -700,12 +706,15 @@ fn bind(
                     };
                     // what was weighed before the bones were found anew is let go of the same
                     let driven = old.is_some_and(|old| {
-                        let known = old.morph_slots.iter().position(|&(known, at)| {
-                            old.morph_nodes[known] == bone && at == slot
-                        });
+                        let known = old
+                            .morph_slots
+                            .iter()
+                            .position(|&(known, at)| old.morph_nodes[known] == bone && at == slot);
                         known.is_some_and(|known| old.morph_driven[known])
                     });
-                    skeleton.morph_names.push((name.as_str().to_owned(), target));
+                    skeleton
+                        .morph_names
+                        .push((name.as_str().to_owned(), target));
                     skeleton.morph_slots.push((node, slot));
                     skeleton.morph_driven.push(driven);
                 }
@@ -887,8 +896,7 @@ fn advance(
                 // only the first layer carries the model
                 if ran.layer == 0
                     && let Some(skeleton) = skeleton
-                    && let Some(part) =
-                        carried(clip, ran.span, entity, skeleton, &places, &parents)
+                    && let Some(part) = carried(clip, ran.span, entity, skeleton, &places, &parents)
                 {
                     carries = true;
                     moved.translation += part.translation * ran.weight;

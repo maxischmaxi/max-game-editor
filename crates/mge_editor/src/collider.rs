@@ -14,15 +14,16 @@ use bevy::gizmos::transform_gizmo::{
 };
 use bevy::gltf::{GltfAssetLabel, GltfMeshName};
 use bevy::light::AmbientLight;
+use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::picking::mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy::world_serialization::{WorldAssetRoot, WorldInstanceReady};
-use mge_collider::{Baked, PartMesh};
+use mge_collider::{Baked, PartMesh, PartSkin};
 use mge_format::{
-    Algorithm, AssetRef, BakedGeometry, ColliderAssetDef, ManualShape, PartKey, PartRule,
-    ShapeOrigin, SourceStamp, TransformDef,
+    Algorithm, AssetRef, BakedGeometry, BoneRestDef, ColliderAssetDef, ManualShape, PartKey,
+    PartRule, ShapeOrigin, SourceStamp, TransformDef,
 };
 use mge_runtime::{MapRoot, paths::resolve};
 
@@ -58,6 +59,8 @@ pub enum Picked {
 pub struct PartInfo {
     pub key: PartKey,
     pub triangles: usize,
+    /// Bones move the part, so its shapes can follow them.
+    pub skinned: bool,
 }
 
 pub struct ColliderState {
@@ -73,6 +76,8 @@ pub struct ColliderState {
     pub on_top: bool,
     /// Parts of the staged model, empty until it is loaded.
     pub parts: Vec<PartInfo>,
+    /// Bones of the staged model and where they rest, in model space.
+    pub bones: Vec<BoneRestDef>,
     /// The model file is not the one the shapes were generated from.
     pub model_changed: bool,
     pub load_failed: bool,
@@ -93,6 +98,7 @@ impl Default for ColliderState {
             show_model: true,
             on_top: true,
             parts: Vec::new(),
+            bones: Vec::new(),
             model_changed: false,
             load_failed: false,
             meshes: Arc::default(),
@@ -120,6 +126,7 @@ impl ColliderState {
 
     fn unstage(&mut self) {
         self.parts.clear();
+        self.bones.clear();
         self.meshes = Arc::default();
         self.bounds = None;
         self.model_changed = false;
@@ -176,6 +183,35 @@ impl Editor {
             }
             doc.refresh_manual();
         }
+        self.note_bone_rests();
+    }
+
+    /// Writes down where the bones rest that the shapes follow, a game moves
+    /// the shapes by how far a bone is away from there.
+    pub fn note_bone_rests(&mut self) {
+        let staged = std::mem::take(&mut self.collider.bones);
+        if let Some(doc) = self.collider_doc_mut() {
+            let def = &doc.def;
+            let mut names: Vec<&String> = (def.parts.iter().map(|rule| &rule.bone))
+                .chain(def.manual.iter().map(|shape| &shape.bone))
+                .chain(def.baked.iter().map(|shape| &shape.bone))
+                .flatten()
+                .collect();
+            names.sort();
+            names.dedup();
+            // without the model on the stage the rests of the file stay
+            let rest = |name: &String| {
+                let of =
+                    |bones: &[BoneRestDef]| bones.iter().find(|bone| bone.name == *name).cloned();
+                of(&staged).or_else(|| of(&def.bones))
+            };
+            let bones: Vec<BoneRestDef> = names.into_iter().filter_map(rest).collect();
+            if bones != def.bones {
+                doc.def.bones = bones;
+                doc.dirty = true;
+            }
+        }
+        self.collider.bones = staged;
     }
 
     pub fn bake_collider(&mut self) {
@@ -191,6 +227,7 @@ impl Editor {
             name: name.to_string(),
             pose: TransformDef::from_translation(center),
             geometry,
+            bone: None,
         };
         self.edit_collider(false, |def| def.manual.push(shape));
         if let Some(doc) = self.collider_doc() {
@@ -267,6 +304,7 @@ impl Editor {
                 name: format!("{label} {}", index + 1),
                 pose: shape.pose,
                 geometry: shape.geometry.clone(),
+                bone: shape.bone.clone(),
             })
             .collect();
         if shapes.is_empty() {
@@ -425,12 +463,9 @@ fn extract(
     mut stages: Query<(Entity, &mut Stage)>,
     children: Query<&Children>,
     parents: Query<&ChildOf>,
-    nodes: Query<(
-        &Transform,
-        Option<&Mesh3d>,
-        Option<&GltfMeshName>,
-        Option<&Name>,
-    )>,
+    nodes: StageNodes,
+    skins: Query<&SkinnedMesh>,
+    bindposes: Res<Assets<SkinnedMeshInverseBindposes>>,
     meshes: Res<Assets<Mesh>>,
 ) {
     let Ok((root, mut stage)) = stages.single_mut() else {
@@ -439,10 +474,24 @@ fn extract(
     if !stage.ready || stage.extracted {
         return;
     }
+    // model space, the same space the runtime places the shapes in
+    let in_model = |entity: Entity| {
+        let mut matrix = Mat4::IDENTITY;
+        for entity in std::iter::once(entity).chain(parents.iter_ancestors(entity)) {
+            if entity == root {
+                break;
+            }
+            if let Ok((transform, ..)) = nodes.get(entity) {
+                matrix = transform.to_matrix() * matrix;
+            }
+        }
+        matrix
+    };
     let mut parts: Vec<PartMesh> = Vec::new();
+    let mut bones: Vec<BoneRestDef> = Vec::new();
     let mut entities = Vec::new();
     for entity in children.iter_descendants_depth_first(root) {
-        let Ok((transform, Some(mesh3d), mesh_name, name)) = nodes.get(entity) else {
+        let Ok((_, Some(mesh3d), mesh_name, name)) = nodes.get(entity) else {
             continue;
         };
         let Some(mesh) = meshes.get(&mesh3d.0) else {
@@ -457,20 +506,46 @@ fn extract(
         else {
             continue;
         };
-        // model space, the same space the runtime places the shapes in
-        let mut matrix = transform.to_matrix();
-        for parent in parents.iter_ancestors(entity) {
-            if parent == root {
-                break;
+        let skinned = match skins.get(entity) {
+            Ok(skinned) => {
+                let Some(inverse) = bindposes.get(&skinned.inverse_bindposes) else {
+                    // not loaded yet, the next frame tries again
+                    return;
+                };
+                let joints: Vec<Mat4> = skinned
+                    .joints
+                    .iter()
+                    .map(|joint| in_model(*joint))
+                    .collect();
+                for (joint, rest) in skinned.joints.iter().zip(&joints) {
+                    let Ok((.., Some(name))) = nodes.get(*joint) else {
+                        continue;
+                    };
+                    if bones.iter().all(|bone| bone.name != name.as_str()) {
+                        let rest = Transform::from_matrix(*rest);
+                        bones.push(BoneRestDef {
+                            name: name.to_string(),
+                            pose: TransformDef {
+                                translation: rest.translation,
+                                rotation: rest.rotation,
+                                scale: rest.scale,
+                            },
+                        });
+                    }
+                }
+                skin_of(mesh, skinned, &joints, inverse, &parents, &nodes)
             }
-            if let Ok((transform, ..)) = nodes.get(parent) {
-                matrix = transform.to_matrix() * matrix;
+            Err(_) => None,
+        };
+        let (vertices, skin) = match skinned {
+            Some((vertices, skin)) if vertices.len() == positions.len() => (vertices, Some(skin)),
+            _ => {
+                let matrix = in_model(entity);
+                let place =
+                    |position: &[f32; 3]| matrix.transform_point3(Vec3::from_array(*position));
+                (positions.iter().map(place).collect(), None)
             }
-        }
-        let vertices: Vec<Vec3> = positions
-            .iter()
-            .map(|position| matrix.transform_point3(Vec3::from_array(*position)))
-            .collect();
+        };
         let flat: Vec<u32> = match mesh.indices() {
             Some(Indices::U32(indices)) => indices.clone(),
             Some(Indices::U16(indices)) => indices.iter().map(|index| u32::from(*index)).collect(),
@@ -506,6 +581,7 @@ fn extract(
             },
             vertices,
             indices,
+            skin,
         });
         entities.push(entity);
     }
@@ -531,8 +607,10 @@ fn extract(
         .map(|part| PartInfo {
             key: part.key.clone(),
             triangles: part.indices.len(),
+            skinned: part.skin.is_some(),
         })
         .collect();
+    state.bones = bones;
     state.bounds = bounds;
     state.meshes = Arc::new(parts);
     editor.focus_requested = true;
@@ -555,11 +633,7 @@ fn extract(
             {
                 Some(rule) => rule.part.name = key.name,
                 None => {
-                    doc.def.parts.push(PartRule {
-                        part: key,
-                        enabled: true,
-                        algorithm: Algorithm::default(),
-                    });
+                    doc.def.parts.push(PartRule::new(key));
                     added = true;
                 }
             }
@@ -571,6 +645,88 @@ fn extract(
         changed = known && doc.def.source_stamp != stamp && !doc.def.baked.is_empty();
     }
     editor.collider.model_changed = changed;
+    editor.note_bone_rests();
+}
+
+type StageNodes<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Transform,
+        Option<&'static Mesh3d>,
+        Option<&'static GltfMeshName>,
+        Option<&'static Name>,
+    ),
+>;
+
+/// The vertices where the bones hold them at rest, and what moves them.
+fn skin_of(
+    mesh: &Mesh,
+    skinned: &SkinnedMesh,
+    joints: &[Mat4],
+    inverse: &[Mat4],
+    parents: &Query<&ChildOf>,
+    nodes: &StageNodes,
+) -> Option<(Vec<Vec3>, PartSkin)> {
+    let VertexAttributeValues::Float32x3(positions) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)?
+    else {
+        return None;
+    };
+    let VertexAttributeValues::Uint16x4(indices) = mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX)?
+    else {
+        return None;
+    };
+    let VertexAttributeValues::Float32x4(weights) = mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)?
+    else {
+        return None;
+    };
+    if indices.len() != positions.len() || weights.len() != positions.len() {
+        return None;
+    }
+    let skinning: Vec<Mat4> = joints
+        .iter()
+        .zip(inverse)
+        .map(|(joint, inverse)| *joint * *inverse)
+        .collect();
+    let mut vertices = Vec::with_capacity(positions.len());
+    let mut vertex_bones = Vec::with_capacity(positions.len());
+    for ((position, indices), weights) in positions.iter().zip(indices).zip(weights) {
+        let position = Vec3::from_array(*position);
+        let mut placed = Vec3::ZERO;
+        let mut total = 0.0;
+        let mut strongest = (0, 0.0);
+        for (joint, weight) in indices.iter().zip(weights) {
+            let Some(matrix) = skinning.get(usize::from(*joint)) else {
+                continue;
+            };
+            placed += matrix.transform_point3(position) * *weight;
+            total += *weight;
+            if *weight > strongest.1 {
+                strongest = (u32::from(*joint), *weight);
+            }
+        }
+        if total <= 0.0 {
+            return None;
+        }
+        vertices.push(placed / total);
+        vertex_bones.push(strongest.0);
+    }
+    let name = |joint: &Entity| match nodes.get(*joint) {
+        Ok((.., Some(name))) => name.to_string(),
+        _ => String::new(),
+    };
+    // the bone above is the next joint up, whatever lies between them
+    let above = |joint: &Entity| {
+        parents
+            .iter_ancestors(*joint)
+            .find_map(|parent| skinned.joints.iter().position(|joint| *joint == parent))
+    };
+    let skin = PartSkin {
+        bones: skinned.joints.iter().map(name).collect(),
+        parents: skinned.joints.iter().map(above).collect(),
+        vertex_bones,
+    };
+    Some((vertices, skin))
 }
 
 /// Reads `Mesh3/Primitive1`.
@@ -618,6 +774,7 @@ fn bake(mut editor: ResMut<Editor>) {
                         doc.stale = None;
                     }
                 }
+                editor.note_bone_rests();
             }
             // a cancelled bake ends without a result
             Err(TryRecvError::Disconnected) => {}
@@ -1006,6 +1163,68 @@ fn draw(editor: Res<Editor>, mut gizmos: Gizmos<StageGizmos>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::asset::RenderAssetUsages;
+    use bevy::ecs::system::RunSystemOnce;
+
+    #[test]
+    fn skinned_vertices_rest_where_the_bones_hold_them() {
+        let mut world = World::new();
+        let hip = world
+            .spawn((Name::new("hip"), Transform::from_xyz(0.0, 1.0, 0.0)))
+            .id();
+        // something between two bones does not break their order
+        let between = world.spawn((Transform::default(), ChildOf(hip))).id();
+        let knee = world
+            .spawn((
+                Name::new("knee"),
+                Transform::from_xyz(0.0, -0.5, 0.0),
+                ChildOf(between),
+            ))
+            .id();
+        let skinned = SkinnedMesh {
+            joints: vec![hip, knee],
+            ..default()
+        };
+        // the mesh was bound with the hip on the ground
+        let joints = [
+            Mat4::from_translation(Vec3::Y),
+            Mat4::from_translation(Vec3::Y * 0.5),
+        ];
+        let inverse = [
+            Mat4::IDENTITY,
+            Mat4::from_translation(Vec3::Y * -0.5).inverse(),
+        ];
+        let mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![[0.0, 0.0, 0.0], [1.0, -0.5, 0.0]],
+        )
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_JOINT_INDEX,
+            VertexAttributeValues::Uint16x4(vec![[0, 1, 0, 0], [0, 1, 0, 0]]),
+        )
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_JOINT_WEIGHT,
+            vec![[1.0, 0.0, 0.0, 0.0], [0.25, 0.75, 0.0, 0.0]],
+        );
+        let (vertices, skin) = world
+            .run_system_once(move |parents: Query<&ChildOf>, nodes: StageNodes| {
+                skin_of(&mesh, &skinned, &joints, &inverse, &parents, &nodes)
+            })
+            .unwrap()
+            .unwrap();
+        assert!(vertices[0].abs_diff_eq(Vec3::Y, 1e-6), "{vertices:?}");
+        assert!(
+            vertices[1].abs_diff_eq(Vec3::new(1.0, 0.5, 0.0), 1e-6),
+            "{vertices:?}"
+        );
+        assert_eq!(skin.bones, ["hip", "knee"]);
+        assert_eq!(skin.parents, [None, Some(0)]);
+        assert_eq!(skin.vertex_bones, [0, 1]);
+    }
 
     #[test]
     fn gltf_labels_name_mesh_and_primitive() {

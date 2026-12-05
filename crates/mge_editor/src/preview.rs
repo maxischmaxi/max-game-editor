@@ -694,6 +694,7 @@ fn draw_colliders(
     parents: Query<&ChildOf>,
     children: Query<&Children>,
     nodes: Query<(&Transform, Option<&Mesh3d>)>,
+    bones: Query<(&Name, &GlobalTransform)>,
     meshes: Res<Assets<Mesh>>,
     mut wires: Local<MeshWires>,
     mut gizmos: Gizmos,
@@ -734,11 +735,39 @@ fn draw_colliders(
                     else {
                         continue;
                     };
-                    let matrix =
-                        transform.affine() * transform_of(&collider.offset).compute_affine();
+                    let offset = transform_of(&collider.offset).compute_affine();
+                    let matrix = transform.affine() * offset;
                     let count = doc.wires.iter().map(Vec::len).sum();
-                    let edges = doc.wires.iter().flatten();
-                    wire(&mut gizmos, matrix, edges, count, marked, color);
+                    let still = |shape: &&mge_format::BakedShape| {
+                        shape
+                            .bone
+                            .as_ref()
+                            .is_none_or(|bone| doc.def.bone_rest(bone).is_none())
+                    };
+                    if doc.def.baked.iter().all(|shape| still(&shape)) {
+                        let edges = doc.wires.iter().flatten();
+                        wire(&mut gizmos, matrix, edges, count, marked, color);
+                        continue;
+                    }
+                    // how far every bone is away from where it rests, as the game moves them
+                    let inverse = transform.affine().inverse();
+                    let moved: Vec<Option<Affine3A>> = (doc.def.bones.iter())
+                        .map(|rest| {
+                            let (_, bone) = children
+                                .iter_descendants(entity)
+                                .filter_map(|entity| bones.get(entity).ok())
+                                .find(|(name, _)| name.as_str() == rest.name)?;
+                            let rest = transform_of(&rest.pose).compute_affine();
+                            Some(matrix * inverse * bone.affine() * rest.inverse())
+                        })
+                        .collect();
+                    for (shape, edges) in doc.def.baked.iter().zip(&doc.wires) {
+                        let bone = (shape.bone.as_ref()).and_then(|bone| {
+                            doc.def.bones.iter().position(|rest| rest.name == *bone)
+                        });
+                        let matrix = bone.and_then(|bone| moved[bone]).unwrap_or(matrix);
+                        wire(&mut gizmos, matrix, edges, count, marked, color);
+                    }
                 }
                 ColliderShape::ConvexHull { mesh: None }
                 | ColliderShape::Trimesh { mesh: None } => {
@@ -943,6 +972,7 @@ fn collider_hit(editor: &Editor, collider: &ColliderDef, origin: Vec3, dir: Vec3
             origin: ShapeOrigin::Manual(0),
             pose: TransformDef::IDENTITY,
             geometry,
+            bone: None,
         };
         mge_collider::ray_shape(origin, dir, &shape)
     };

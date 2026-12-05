@@ -161,6 +161,7 @@ mod tests {
             origin: ShapeOrigin::Part(0),
             pose,
             geometry,
+            bone: None,
         };
         for point in points {
             // a ray from slightly inside hits at once when the point is covered

@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevy_math::Vec3;
 use mge_format::{
-    Algorithm, BakedGeometry, BakedShape, ColliderAssetDef, PartKey, ShapeOrigin, SourceStamp,
-    TransformDef, VhacdDef, VoxelFill,
+    Algorithm, BakedGeometry, BakedShape, BoneShape, BonesDef, ColliderAssetDef, FitKind, PartKey,
+    ShapeOrigin, SourceStamp, TransformDef, VhacdDef, VoxelFill,
 };
 use parry3d::shape::ConvexPolyhedron;
 use parry3d::transformation::vhacd::{VHACD, VHACDParameters};
@@ -33,6 +33,18 @@ pub struct PartMesh {
     pub key: PartKey,
     pub vertices: Vec<Vec3>,
     pub indices: Vec<[u32; 3]>,
+    /// Set when bones move the part.
+    pub skin: Option<PartSkin>,
+}
+
+/// The bones that move a part.
+#[derive(Debug, Clone, Default)]
+pub struct PartSkin {
+    pub bones: Vec<String>,
+    /// Bone above each bone, as an index into `bones`.
+    pub parents: Vec<Option<usize>>,
+    /// Per vertex the bone that pulls on it the most.
+    pub vertex_bones: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -67,13 +79,21 @@ pub fn bake(
                 .push(format!("{name}: not part of the model anymore"));
             continue;
         };
-        match bake_part(&rule.algorithm, mesh) {
+        let shapes = match &rule.algorithm {
+            Algorithm::Bones(settings) => bake_bones(settings, mesh),
+            algorithm => bake_part(algorithm, mesh).map(|shapes| {
+                let bone = |(pose, geometry)| (rule.bone.clone(), pose, geometry);
+                shapes.into_iter().map(bone).collect()
+            }),
+        };
+        match shapes {
             Ok(shapes) => baked
                 .shapes
-                .extend(shapes.into_iter().map(|(pose, geometry)| BakedShape {
+                .extend(shapes.into_iter().map(|(bone, pose, geometry)| BakedShape {
                     origin: ShapeOrigin::Part(index as u32),
                     pose,
                     geometry,
+                    bone,
                 })),
             Err(reason) => baked.warnings.push(format!("{name}: {reason}")),
         }
@@ -86,6 +106,7 @@ pub fn bake(
                 ..manual.pose
             },
             geometry: manual.geometry.clone(),
+            bone: manual.bone.clone(),
         });
     }
     Ok(baked)
@@ -108,7 +129,8 @@ fn bake_part(algorithm: &Algorithm, mesh: &PartMesh) -> Result<Shapes, String> {
     }
     let unposed = |geometry| vec![(TransformDef::IDENTITY, geometry)];
     match algorithm {
-        Algorithm::None | Algorithm::Frozen => Ok(Vec::new()),
+        // the bones are split up in `bake_bones`
+        Algorithm::None | Algorithm::Frozen | Algorithm::Bones(_) => Ok(Vec::new()),
         Algorithm::ConvexHull => {
             let (points, indices) = hull(&vertices)?;
             Ok(unposed(BakedGeometry::Hull { points, indices }))
@@ -130,6 +152,80 @@ fn bake_part(algorithm: &Algorithm, mesh: &PartMesh) -> Result<Shapes, String> {
         }
         Algorithm::Fit(kind) => Ok(vec![fit(&vertices, *kind)]),
     }
+}
+
+/// One shape around what every bone moves, each following its bone.
+fn bake_bones(
+    settings: &BonesDef,
+    mesh: &PartMesh,
+) -> Result<Vec<(Option<String>, TransformDef, BakedGeometry)>, String> {
+    let Some(skin) = &mesh.skin else {
+        return Err("has no bones to follow".into());
+    };
+    let count = skin.bones.len();
+    let mut groups: Vec<Vec<Vec3>> = vec![Vec::new(); count];
+    for (vertex, bone) in mesh.vertices.iter().zip(&skin.vertex_bones) {
+        if let Some(group) = groups.get_mut(*bone as usize)
+            && vertex.is_finite()
+        {
+            group.push(*vertex);
+        }
+    }
+    let parent = |bone: usize| skin.parents.get(bone).copied().flatten();
+    let depth = |mut bone: usize| {
+        let mut depth = 0;
+        while let Some(above) = parent(bone)
+            && depth <= count
+        {
+            depth += 1;
+            bone = above;
+        }
+        depth
+    };
+    // the lowest bones first, so small pieces can climb more than one bone
+    let mut order: Vec<usize> = (0..count).collect();
+    order.sort_by_key(|bone| std::cmp::Reverse(depth(*bone)));
+    for bone in order {
+        let small = groups[bone].len() < 4 || extent(&groups[bone]) < settings.min_size;
+        if let Some(above) = parent(bone)
+            && above < count
+            && above != bone
+            && small
+        {
+            let points = std::mem::take(&mut groups[bone]);
+            groups[above].extend(points);
+        }
+    }
+    let mut shapes = Vec::new();
+    for (name, points) in skin.bones.iter().zip(&groups) {
+        if points.len() < 4 {
+            continue;
+        }
+        let (pose, geometry) = match settings.shape {
+            BoneShape::Capsule => fit(points, FitKind::Capsule { axis: None }),
+            BoneShape::Box => fit(points, FitKind::Obb),
+            BoneShape::Hull => match hull(points) {
+                Ok((points, indices)) => (
+                    TransformDef::IDENTITY,
+                    BakedGeometry::Hull { points, indices },
+                ),
+                // flat pieces have no hull
+                Err(_) => fit(points, FitKind::Obb),
+            },
+        };
+        shapes.push((Some(name.clone()), pose, geometry));
+    }
+    if shapes.is_empty() {
+        return Err("no bone moves enough of it".into());
+    }
+    Ok(shapes)
+}
+
+/// Diagonal of the box around the points.
+fn extent(points: &[Vec3]) -> f32 {
+    let min = points.iter().copied().fold(Vec3::MAX, Vec3::min);
+    let max = points.iter().copied().fold(Vec3::MIN, Vec3::max);
+    (max - min).max(Vec3::ZERO).length()
 }
 
 /// Drops triangles without area or with indices out of range.
@@ -405,6 +501,7 @@ pub(crate) mod tests {
             key: key(),
             vertices: mesh.0,
             indices: mesh.1,
+            skin: None,
         }
     }
 
@@ -420,9 +517,8 @@ pub(crate) mod tests {
     fn bake_one(algorithm: Algorithm, mesh: (Vec<Vec3>, Vec<[u32; 3]>)) -> Baked {
         let mut def = ColliderAssetDef::new("model.glb".into(), 0);
         def.parts = vec![PartRule {
-            part: key(),
-            enabled: true,
             algorithm,
+            ..PartRule::new(key())
         }];
         bake(&def, &[part(mesh)], &AtomicBool::new(false)).unwrap()
     }
@@ -509,13 +605,86 @@ pub(crate) mod tests {
         );
     }
 
+    /// Two limbs next to each other and a small piece below the second one.
+    fn limbs() -> PartMesh {
+        let (mut vertices, mut indices) = cuboid(Vec3::ZERO, Vec3::new(0.2, 1.0, 0.2));
+        let mut vertex_bones = vec![0; vertices.len()];
+        let pieces = [
+            (1, Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.2, 1.0, 0.2)),
+            (2, Vec3::new(2.0, 1.0, 0.0), Vec3::new(2.05, 1.05, 0.05)),
+        ];
+        for (bone, min, max) in pieces {
+            let (points, triangles) = cuboid(min, max);
+            let base = vertices.len() as u32;
+            vertex_bones.extend(std::iter::repeat_n(bone, points.len()));
+            vertices.extend(points);
+            indices.extend(triangles.iter().map(|triangle| triangle.map(|i| i + base)));
+        }
+        PartMesh {
+            skin: Some(PartSkin {
+                bones: vec!["arm".into(), "leg".into(), "toe".into()],
+                parents: vec![None, None, Some(1)],
+                vertex_bones,
+            }),
+            ..part((vertices, indices))
+        }
+    }
+
+    #[test]
+    fn every_bone_gets_its_own_shape() {
+        let mut def = ColliderAssetDef::new("model.glb".into(), 0);
+        for shape in [BoneShape::Capsule, BoneShape::Box, BoneShape::Hull] {
+            let settings = BonesDef {
+                shape,
+                ..BonesDef::default()
+            };
+            def.parts = vec![PartRule {
+                algorithm: Algorithm::Bones(settings),
+                ..PartRule::new(key())
+            }];
+            let baked = bake(&def, &[limbs()], &AtomicBool::new(false)).unwrap();
+            assert!(baked.warnings.is_empty(), "{:?}", baked.warnings);
+            let bones: Vec<_> = baked.shapes.iter().map(|s| s.bone.as_deref()).collect();
+            // the toe is too small for a shape of its own
+            assert_eq!(bones, [Some("arm"), Some("leg")]);
+            // the leg grew by the toe on top of it
+            let (_, max) = shape_bounds(&baked.shapes[1]);
+            assert!(max.y >= 1.05 - 1e-3, "{shape:?} ends at {}", max.y);
+        }
+    }
+
+    #[test]
+    fn a_part_without_bones_cannot_follow_them() {
+        let mut def = ColliderAssetDef::new("model.glb".into(), 0);
+        def.parts = vec![PartRule {
+            algorithm: Algorithm::Bones(BonesDef::default()),
+            bone: Some("ignored".into()),
+            ..PartRule::new(key())
+        }];
+        let parts = [part(cuboid(Vec3::ZERO, Vec3::ONE))];
+        let baked = bake(&def, &parts, &AtomicBool::new(false)).unwrap();
+        assert!(baked.shapes.is_empty());
+        assert_eq!(baked.warnings.len(), 1);
+    }
+
+    #[test]
+    fn a_rule_hands_its_bone_to_the_shapes() {
+        let mut def = ColliderAssetDef::new("model.glb".into(), 0);
+        def.parts = vec![PartRule {
+            bone: Some("hips".into()),
+            ..PartRule::new(key())
+        }];
+        let parts = [part(cuboid(Vec3::ZERO, Vec3::ONE))];
+        let baked = bake(&def, &parts, &AtomicBool::new(false)).unwrap();
+        assert_eq!(baked.shapes[0].bone.as_deref(), Some("hips"));
+    }
+
     #[test]
     fn disabled_and_missing_parts_give_no_shapes() {
         let mut def = ColliderAssetDef::new("model.glb".into(), 0);
         let rule = |mesh, enabled| PartRule {
-            part: PartKey { mesh, ..key() },
             enabled,
-            algorithm: Algorithm::ConvexHull,
+            ..PartRule::new(PartKey { mesh, ..key() })
         };
         def.parts = vec![rule(0, false), rule(7, true)];
         let parts = [part(cuboid(Vec3::ZERO, Vec3::ONE))];
