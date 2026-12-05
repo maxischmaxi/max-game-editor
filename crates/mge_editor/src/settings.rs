@@ -267,7 +267,12 @@ fn autosave(mut editor: ResMut<Editor>, time: Res<Time>, mut waited: Local<f32>)
     if *waited >= minutes as f32 * 60.0 && editor.keyboard_free {
         *waited = 0.0;
         editor.save();
-        editor.status = "saved automatically".to_owned();
+        // the status is written when the save is through
+        if editor.project.saving() {
+            editor.autosaved = true;
+        } else {
+            editor.status = "saved automatically".to_owned();
+        }
     }
 }
 

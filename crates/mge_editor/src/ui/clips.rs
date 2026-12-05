@@ -74,13 +74,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     let full = ui.available_rect_before_wrap();
     // registered first, so it only gets what nothing above it takes
     let back = ui.interact(full, ui.id().with("back"), Sense::click());
-    let files: Vec<String> = editor
-        .project
-        .assets
-        .iter()
-        .filter(|file| project::is_clip(file))
-        .cloned()
-        .collect();
+    let files = editor.project.kinds.clips.clone();
     let open = editor.clip_doc().map(|doc| doc.path.as_str().to_owned());
     let list = &mut editor.anim.clip_list;
     list.picked.retain(|path| files.contains(path));

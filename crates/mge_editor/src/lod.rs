@@ -79,6 +79,8 @@ pub struct LodState {
     bounds: Option<(Vec3, Vec3)>,
     meshes: Option<Arc<Vec<SourceMesh>>>,
     stamp: SourceStamp,
+    /// The file of the model is still being read for its stamp.
+    stamping: Option<crate::jobs::Job<SourceStamp>>,
     job: Option<Job>,
 }
 
@@ -102,6 +104,7 @@ impl Default for LodState {
             bounds: None,
             meshes: None,
             stamp: SourceStamp::default(),
+            stamping: None,
             job: None,
         }
     }
@@ -135,6 +138,7 @@ impl LodState {
         if let Some(job) = self.job.take() {
             job.cancel.store(true, Ordering::Relaxed);
         }
+        self.stamping = None;
         self.meshes = None;
         self.bounds = None;
         self.triangles = 0;
@@ -276,9 +280,11 @@ fn stage(
         editor.lod.load_failed = true;
         return;
     }
-    editor.lod.stamp = std::fs::read(editor.project.root.join(source.as_str()))
-        .map(|bytes| mge_collider::stamp(&bytes))
-        .unwrap_or_default();
+    let file = editor.project.root.join(source.as_str());
+    editor.lod.stamping = Some(crate::jobs::Job::quiet("stamp", move |_| {
+        let bytes = std::fs::read(file).map_err(|error| error.to_string())?;
+        Ok(mge_collider::stamp(&bytes))
+    }));
     let root = project_root();
     let handle =
         server.load(GltfAssetLabel::Scene(scene as usize).from_asset(resolve(&root, &source)));
@@ -329,6 +335,14 @@ fn extract(
     };
     if !stage.ready || stage.extracted {
         return;
+    }
+    // what is made from the model is compared with the stamp of its file
+    if let Some(stamping) = &editor.lod.stamping {
+        let Some(stamp) = stamping.poll() else {
+            return;
+        };
+        editor.lod.stamp = stamp.unwrap_or_default();
+        editor.lod.stamping = None;
     }
     let made_for_lod = |entity: Entity| {
         nodes

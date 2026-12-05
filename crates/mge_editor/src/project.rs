@@ -1,22 +1,29 @@
 //! A world project on disk: the manifest plus its map documents.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     fs,
     path::{Path, PathBuf},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Instant,
 };
 
 use bevy::math::{IVec2, Vec3};
 use mge_format::{
     AnimClipDef, AnimatorDef, AssetRef, ColliderAssetDef, ComponentDef, CustomMaterialDef,
-    Document, EntityDef, LightDef, LightKind, LodAssetDef, LodMeshesDef, LodPartMesh, LodSource,
+    Document, EntityDef, EntityId, LightDef, LightKind, LodAssetDef, LodMeshesDef, LodPartMesh, LodSource,
     MapDef, MapKind, MaterialDef, NamedRef, PrefabDef, References, Rgba, RigDef, ShaderParam,
     TerrainDef, TerrainTile, TerrainTileRef, TransformDef, WorldDef,
 };
 use mge_runtime::{SKY_TEMPLATE_SHADER, TEMPLATE_SHADER, terrain::TerrainField};
 
 use crate::history::History;
+use crate::jobs::Job;
+use crate::save::{self, Key, Saved, Unit};
+use crate::scan::{self, FileMeta, Scan};
 use crate::undo_tree::UndoTree;
 
 const MODEL_EXTENSIONS: [&str; 2] = ["glb", "gltf"];
@@ -51,21 +58,29 @@ pub fn is_model(file: &str) -> bool {
 /// Project files a picker offers, by kind.
 #[derive(Debug, Default)]
 pub struct AssetKinds {
-    pub models: Vec<String>,
-    pub images: Vec<String>,
-    pub shaders: Vec<String>,
+    pub models: Arc<Vec<String>>,
+    pub images: Arc<Vec<String>>,
+    pub shaders: Arc<Vec<String>>,
+    pub animators: Arc<Vec<String>>,
+    pub clips: Arc<Vec<String>>,
 }
 
 impl AssetKinds {
     fn of(files: &[String]) -> Self {
         let pick = |extensions: &[&str]| {
             let files = files.iter().filter(|file| has_extension(file, extensions));
-            files.cloned().collect()
+            Arc::new(files.cloned().collect())
+        };
+        let named = |wanted: fn(&str) -> bool| {
+            let files = files.iter().filter(|file| wanted(file));
+            Arc::new(files.cloned().collect())
         };
         Self {
             models: pick(&MODEL_EXTENSIONS),
             images: pick(&IMAGE_EXTENSIONS),
             shaders: pick(&SHADER_EXTENSIONS),
+            animators: named(is_animator),
+            clips: named(is_clip),
         }
     }
 }
@@ -73,7 +88,7 @@ impl AssetKinds {
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 pub(crate) const WORLD_EXTENSION: &str = ".world.ron";
-const COLLIDER_EXTENSION: &str = ".collider.ron";
+pub(crate) const COLLIDER_EXTENSION: &str = ".collider.ron";
 /// Undo steps a collider file keeps.
 const COLLIDER_UNDO: usize = 64;
 
@@ -112,9 +127,9 @@ pub enum Disk {
     Broken,
 }
 
-type FileStamp = (std::time::SystemTime, u64);
+pub(crate) type FileStamp = (std::time::SystemTime, u64);
 
-fn stamp_of(path: &Path) -> Option<FileStamp> {
+pub(crate) fn stamp_of(path: &Path) -> Option<FileStamp> {
     let meta = fs::metadata(path).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
@@ -482,9 +497,9 @@ impl ColliderDoc {
     }
 }
 
-const LOD_EXTENSION: &str = ".lod.ron";
-const LOD_MESH_EXTENSION: &str = ".lodmesh.bin";
-const RIG_EXTENSION: &str = ".rig.ron";
+pub(crate) const LOD_EXTENSION: &str = ".lod.ron";
+pub(crate) const LOD_MESH_EXTENSION: &str = ".lodmesh.bin";
+pub(crate) const RIG_EXTENSION: &str = ".rig.ron";
 
 /// The detail levels of a model, a file next to it.
 pub struct LodDoc {
@@ -616,6 +631,47 @@ impl LodDoc {
     }
 }
 
+/// What each map and prefab names, by the revision it was counted at.
+#[derive(Default)]
+pub struct Usage {
+    docs: HashMap<u64, HashMap<String, u32>>,
+}
+
+/// Every text between quotes in a document, to ask whether it names a file.
+fn strings_of(text: &str) -> HashSet<String> {
+    let mut found = HashSet::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('"') {
+        rest = &rest[start + 1..];
+        let mut end = None;
+        let mut escaped = false;
+        for (at, letter) in rest.char_indices() {
+            match letter {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => {
+                    end = Some(at);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = end else {
+            break;
+        };
+        found.insert(rest[..end].to_owned());
+        rest = &rest[end + 1..];
+    }
+    found
+}
+
+/// Source of revisions, no two states of any document share one.
+static REVISION: AtomicU64 = AtomicU64::new(1);
+
+fn next_revision() -> u64 {
+    REVISION.fetch_add(1, Ordering::Relaxed)
+}
+
 /// An open map. Prefabs use it too, with their entities in a map of their own.
 pub struct MapDoc {
     pub name: String,
@@ -627,6 +683,10 @@ pub struct MapDoc {
     pub field: TerrainField,
     /// Tiles whose file is out of date, removed ones included.
     pub dirty_tiles: HashSet<IVec2>,
+    /// Changes with every edit of `def`, caches compare it.
+    revision: u64,
+    /// Where each entity is in `def.entities`, built when first asked.
+    index: OnceLock<HashMap<EntityId, usize>>,
 }
 
 impl MapDoc {
@@ -639,7 +699,40 @@ impl MapDoc {
             dirty,
             field: TerrainField::default(),
             dirty_tiles: HashSet::new(),
+            revision: next_revision(),
+            index: OnceLock::new(),
         }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Says that `def` changed, call it after every edit.
+    pub fn touch(&mut self) {
+        self.revision = next_revision();
+        self.index = OnceLock::new();
+    }
+
+    /// Place of an entity in `def.entities`.
+    pub fn position(&self, id: EntityId) -> Option<usize> {
+        let entities = &self.def.entities;
+        let index = self.index.get_or_init(|| {
+            entities
+                .iter()
+                .enumerate()
+                .map(|(index, entity)| (entity.id, index))
+                .collect()
+        });
+        match index.get(&id) {
+            Some(&at) if entities.get(at).is_some_and(|entity| entity.id == id) => Some(at),
+            // an edit that did not touch the document, search instead of trusting it
+            _ => entities.iter().position(|entity| entity.id == id),
+        }
+    }
+
+    pub fn entity(&self, id: EntityId) -> Option<&EntityDef> {
+        self.position(id).map(|at| &self.def.entities[at])
     }
 
     /// Lists the tiles of the field in the document after the terrain changed.
@@ -693,8 +786,22 @@ pub struct Project {
     pub assets: Vec<String>,
     /// The same files by kind, the pickers read them every frame.
     pub kinds: AssetKinds,
-    /// Counts up whenever `assets` changed.
-    pub scans: u32,
+    /// Size and time of the files as the last scan saw them.
+    pub meta: HashMap<String, FileMeta>,
+    /// A scan a thread is working on.
+    /// The texts each map and prefab holds, by revision. Filled when a file is deleted.
+    texts: HashMap<u64, HashSet<String>>,
+    scan: Option<Job<Scan>>,
+    /// Whether the files changed since that scan began.
+    rescan: bool,
+    /// A save a thread is writing, with what it was handed.
+    saving: Option<(Job<Saved>, Vec<Key>)>,
+    /// Whether another save was asked for while that one ran.
+    save_again: bool,
+    /// What went wrong with a save nobody was waiting for.
+    pub save_failed: Option<String>,
+    /// Changes whenever the files, materials or prefabs of the project did.
+    pub revision: u64,
     pub world_dirty: bool,
 }
 
@@ -702,6 +809,11 @@ impl Project {
     /// Opens the project in `path`, a folder or a world file. An empty or
     /// missing folder becomes a new project.
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with(path, &mut |_, _| {})
+    }
+
+    /// Like `open`, `report` is told how far the reading is and what is read.
+    pub fn open_with(path: &Path, report: &mut dyn FnMut(f32, &str)) -> Result<Self> {
         let (root, world_file) = if path.is_file() {
             let root = path.parent().unwrap_or(Path::new(".")).to_path_buf();
             let file = path.file_name().unwrap_or_default().to_string_lossy();
@@ -712,7 +824,7 @@ impl Project {
         };
         let root = root.canonicalize()?;
         match world_file {
-            Some(world_file) => Self::load(root, world_file),
+            Some(world_file) => Self::load(root, world_file, report),
             None => Self::create(root),
         }
     }
@@ -722,15 +834,30 @@ impl Project {
         path.is_dir() && matches!(find_world_file(path), Ok(Some(_)))
     }
 
-    fn load(root: PathBuf, world_file: String) -> Result<Self> {
+    fn load(
+        root: PathBuf,
+        world_file: String,
+        report: &mut dyn FnMut(f32, &str),
+    ) -> Result<Self> {
+        /// Tiles read between two reports.
+        const TILE_BLOCK: usize = 16;
         let world = WorldDef::decode(&fs::read(root.join(&world_file))?)?;
         let mut maps = Vec::new();
-        for map in &world.maps {
+        // the maps with their tiles are nearly all there is to read
+        let share = 0.9 / world.maps.len().max(1) as f32;
+        for (index, map) in world.maps.iter().enumerate() {
+            let label = format!("Reading {}", map.name);
+            let start = index as f32 * share;
+            report(start, &label);
             let def = MapDef::decode(&fs::read(root.join(map.path.as_str()))?)?;
             let mut doc = MapDoc::new(map.name.clone(), map.path.clone(), def, false);
             if let Some(terrain) = &doc.def.terrain {
                 doc.field = TerrainField::new(terrain);
-                for tile in &terrain.tiles {
+                let total = terrain.tiles.len().max(1) as f32;
+                for (at, tile) in terrain.tiles.iter().enumerate() {
+                    if at % TILE_BLOCK == 0 {
+                        report(start + share * at as f32 / total, &label);
+                    }
                     let data = TerrainTile::decode(&fs::read(root.join(tile.path.as_str()))?)?;
                     if data.fits(terrain.cells) {
                         doc.field.load(tile.coord, data);
@@ -740,6 +867,7 @@ impl Project {
             }
             maps.push(doc);
         }
+        report(0.9, "Reading prefabs and materials");
         let mut prefabs = Vec::new();
         for prefab in &world.prefabs {
             let def = PrefabDef::decode(&fs::read(root.join(prefab.path.as_str()))?)?;
@@ -778,12 +906,20 @@ impl Project {
             rigs: Vec::new(),
             assets: Vec::new(),
             kinds: AssetKinds::default(),
-            scans: 0,
+            meta: HashMap::new(),
+            texts: HashMap::new(),
+            scan: None,
+            rescan: false,
+            saving: None,
+            save_again: false,
+            save_failed: None,
+            revision: next_revision(),
             world_dirty: false,
         };
         if project.maps.is_empty() {
             project.add_map(MapKind::D3);
         }
+        report(0.95, "Reading assets");
         project.scan_assets();
         Ok(project)
     }
@@ -814,7 +950,14 @@ impl Project {
             rigs: Vec::new(),
             assets: Vec::new(),
             kinds: AssetKinds::default(),
-            scans: 0,
+            meta: HashMap::new(),
+            texts: HashMap::new(),
+            scan: None,
+            rescan: false,
+            saving: None,
+            save_again: false,
+            save_failed: None,
+            revision: next_revision(),
             world_dirty: true,
         };
         project.add_map(MapKind::D3);
@@ -845,11 +988,13 @@ impl Project {
         }
         self.world_dirty = true;
         self.maps.push(MapDoc::new(name, path, def, true));
+        self.touch();
         self.maps.len() - 1
     }
 
     /// Renames a map together with its file.
     pub fn rename_map(&mut self, index: usize, name: &str) -> Result<()> {
+        self.settle_save();
         check_name(name, "")?;
         if self.maps.iter().any(|map| map.name == name) {
             return Err(format!("a map named {name} already exists").into());
@@ -866,6 +1011,7 @@ impl Project {
         }
         let old_name = std::mem::replace(&mut map.name, name.to_owned());
         map.path = path.clone();
+        self.revision = next_revision();
         // tiles are named after their map
         let tiles = map.field.coords();
         for coord in &tiles {
@@ -898,10 +1044,12 @@ impl Project {
 
     /// Removes a map and its file. The last map of a world stays.
     pub fn remove_map(&mut self, index: usize) -> Result<()> {
+        self.settle_save();
         if self.maps.len() < 2 {
             return Err("a world needs at least one map".into());
         }
         let map = self.maps.remove(index);
+        self.touch();
         self.world.maps.remove(index);
         if self.world.default_map.as_deref() == Some(map.name.as_str()) {
             self.world.default_map = self.maps.first().map(|map| map.name.clone());
@@ -952,6 +1100,7 @@ impl Project {
 
     /// Adds a prefab with a free name, writes it and returns its index.
     pub fn add_prefab(&mut self, entities: Vec<EntityDef>) -> Result<usize> {
+        self.settle_save();
         let name = (1..)
             .map(|n| format!("prefab_{n}"))
             .find(|name| self.prefabs.iter().all(|prefab| &prefab.name != name))
@@ -970,11 +1119,13 @@ impl Project {
             ..Default::default()
         };
         self.prefabs.push(MapDoc::new(name, path, def, false));
+        self.touch();
         Ok(self.prefabs.len() - 1)
     }
 
     /// Writes a prefab if it has unsaved changes.
     pub fn write_prefab(&mut self, index: usize) -> Result<()> {
+        self.settle_save();
         let prefab = &mut self.prefabs[index];
         if prefab.dirty {
             let def = PrefabDef {
@@ -997,6 +1148,7 @@ impl Project {
 
     /// The name has to be free.
     pub fn add_material_named(&mut self, name: String, def: MaterialDef) -> Result<usize> {
+        self.settle_save();
         let path = AssetRef::new(format!("materials/{name}.mat.ron"));
         write(&self.root.join(path.as_str()), &def.to_ron()?)?;
         self.world.materials.push(NamedRef {
@@ -1011,17 +1163,19 @@ impl Project {
             def,
             edited: None,
         });
+        self.touch();
         Ok(self.materials.len() - 1)
     }
 
     /// Adds a material together with a new shader made from the template.
     pub fn add_shader_material(&mut self) -> Result<usize> {
+        self.settle_save();
         let shader = (1..)
             .map(|n| format!("assets/shaders/shader_{n}.wesl"))
             .find(|path| !self.root.join(path).exists())
             .expect("a free shader name always exists");
         write(&self.root.join(&shader), TEMPLATE_SHADER)?;
-        self.scan_assets();
+        self.note_file(&shader);
         self.add_material(MaterialDef::Custom(CustomMaterialDef {
             shader: AssetRef::new(shader),
             base: Default::default(),
@@ -1035,17 +1189,19 @@ impl Project {
 
     /// Writes a new sky shader made from the template.
     pub fn add_sky_shader(&mut self) -> Result<AssetRef> {
+        self.settle_save();
         let shader = (1..)
             .map(|n| format!("assets/shaders/sky_{n}.wesl"))
             .find(|path| !self.root.join(path).exists())
             .expect("a free shader name always exists");
         write(&self.root.join(&shader), SKY_TEMPLATE_SHADER)?;
-        self.scan_assets();
+        self.note_file(&shader);
         Ok(AssetRef::new(shader))
     }
 
     /// Deletes a material and clears every reference to it.
     pub fn remove_material(&mut self, index: usize) -> Result<()> {
+        self.settle_save();
         let material = self.materials.remove(index);
         self.world
             .materials
@@ -1064,12 +1220,15 @@ impl Project {
                     }
                 }
             }
+            doc.touch();
         }
+        self.touch();
         self.remove_file(&material.path)
     }
 
     /// Deletes a prefab that is not placed anywhere.
     pub fn remove_prefab(&mut self, index: usize) -> Result<()> {
+        self.settle_save();
         let path = self.prefabs[index].path.clone();
         let user = self.maps.iter().chain(&self.prefabs).find(|doc| {
             doc.def.entities.iter().flat_map(|entity| &entity.components).any(|component| {
@@ -1080,17 +1239,41 @@ impl Project {
             return Err(format!("it is still placed in {}", user.name).into());
         }
         self.prefabs.remove(index);
+        self.touch();
         self.world.prefabs.retain(|entry| entry.path != path);
         self.remove_file(&path)
     }
 
     /// Deletes an imported file that nothing refers to.
     pub fn remove_asset(&mut self, file: &str) -> Result<()> {
+        self.settle_save();
         let quoted = format!("\"{file}\"");
+        // deleting many files asks this once per file, the texts are kept between
+        let mut texts = std::mem::take(&mut self.texts);
+        texts.retain(|revision, _| {
+            let mut docs = self.maps.iter().chain(&self.prefabs);
+            docs.any(|doc| doc.revision == *revision)
+        });
+        let mut user = None;
         for doc in self.maps.iter().chain(&self.prefabs) {
-            if doc.def.to_ron()?.contains(&quoted) {
-                return Err(format!("it is still used by {}", doc.name).into());
+            let known = match texts.entry(doc.revision) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(free) => match doc.def.to_ron() {
+                    Ok(text) => free.insert(strings_of(&text)),
+                    Err(error) => {
+                        self.texts = texts;
+                        return Err(error.into());
+                    }
+                },
+            };
+            if known.contains(file) {
+                user = Some(doc.name.clone());
+                break;
             }
+        }
+        self.texts = texts;
+        if let Some(user) = user {
+            return Err(format!("it is still used by {user}").into());
         }
         for material in &self.materials {
             if material.def.to_ron()?.contains(&quoted) {
@@ -1122,14 +1305,13 @@ impl Project {
                 doc.disk = Disk::Gone;
             }
         }
-        self.assets.retain(|other| other != file);
-        self.kinds = AssetKinds::of(&self.assets);
-        self.scans = self.scans.wrapping_add(1);
+        self.forget_file(file);
         Ok(())
     }
 
     /// Renames a material and its file, everything using it follows.
     pub fn rename_material(&mut self, index: usize, name: &str) -> Result<()> {
+        self.settle_save();
         check_name(name, "")?;
         if self.materials.iter().any(|material| material.name == name) {
             return Err(format!("a material named {name} already exists").into());
@@ -1140,6 +1322,7 @@ impl Project {
         let material = &mut self.materials[index];
         material.name = name.to_owned();
         material.path = new.clone();
+        self.touch();
         if let Some(entry) = self.world.materials.iter_mut().find(|e| e.path == old) {
             *entry = NamedRef {
                 name: name.to_owned(),
@@ -1152,6 +1335,7 @@ impl Project {
 
     /// Renames a prefab and its file, its instances follow.
     pub fn rename_prefab(&mut self, index: usize, name: &str) -> Result<()> {
+        self.settle_save();
         check_name(name, "")?;
         if self.prefabs.iter().any(|prefab| prefab.name == name) {
             return Err(format!("a prefab named {name} already exists").into());
@@ -1162,6 +1346,7 @@ impl Project {
         let prefab = &mut self.prefabs[index];
         prefab.name = name.to_owned();
         prefab.path = new.clone();
+        self.touch();
         if let Some(entry) = self.world.prefabs.iter_mut().find(|e| e.path == old) {
             *entry = NamedRef {
                 name: name.to_owned(),
@@ -1174,6 +1359,7 @@ impl Project {
 
     /// Renames an imported file, folder and extension stay. Returns the new path.
     pub fn rename_asset(&mut self, file: &str, name: &str) -> Result<String> {
+        self.settle_save();
         check_name(name, ". ")?;
         let (folder, base) = file.rsplit_once('/').unwrap_or(("", file));
         let extension = split_file_name(base).1;
@@ -1208,7 +1394,8 @@ impl Project {
                 doc.path = new.clone();
             }
         }
-        self.scan_assets();
+        self.forget_file(file);
+        self.note_file(&target);
         self.redirect(&old, &new)?;
         Ok(target)
     }
@@ -1242,6 +1429,9 @@ impl Project {
             });
             doc.dirty |= changed;
             doc.history.redirect(old, new);
+            if changed {
+                doc.touch();
+            }
         }
         for doc in &mut self.colliders {
             doc.def.visit_refs(&mut |reference| {
@@ -1360,6 +1550,7 @@ impl Project {
 
     /// Writes the material and returns the reference to reload.
     pub fn write_material(&mut self, index: usize) -> Result<AssetRef> {
+        self.settle_save();
         let material = &mut self.materials[index];
         material.edited = None;
         write(
@@ -1369,112 +1560,132 @@ impl Project {
         Ok(material.path.clone())
     }
 
-    /// Copies a file to a path inside the project. A text gltf takes the
-    /// files it points to along.
-    pub fn copy_in(&self, source: &Path, target: &str) -> Result<()> {
-        let target = self.root.join(target);
-        let dir = target.parent().ok_or("no target folder")?;
-        fs::create_dir_all(dir)?;
-        if !same_file(source, &target) {
-            fs::copy(source, &target)?;
-        }
-        if source.extension().is_some_and(|ext| ext == "gltf") {
-            let from = source.parent().unwrap_or(Path::new("."));
-            for uri in gltf_uris(&fs::read_to_string(source)?) {
-                let relative = Path::new(&uri);
-                // only files next to or below the gltf are taken along
-                if relative.is_absolute() || uri.contains("..") {
-                    continue;
-                }
-                let target = dir.join(relative);
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                if !same_file(&from.join(relative), &target) {
-                    fs::copy(from.join(relative), target)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// How often maps, prefabs and materials name each file.
-    pub fn usage(&self) -> HashMap<String, u32> {
+    /// How often maps, prefabs and materials name each file. Documents that
+    /// did not change since `kept` are not read again.
+    pub fn usage_with(&self, kept: &mut Usage) -> HashMap<String, u32> {
+        let mut docs = HashMap::new();
         let mut uses = HashMap::new();
-        let mut count = |refs: Vec<AssetRef>| {
-            for reference in refs {
+        for doc in self.maps.iter().chain(&self.prefabs) {
+            let counted = kept.docs.remove(&doc.revision).unwrap_or_else(|| {
+                let mut counted = HashMap::new();
+                for reference in doc.def.refs() {
+                    *counted.entry(reference.0).or_insert(0) += 1;
+                }
+                counted
+            });
+            for (path, count) in &counted {
+                *uses.entry(path.clone()).or_insert(0) += count;
+            }
+            docs.insert(doc.revision, counted);
+        }
+        kept.docs = docs;
+        for doc in &self.materials {
+            for reference in doc.def.refs() {
                 *uses.entry(reference.0).or_insert(0) += 1;
             }
-        };
-        for doc in self.maps.iter().chain(&self.prefabs) {
-            count(doc.def.refs());
-        }
-        for doc in &self.materials {
-            count(doc.def.refs());
         }
         uses
     }
 
-    /// Reads the list of files below `assets` again.
+    /// Says that the lists the panels show changed.
+    pub fn touch(&mut self) {
+        self.revision = next_revision();
+    }
+
+    /// Reads the list of files below `assets` again and waits for it.
     pub fn scan_assets(&mut self) {
-        let mut found = Vec::new();
-        let mut pending = vec![self.root.join("assets")];
-        while let Some(dir) = pending.pop() {
-            let Ok(entries) = fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.filter_map(|entry| entry.ok()) {
-                let path = entry.path();
-                if path.is_dir() {
-                    pending.push(path);
-                } else if let Ok(relative) = path.strip_prefix(&self.root) {
-                    found.push(relative.to_string_lossy().replace('\\', "/"));
-                }
-            }
+        // a walk that is still running is older than this one
+        self.scan = None;
+        self.rescan = false;
+        let scan = scan::walk(&self.root, &self.known_docs());
+        self.apply_scan(scan);
+    }
+
+    /// Reads the list of files again without holding up the window.
+    pub fn request_scan(&mut self) {
+        // tests have no frames that would pick up the result
+        if cfg!(test) {
+            return self.scan_assets();
         }
-        found.sort();
-        // collider files are documents, they open in their own workspace
-        let (colliders, files): (Vec<String>, Vec<String>) = found
-            .into_iter()
-            .partition(|file| file.ends_with(COLLIDER_EXTENSION));
-        // so are the detail levels, their geometry is not an asset to pick at all
-        let (lods, files): (Vec<String>, Vec<String>) = files
-            .into_iter()
-            .filter(|file| !file.ends_with(LOD_MESH_EXTENSION) && !file.ends_with(RIG_EXTENSION))
-            .partition(|file| file.ends_with(LOD_EXTENSION));
-        self.assets = files;
+        if self.scan.is_some() {
+            self.rescan = true;
+            return;
+        }
+        self.start_scan();
+    }
+
+    fn start_scan(&mut self) {
+        let (root, known) = (self.root.clone(), self.known_docs());
+        self.rescan = false;
+        self.scan = Some(Job::start("Reading assets", move |_| {
+            Ok(scan::walk(&root, &known))
+        }));
+    }
+
+    /// Takes over what a requested scan found, called once a frame.
+    pub fn poll_scan(&mut self) {
+        let Some(result) = self.scan.as_ref().and_then(Job::poll) else {
+            return;
+        };
+        self.scan = None;
+        // files that were written during the walk may be missing from it
+        if self.rescan {
+            return self.start_scan();
+        }
+        if let Ok(scan) = result {
+            self.apply_scan(scan);
+        }
+    }
+
+    /// Documents a scan does not have to read again.
+    fn known_docs(&self) -> HashSet<String> {
+        let colliders = self.colliders.iter().map(|doc| doc.path.as_str());
+        let lods = self.lods.iter().map(|doc| doc.path.as_str());
+        colliders.chain(lods).map(str::to_owned).collect()
+    }
+
+    fn apply_scan(&mut self, scan: Scan) {
+        self.assets = scan.files;
+        self.meta = scan.meta;
         self.kinds = AssetKinds::of(&self.assets);
-        self.scans = self.scans.wrapping_add(1);
+        self.touch();
         self.check_clips();
-        for file in colliders {
-            if self.colliders.iter().any(|doc| doc.path.as_str() == file) {
-                continue;
-            }
-            let def = fs::read(self.root.join(&file))
-                .ok()
-                .and_then(|bytes| ColliderAssetDef::decode(&bytes).ok());
-            if let Some(def) = def {
+        for (file, def) in scan.colliders {
+            if !self.colliders.iter().any(|doc| doc.path.as_str() == file) {
                 self.colliders
                     .push(ColliderDoc::new(AssetRef::new(file), def, false));
             }
         }
-        for file in lods {
-            if self.lods.iter().any(|doc| doc.path.as_str() == file) {
-                continue;
+        for (file, def, meshes) in scan.lods {
+            if !self.lods.iter().any(|doc| doc.path.as_str() == file) {
+                self.lods
+                    .push(LodDoc::new(AssetRef::new(file), def, meshes, false));
             }
-            let path = AssetRef::new(file);
-            let def = fs::read(self.root.join(path.as_str()))
-                .ok()
-                .and_then(|bytes| LodAssetDef::decode(&bytes).ok());
-            let Some(def) = def else {
-                continue;
-            };
-            let meshes = fs::read(self.root.join(LodAssetDef::meshes_path(&path).as_str()))
-                .ok()
-                .and_then(|bytes| LodMeshesDef::decode(&bytes).ok())
-                .unwrap_or_default();
-            self.lods.push(LodDoc::new(path, def, meshes, false));
         }
+    }
+
+    /// Lists a file that was just written, without reading the folders again.
+    fn note_file(&mut self, file: &str) {
+        match scan::meta_of(&self.root.join(file)) {
+            Some(meta) => self.meta.insert(file.to_owned(), meta),
+            None => self.meta.remove(file),
+        };
+        if let Err(at) = self.assets.binary_search_by(|other| other.as_str().cmp(file)) {
+            self.assets.insert(at, file.to_owned());
+            self.kinds = AssetKinds::of(&self.assets);
+        }
+        self.touch();
+        // a walk that is under way may have passed the folder already
+        self.rescan |= self.scan.is_some();
+    }
+
+    /// Drops a file from the list that is gone from the disk.
+    fn forget_file(&mut self, file: &str) {
+        self.meta.remove(file);
+        self.assets.retain(|other| other != file);
+        self.kinds = AssetKinds::of(&self.assets);
+        self.touch();
+        self.rescan |= self.scan.is_some();
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -1490,62 +1701,201 @@ impl Project {
 
     /// Writes everything that changed.
     pub fn save(&mut self) -> Result<()> {
-        if self.world_dirty {
-            write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
-            self.world_dirty = false;
+        self.finish_save()?;
+        self.start_save();
+        self.finish_save()
+    }
+
+    /// Whether a thread is writing the project right now.
+    pub fn saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// Hands everything unsaved to a thread, the documents count as saved from here on.
+    /// What it could not write is unsaved again once it is through.
+    pub fn start_save(&mut self) {
+        if self.saving.is_some() {
+            self.save_again = true;
+            return;
         }
-        for index in 0..self.maps.len() {
-            self.save_map(index)?;
+        self.save_again = false;
+        let (units, keys) = self.save_units();
+        if units.is_empty() {
+            return;
         }
-        for index in 0..self.prefabs.len() {
-            self.write_prefab(index)?;
-        }
-        for doc in &mut self.colliders {
-            if doc.dirty {
-                write(&self.root.join(doc.path.as_str()), doc.def.to_ron()?)?;
-                doc.dirty = false;
+        let root = self.root.clone();
+        let job = Job::start("Saving", move |context| Ok(save::write_units(&root, units, context)));
+        self.saving = Some((job, keys));
+    }
+
+    /// The result of a save that just ended, called once a frame.
+    pub fn poll_save(&mut self) -> Option<Result<()>> {
+        let (job, _) = self.saving.as_ref()?;
+        let result = job.poll()?;
+        let (_, keys) = self.saving.take()?;
+        let result = self.end_save(result, keys);
+        if result.is_ok() && self.save_again {
+            self.start_save();
+            // the save that was asked for is the one that reports
+            if self.saving.is_some() {
+                return None;
             }
         }
-        for doc in &mut self.lods {
-            if doc.dirty {
-                let meshes = LodAssetDef::meshes_path(&doc.path);
-                write(&self.root.join(meshes.as_str()), doc.meshes.to_bytes()?)?;
-                write(&self.root.join(doc.path.as_str()), doc.def.to_ron()?)?;
-                doc.dirty = false;
-            }
-        }
-        for doc in &mut self.clips {
-            // one that something else wrote waits for the choice which of the two stays
-            if doc.dirty && !matches!(doc.disk, Disk::Changed | Disk::Broken) {
-                let file = self.root.join(doc.path.as_str());
-                write(&file, doc.def.to_ron()?)?;
-                doc.dirty = false;
-                doc.stamp = stamp_of(&file);
-                doc.disk = Disk::Same;
-            }
-        }
-        for doc in &mut self.animators {
-            if doc.dirty {
-                write(&self.root.join(doc.path.as_str()), doc.def.to_ron()?)?;
-                doc.dirty = false;
-            }
-        }
-        for doc in &mut self.rigs {
-            if doc.dirty {
-                // the bones go along, a game does not read the model of a clip for them
-                let model = self.root.join(doc.def.model.as_str());
-                if let Ok(bones) = crate::gltf_anim::rig_bones(&model, doc.def.scene) {
-                    doc.def.skeleton = bones;
-                }
-                write(&self.root.join(doc.path.as_str()), doc.def.to_ron()?)?;
-                doc.dirty = false;
+        Some(result)
+    }
+
+    /// Waits for a save that is under way, and for the one that was asked for meanwhile.
+    pub fn finish_save(&mut self) -> Result<()> {
+        while let Some((job, keys)) = self.saving.take() {
+            let result = job.wait();
+            self.end_save(result, keys)?;
+            if self.save_again {
+                self.start_save();
             }
         }
         Ok(())
     }
 
+    /// Waits for a running save before the files are changed in another way.
+    fn settle_save(&mut self) {
+        if let Err(error) = self.finish_save() {
+            self.save_failed = Some(error.to_string());
+        }
+    }
+
+    /// Copies what is unsaved and marks it as saved.
+    fn save_units(&mut self) -> (Vec<Unit>, Vec<Key>) {
+        let (mut units, mut keys) = (Vec::new(), Vec::new());
+        if std::mem::take(&mut self.world_dirty) {
+            let file = self.root.join(&self.world_file);
+            units.push(Unit::World(file, self.world.clone()));
+            keys.push(Key::World);
+        }
+        for map in &mut self.maps {
+            if !map.dirty && map.dirty_tiles.is_empty() {
+                continue;
+            }
+            let coords: Vec<IVec2> = map.dirty_tiles.drain().collect();
+            let tiles = coords.iter().map(|coord| {
+                let file = TerrainDef::tile_path(&map.name, *coord);
+                (file, map.field.tile(*coord).cloned())
+            });
+            let dirty = std::mem::take(&mut map.dirty);
+            units.push(Unit::Map {
+                path: map.path.clone(),
+                def: dirty.then(|| map.def.clone()),
+                tiles: tiles.collect(),
+            });
+            keys.push(Key::Map(map.path.clone(), dirty, coords));
+        }
+        for prefab in &mut self.prefabs {
+            if std::mem::take(&mut prefab.dirty) {
+                let def = PrefabDef {
+                    entities: prefab.def.entities.clone(),
+                };
+                units.push(Unit::Prefab(prefab.path.clone(), def));
+                keys.push(Key::Prefab(prefab.path.clone()));
+            }
+        }
+        for doc in &mut self.colliders {
+            if std::mem::take(&mut doc.dirty) {
+                units.push(Unit::Collider(doc.path.clone(), doc.def.clone()));
+                keys.push(Key::Collider(doc.path.clone()));
+            }
+        }
+        for doc in &mut self.lods {
+            if std::mem::take(&mut doc.dirty) {
+                units.push(Unit::Lod(doc.path.clone(), doc.def.clone(), doc.meshes.clone()));
+                keys.push(Key::Lod(doc.path.clone()));
+            }
+        }
+        for doc in &mut self.clips {
+            // one that something else wrote waits for the choice which of the two stays
+            if doc.dirty && !matches!(doc.disk, Disk::Changed | Disk::Broken) {
+                doc.dirty = false;
+                units.push(Unit::Clip(doc.path.clone(), doc.def.clone()));
+                keys.push(Key::Clip(doc.path.clone()));
+            }
+        }
+        for doc in &mut self.animators {
+            if std::mem::take(&mut doc.dirty) {
+                units.push(Unit::Animator(doc.path.clone(), doc.def.clone()));
+                keys.push(Key::Animator(doc.path.clone()));
+            }
+        }
+        for doc in &mut self.rigs {
+            if std::mem::take(&mut doc.dirty) {
+                units.push(Unit::Rig(doc.path.clone(), doc.def.clone()));
+                keys.push(Key::Rig(doc.path.clone()));
+            }
+        }
+        (units, keys)
+    }
+
+    /// Takes over what a save wrote and marks what it left out as unsaved again.
+    fn end_save(
+        &mut self,
+        result: std::result::Result<Saved, String>,
+        keys: Vec<Key>,
+    ) -> Result<()> {
+        // a save that crashed may have written nothing at all
+        let saved = result.unwrap_or_else(|error| Saved {
+            error: Some(error),
+            ..Default::default()
+        });
+        for (path, stamp) in saved.stamps {
+            if let Some(doc) = self.clips.iter_mut().find(|doc| doc.path == path) {
+                doc.stamp = stamp;
+                doc.disk = Disk::Same;
+            }
+        }
+        for (path, skeleton) in saved.skeletons {
+            if let Some(doc) = self.rigs.iter_mut().find(|doc| doc.path == path) {
+                doc.def.skeleton = skeleton;
+            }
+        }
+        fn mark<'a, D: 'a>(
+            docs: impl IntoIterator<Item = &'a mut D>,
+            path: &AssetRef,
+            of: impl Fn(&mut D) -> (&AssetRef, &mut bool),
+        ) {
+            for doc in docs {
+                let (at, dirty) = of(doc);
+                if at == path {
+                    *dirty = true;
+                }
+            }
+        }
+        for key in keys.into_iter().skip(saved.done) {
+            match key {
+                Key::World => self.world_dirty = true,
+                Key::Map(path, dirty, coords) => {
+                    if let Some(map) = self.maps.iter_mut().find(|map| map.path == path) {
+                        map.dirty |= dirty;
+                        map.dirty_tiles.extend(coords);
+                    }
+                }
+                Key::Prefab(path) => mark(&mut self.prefabs, &path, |d| (&d.path, &mut d.dirty)),
+                Key::Collider(path) => {
+                    mark(&mut self.colliders, &path, |d| (&d.path, &mut d.dirty))
+                }
+                Key::Lod(path) => mark(&mut self.lods, &path, |d| (&d.path, &mut d.dirty)),
+                Key::Clip(path) => mark(&mut self.clips, &path, |d| (&d.path, &mut d.dirty)),
+                Key::Animator(path) => {
+                    mark(&mut self.animators, &path, |d| (&d.path, &mut d.dirty))
+                }
+                Key::Rig(path) => mark(&mut self.rigs, &path, |d| (&d.path, &mut d.dirty)),
+            }
+        }
+        match saved.error {
+            Some(error) => Err(error.into()),
+            None => Ok(()),
+        }
+    }
+
     /// Index of the rig of `model`, read from its file or new. A new one is written once it changes.
     pub fn rig(&mut self, model: &AssetRef, scene: u32) -> usize {
+        self.settle_save();
         let path = RigDef::path_for(model);
         if let Some(index) = self.rigs.iter().position(|doc| doc.path == path) {
             return index;
@@ -1560,6 +1910,7 @@ impl Project {
 
     /// Index of the clip at `path`, read from its file the first time.
     pub fn clip(&mut self, path: &AssetRef) -> Result<usize> {
+        self.settle_save();
         let file = self.root.join(path.as_str());
         if let Some(index) = self.clips.iter().position(|doc| doc.path == *path) {
             // one whose file went away is read again, there may be a new file by its name
@@ -1579,6 +1930,10 @@ impl Project {
 
     /// Looks what became of the files of the clips that are open.
     pub fn check_clips(&mut self) {
+        // the files a save is writing change under it
+        if self.saving.is_some() {
+            return;
+        }
         for doc in &mut self.clips {
             // a clip that was never on disk has nothing to compare with
             let Some(stamp) = doc.stamp else { continue };
@@ -1595,6 +1950,7 @@ impl Project {
     /// Takes over the file of a clip that something else wrote. The state before stays
     /// in its undo steps.
     pub fn reload_clip(&mut self, index: usize) -> Result<()> {
+        self.settle_save();
         let file = self.root.join(self.clips[index].path.as_str());
         let read = fs::read(&file).map_err(Into::into).and_then(|bytes| {
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(AnimClipDef::decode(&bytes)?)
@@ -1621,18 +1977,21 @@ impl Project {
 
     /// Writes a clip over whatever its file holds now, or anew when it is gone.
     pub fn rewrite_clip(&mut self, index: usize) -> Result<()> {
+        self.settle_save();
         let doc = &mut self.clips[index];
         let file = self.root.join(doc.path.as_str());
         write(&file, doc.def.to_ron()?)?;
         doc.dirty = false;
         doc.stamp = stamp_of(&file);
         doc.disk = Disk::Same;
-        self.scan_assets();
+        let path = doc.path.0.clone();
+        self.note_file(&path);
         Ok(())
     }
 
     /// Index of the animator stored at `path`, read from disk when it is not open yet.
     pub fn animator(&mut self, path: &AssetRef) -> Result<usize> {
+        self.settle_save();
         if let Some(index) = self.animators.iter().position(|doc| doc.path == *path) {
             return Ok(index);
         }
@@ -1644,6 +2003,7 @@ impl Project {
 
     /// Makes an animator for a model, with one state for each clip that was imported with it.
     pub fn new_animator(&mut self, model: Option<&AssetRef>) -> Result<usize> {
+        self.settle_save();
         let stem = model.map_or("new", |model| {
             let file = model.as_str().rsplit('/').next().unwrap_or_default();
             file.split('.').next().unwrap_or_default()
@@ -1674,13 +2034,14 @@ impl Project {
         let def = AnimatorDef::of_clips(clips);
         write(&self.root.join(&path), def.to_ron()?)?;
         self.animators
-            .push(AnimatorDoc::new(AssetRef::new(path), def));
-        self.scan_assets();
+            .push(AnimatorDoc::new(AssetRef::new(path.as_str()), def));
+        self.note_file(&path);
         Ok(self.animators.len() - 1)
     }
 
     /// Index of a new clip for `model`, written to a file no other one has.
     pub fn new_clip(&mut self, model: Option<&AssetRef>) -> Result<usize> {
+        self.settle_save();
         self.add_clip(model, "new_clip", AnimClipDef::new(1.0))
     }
 
@@ -1705,6 +2066,7 @@ impl Project {
 
     /// Index of a copy of the clip at `path`, written next to it.
     pub fn copy_clip(&mut self, path: &AssetRef) -> Result<usize> {
+        self.settle_save();
         let index = self.clip(path)?;
         let def = self.clips[index].def.clone();
         let (folder, file) = path
@@ -1717,6 +2079,7 @@ impl Project {
 
     /// Index of `def`, written into `folder` to a file named `name` no other one has.
     fn store_clip(&mut self, folder: &str, name: &str, def: AnimClipDef) -> Result<usize> {
+        self.settle_save();
         let taken = |path: &str| {
             self.root.join(path).exists() || self.clips.iter().any(|doc| doc.path.as_str() == path)
         };
@@ -1728,15 +2091,16 @@ impl Project {
         }
         let file = self.root.join(&path);
         write(&file, def.to_ron()?)?;
-        let mut doc = ClipDoc::new(AssetRef::new(path), def, false);
+        let mut doc = ClipDoc::new(AssetRef::new(path.as_str()), def, false);
         doc.stamp = stamp_of(&file);
         self.clips.push(doc);
-        self.scan_assets();
+        self.note_file(&path);
         Ok(self.clips.len() - 1)
     }
 
     /// Index of the detail level file at `path`, a new one is made for `model`.
     pub fn lod(&mut self, path: &AssetRef, model: &AssetRef, scene: u32) -> usize {
+        self.settle_save();
         if let Some(index) = self.lods.iter().position(|doc| doc.path == *path) {
             return index;
         }
@@ -1755,6 +2119,7 @@ impl Project {
 
     /// Index of the collider file at `path`, a new one is made for `model`.
     pub fn collider(&mut self, path: &AssetRef, model: &AssetRef, scene: u32) -> usize {
+        self.settle_save();
         if let Some(index) = self.colliders.iter().position(|doc| doc.path == *path) {
             return index;
         }
@@ -1815,7 +2180,7 @@ fn find_world_file(dir: &Path) -> Result<Option<String>> {
     Ok(found.into_iter().next())
 }
 
-fn write(path: &Path, text: impl AsRef<[u8]>) -> Result<()> {
+pub(crate) fn write(path: &Path, text: impl AsRef<[u8]>) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -1842,6 +2207,15 @@ fn default_sun() -> EntityDef {
     sun
 }
 
+impl Drop for Project {
+    fn drop(&mut self) {
+        // a save that is under way is never cut off
+        if let Some((job, _)) = self.saving.take() {
+            let _ = job.wait();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1864,6 +2238,67 @@ mod tests {
         assert_eq!(reopened.maps[1].def.kind, MapKind::D2);
         assert_eq!(reopened.world.default_map.as_deref(), Some("map_1"));
 
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mge_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn the_texts_of_a_document_are_what_its_file_quotes() {
+        let found = strings_of(r#"(name: "a \"b\" c", file: "assets/x.png", n: 1, e: "")"#);
+        let wanted = ["a \\\"b\\\" c", "assets/x.png", ""];
+        assert_eq!(found, wanted.into_iter().map(str::to_owned).collect());
+    }
+
+    #[test]
+    fn a_save_on_a_thread_writes_what_was_asked_for_last() {
+        let dir = temp("save_thread");
+        let mut project = Project::open(&dir).unwrap();
+        project.add_map(MapKind::D2);
+        project.start_save();
+        // handed over, so nothing is unsaved while the thread writes
+        assert!(!project.is_dirty());
+
+        // an edit during the save is written by the save that follows
+        let before = project.maps[0].def.entities.len();
+        project.maps[0].def.entities.push(EntityDef::new(EntityId(7), "late"));
+        project.maps[0].dirty = true;
+        project.start_save();
+        project.finish_save().unwrap();
+        assert!(!project.saving() && !project.is_dirty());
+
+        let reopened = Project::open(&dir).unwrap();
+        assert_eq!(reopened.maps.len(), 2);
+        assert_eq!(reopened.maps[0].def.entities.len(), before + 1);
+        drop(project);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_save_leaves_the_documents_unsaved() {
+        let dir = temp("save_failed");
+        let mut project = Project::open(&dir).unwrap();
+        project.add_map(MapKind::D3);
+        project.save().unwrap();
+
+        // a folder in place of the first map, it can not be written over
+        let file = dir.join(project.maps[0].path.as_str());
+        fs::remove_file(&file).unwrap();
+        fs::create_dir_all(file.join("in the way")).unwrap();
+        project.maps[0].dirty = true;
+        project.maps[1].dirty = true;
+        assert!(project.save().is_err());
+        // the map behind the one that failed was not written either
+        assert!(project.maps[0].dirty && project.maps[1].dirty);
+
+        fs::remove_dir_all(&file).unwrap();
+        project.save().unwrap();
+        assert!(!project.is_dirty() && file.is_file());
+        drop(project);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

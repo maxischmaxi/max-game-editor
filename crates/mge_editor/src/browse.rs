@@ -3,13 +3,13 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    hash::{DefaultHasher, Hash, Hasher},
+    hash::Hash,
     time::{Instant, SystemTime},
 };
 
 use serde::{Deserialize, Serialize};
 
-use crate::project::{self, Project};
+use crate::project::{self, Project, Usage};
 
 /// Seconds between two counts of what uses what.
 const USAGE_EVERY: f32 = 3.0;
@@ -200,12 +200,17 @@ pub struct Browser {
     counted: Option<Instant>,
     revision: u64,
     matcher: Matcher,
+    /// Index into `items` by path.
+    by_path: HashMap<String, u32>,
+    /// Place in `results` of each item that is shown.
+    places: HashMap<u32, usize>,
+    usage: Usage,
 }
 
 impl Browser {
     /// Brings the index and the results up to date, cheap when nothing changed.
     pub fn refresh(&mut self, project: &Project) {
-        let signature = signature(project);
+        let signature = project.revision;
         if signature != self.signature || self.revision == 0 {
             self.signature = signature;
             self.index(project);
@@ -245,11 +250,17 @@ impl Browser {
                 .push(Item::new(Kind::of_file(file), name, file, 0));
         }
         for item in &mut self.items {
-            if let Ok(meta) = std::fs::metadata(project.root.join(&item.path)) {
-                item.size = meta.len();
-                item.modified = meta.modified().ok();
+            // the scan read them already, materials and prefabs lie beside the assets
+            let meta = match project.meta.get(&item.path) {
+                Some(meta) => Some(*meta),
+                None => crate::scan::meta_of(&project.root.join(&item.path)),
+            };
+            if let Some((size, modified)) = meta {
+                item.size = size;
+                item.modified = modified;
             }
         }
+        self.name_items();
         self.counts = [0; Kind::ALL.len()];
         let mut folders: BTreeMap<&str, usize> = BTreeMap::new();
         for item in &self.items {
@@ -289,9 +300,19 @@ impl Browser {
         }
     }
 
+    /// Lists where each item is, after `items` changed.
+    fn name_items(&mut self) {
+        self.by_path = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (item.path.clone(), index as u32))
+            .collect();
+    }
+
     fn count_uses(&mut self, project: &Project) {
         self.counted = Some(Instant::now());
-        let uses: HashMap<String, u32> = project.usage();
+        let uses: HashMap<String, u32> = project.usage_with(&mut self.usage);
         let mut changed = false;
         for item in &mut self.items {
             let count = uses.get(&item.path).copied().unwrap_or(0);
@@ -373,17 +394,23 @@ impl Browser {
             rank.then(chosen).then(name)
         });
         self.results = found.into_iter().map(|(index, _)| index).collect();
+        self.places = self
+            .results
+            .iter()
+            .enumerate()
+            .map(|(place, index)| (*index, place))
+            .collect();
     }
 
     pub fn item(&self, path: &str) -> Option<&Item> {
-        self.items.iter().find(|item| item.path == path)
+        self.by_path
+            .get(path)
+            .map(|index| &self.items[*index as usize])
     }
 
     /// Where `path` is in the results.
     pub fn position(&self, path: &str) -> Option<usize> {
-        self.results
-            .iter()
-            .position(|index| self.items[*index as usize].path == path)
+        self.places.get(self.by_path.get(path)?).copied()
     }
 
     pub fn result(&self, position: usize) -> Option<&Item> {
@@ -467,19 +494,6 @@ impl Browser {
         hits.dedup();
         hits
     }
-}
-
-fn signature(project: &Project) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    project.scans.hash(&mut hasher);
-    project.assets.len().hash(&mut hasher);
-    for material in &project.materials {
-        material.path.as_str().hash(&mut hasher);
-    }
-    for prefab in &project.prefabs {
-        prefab.path.as_str().hash(&mut hasher);
-    }
-    hasher.finish()
 }
 
 /// A search as the user typed it: every word has to be found.
@@ -690,6 +704,7 @@ mod tests {
                 .items
                 .push(Item::new(Kind::of_file(file), name, file, 0));
         }
+        browser.name_items();
         browser.search();
         browser
     }

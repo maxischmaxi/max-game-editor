@@ -1,5 +1,7 @@
 //! The sky of the open map: its panel and the time slider of the viewport.
 
+use std::sync::Arc;
+
 use bevy_egui::egui::{self, DragValue};
 use mge_format::{
     AssetRef, AuroraDef, BodyLight, BodyLightDef, BodyStyle, CloudsDef, DayStyle, EntityId,
@@ -22,10 +24,30 @@ const TRACK_STEPS: usize = 96;
 
 /// What the widgets need from the project while the sky is edited.
 struct Catalog {
-    shaders: Vec<String>,
-    images: Vec<String>,
+    shaders: Arc<Vec<String>>,
+    images: Arc<Vec<String>>,
     /// Directional lights placed on the map.
-    lights: Vec<(EntityId, String)>,
+    lights: Arc<Vec<(EntityId, String)>>,
+}
+
+/// The directional lights of the map, listed again only after an edit.
+fn lights(ui: &egui::Ui, editor: &Editor) -> Arc<Vec<(EntityId, String)>> {
+    type Kept = (u64, Arc<Vec<(EntityId, String)>>);
+    let id = egui::Id::new("sky lights");
+    let revision = editor.map().revision();
+    if let Some((kept, lights)) = ui.data(|data| data.get_temp::<Kept>(id))
+        && kept == revision
+    {
+        return lights;
+    }
+    let entities = editor.map().def.entities.iter();
+    let lights: Vec<(EntityId, String)> = entities
+        .filter(|entity| is_directional(&entity.components))
+        .map(|entity| (entity.id, entity.name.clone()))
+        .collect();
+    let lights = Arc::new(lights);
+    ui.data_mut(|data| data.insert_temp::<Kept>(id, (revision, lights.clone())));
+    lights
 }
 
 pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
@@ -52,14 +74,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     let catalog = Catalog {
         shaders: editor.project.kinds.shaders.clone(),
         images: editor.project.kinds.images.clone(),
-        lights: editor
-            .map()
-            .def
-            .entities
-            .iter()
-            .filter(|entity| is_directional(&entity.components))
-            .map(|entity| (entity.id, entity.name.clone()))
-            .collect(),
+        lights: lights(ui, editor),
     };
     let problems = before.problems(&editor.map().def);
     let mut after = before.clone();
@@ -556,7 +571,7 @@ fn light(ui: &mut egui::Ui, body: &mut SkyBodyDef, catalog: &Catalog) -> bool {
                     egui::ComboBox::from_id_salt("linked light")
                         .selected_text(name(*entity))
                         .show_ui(ui, |ui| {
-                            for (id, label) in &catalog.lights {
+                            for (id, label) in catalog.lights.iter() {
                                 if ui.selectable_label(id == entity, label).clicked() {
                                     *entity = *id;
                                 }

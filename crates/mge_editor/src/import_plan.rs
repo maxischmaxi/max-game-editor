@@ -229,7 +229,21 @@ fn unique(base: &str, taken: &mut HashSet<String>) -> String {
 }
 
 /// Looks at the picked files and folders and decides what happens to each file.
+#[cfg(test)]
 pub fn plan(picked: &[PathBuf], project: &Project) -> Plan {
+    plan_with(picked, material_names(project))
+}
+
+/// The names a new material must not take, in lower case.
+pub fn material_names(project: &Project) -> HashSet<String> {
+    let materials = project.materials.iter();
+    materials
+        .map(|material| material.name.to_ascii_lowercase())
+        .collect()
+}
+
+/// Like `plan`, without the project so a thread can read the folders.
+pub fn plan_with(picked: &[PathBuf], mut materials: HashSet<String>) -> Plan {
     let mut plan = Plan::default();
     let mut files = Vec::new();
     for path in picked {
@@ -268,11 +282,6 @@ pub fn plan(picked: &[PathBuf], project: &Project) -> Plan {
     let mut set_of: BTreeMap<usize, (usize, Role)> = BTreeMap::new();
     let mut set_dirs: Vec<(PathBuf, String)> = Vec::new();
     let mut set_names: HashSet<String> = HashSet::new();
-    let mut materials: HashSet<String> = project
-        .materials
-        .iter()
-        .map(|material| material.name.to_ascii_lowercase())
-        .collect();
     for ((dir, key), members) in &groups {
         let prefix = &stems[members[0].0].0;
         let base = if prefix.is_empty() {

@@ -6,8 +6,7 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        Mutex,
         mpsc::{Receiver, TryRecvError, channel},
     },
 };
@@ -21,6 +20,7 @@ use mge_runtime::texture::{TEXTURE_EXTENSION, bake_texture};
 
 use crate::{
     gltf_anim,
+    jobs::{Job, Progress},
     project::{self, Project, Result, gltf_uris, same_file},
     state::Editor,
 };
@@ -43,33 +43,6 @@ impl ExportReport {
             text += &format!(", missing: {}", self.missing.join(", "));
         }
         text
-    }
-}
-
-/// How far a running export is, counted in documents, textures and files.
-#[derive(Debug, Default)]
-pub struct Progress {
-    done: AtomicUsize,
-    total: AtomicUsize,
-    /// Highest share that was shown, the total grows as files are found.
-    shown: AtomicUsize,
-}
-
-impl Progress {
-    /// Share of the work that is done, it never goes back.
-    pub fn fraction(&self) -> f32 {
-        let total = self.total.load(Ordering::Relaxed).max(1);
-        let done = self.done.load(Ordering::Relaxed).min(total);
-        let now = done * 1000 / total;
-        self.shown.fetch_max(now, Ordering::Relaxed).max(now) as f32 / 1000.0
-    }
-
-    fn add(&self, steps: usize) {
-        self.total.fetch_add(steps, Ordering::Relaxed);
-    }
-
-    fn step(&self) {
-        self.done.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -485,44 +458,28 @@ pub fn export(project: &Project, target: &Path) -> Result<ExportReport> {
 
 /// An export a thread is writing.
 pub struct Running {
-    pub progress: Arc<Progress>,
-    result: Mutex<Receiver<std::result::Result<ExportReport, String>>>,
+    job: Job<ExportReport>,
     folder: PathBuf,
 }
 
 impl Running {
     fn start(project: &Project, folder: PathBuf) -> Self {
         let snapshot = Snapshot::of(project);
-        let progress = Arc::new(Progress::default());
-        let (sender, result) = channel();
-        let (counted, target) = (progress.clone(), folder.clone());
-        std::thread::spawn(move || {
-            let report = snapshot.run(&target, &counted);
-            let _ = sender.send(report.map_err(|error| error.to_string()));
+        let target = folder.clone();
+        let job = Job::start("Exporting", move |context| {
+            snapshot
+                .run(&target, context.progress())
+                .map_err(|error| error.to_string())
         });
-        Self {
-            progress,
-            result: Mutex::new(result),
-            folder,
-        }
+        Self { job, folder }
     }
 
     /// The message of the export once it is through.
     fn finished(&self) -> Option<String> {
-        let result = match self.result.lock() {
-            Ok(result) => result.try_recv(),
-            Err(_) => Err(TryRecvError::Disconnected),
-        };
-        match result {
-            Err(TryRecvError::Empty) => None,
-            Ok(Ok(report)) => Some(format!(
-                "{} to {}",
-                report.summary(),
-                self.folder.display()
-            )),
-            Ok(Err(error)) => Some(format!("export failed: {error}")),
-            Err(TryRecvError::Disconnected) => Some("export failed: it stopped early".to_owned()),
-        }
+        Some(match self.job.poll()? {
+            Ok(report) => format!("{} to {}", report.summary(), self.folder.display()),
+            Err(error) => format!("export failed: {error}"),
+        })
     }
 }
 

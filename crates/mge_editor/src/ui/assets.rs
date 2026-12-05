@@ -996,7 +996,7 @@ fn run(editor: &mut Editor, action: Action) {
     let item = |editor: &Editor, path: &str| editor.browser.item(path).cloned();
     match action {
         Action::Import(pick) => editor.import_requested = Some(pick),
-        Action::Refresh => editor.project.scan_assets(),
+        Action::Refresh => editor.project.request_scan(),
         Action::NewMaterial => {
             let result = editor.project.add_material(MaterialDef::default());
             created(editor, result);

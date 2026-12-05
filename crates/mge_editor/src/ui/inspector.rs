@@ -74,12 +74,7 @@ impl<'a> Catalog<'a> {
             shaders: files(&project.kinds.shaders),
             prefabs: &project.prefabs,
             colliders: project.colliders.iter().map(|c| c.path.as_str()).collect(),
-            animators: project
-                .assets
-                .iter()
-                .map(String::as_str)
-                .filter(|file| crate::project::is_animator(file))
-                .collect(),
+            animators: files(&project.kinds.animators),
             model: None,
             lod_model: None,
             lod_prefab: None,

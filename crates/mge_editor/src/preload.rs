@@ -25,7 +25,7 @@ use bevy::{
     window::PrimaryWindow,
     winit::{UpdateMode, WinitSettings},
 };
-use mge_runtime::{MapReady, MgeMap, mipmaps::MipQueue, terrain::TerrainLook};
+use mge_runtime::{MapReady, MgeMap, mipmaps::MipQueue, terrain::{TerrainLook, TerrainTiles}};
 
 use crate::{
     Editor,
@@ -251,6 +251,7 @@ fn drive(
     server: Res<AssetServer>,
     mips: Option<Res<MipQueue>>,
     looks: Query<&TerrainLook>,
+    tiles: Query<&TerrainTiles>,
     mut cameras: Query<(Entity, &mut OrbitCamera, Option<&RenderTarget>), With<ViewportCamera>>,
     mut winit: ResMut<WinitSettings>,
     mut exit: MessageWriter<AppExit>,
@@ -294,7 +295,8 @@ fn drive(
         Stage::Building { settled } => {
             let busy = done < total
                 || mips.as_ref().is_some_and(|mips| !mips.is_idle())
-                || looks.iter().any(TerrainLook::is_building);
+                || looks.iter().any(TerrainLook::is_building)
+                || tiles.iter().any(TerrainTiles::is_building);
             *settled = if busy { 0 } else { *settled + 1 };
             if *settled >= SETTLED_FRAMES || stalled {
                 if matches!(boot.finish, Some(Finish::Shoot(_))) {

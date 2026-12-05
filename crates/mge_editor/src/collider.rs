@@ -83,6 +83,8 @@ pub struct ColliderState {
     pub load_failed: bool,
     meshes: Arc<Vec<PartMesh>>,
     stamp: SourceStamp,
+    /// The file of the model is still being read for its stamp.
+    stamping: Option<crate::jobs::Job<SourceStamp>>,
     bounds: Option<(Vec3, Vec3)>,
     job: Option<Job>,
 }
@@ -103,6 +105,7 @@ impl Default for ColliderState {
             load_failed: false,
             meshes: Arc::default(),
             stamp: SourceStamp::default(),
+            stamping: None,
             bounds: None,
             job: None,
         }
@@ -128,6 +131,7 @@ impl ColliderState {
         self.parts.clear();
         self.bones.clear();
         self.meshes = Arc::default();
+        self.stamping = None;
         self.bounds = None;
         self.model_changed = false;
         self.load_failed = false;
@@ -421,8 +425,10 @@ fn stage(
 
     editor.collider.unstage();
     let file = editor.project.root.join(source.as_str());
-    let stamp = std::fs::read(file).map(|bytes| mge_collider::stamp(&bytes));
-    editor.collider.stamp = stamp.unwrap_or_default();
+    editor.collider.stamping = Some(crate::jobs::Job::quiet("stamp", move |_| {
+        let bytes = std::fs::read(file).map_err(|error| error.to_string())?;
+        Ok(mge_collider::stamp(&bytes))
+    }));
     let handle = server
         .load(GltfAssetLabel::Scene(scene as usize).from_asset(resolve(&project_root(), &source)));
     commands
@@ -473,6 +479,14 @@ fn extract(
     };
     if !stage.ready || stage.extracted {
         return;
+    }
+    // what is made from the model is compared with the stamp of its file
+    if let Some(stamping) = &editor.collider.stamping {
+        let Some(stamp) = stamping.poll() else {
+            return;
+        };
+        editor.collider.stamp = stamp.unwrap_or_default();
+        editor.collider.stamping = None;
     }
     // model space, the same space the runtime places the shapes in
     let in_model = |entity: Entity| {

@@ -10,14 +10,16 @@ use std::{
 };
 
 use bevy::{input::mouse::AccumulatedMouseScroll, prelude::*, window::PrimaryWindow};
-use mge_format::TerrainDef;
+use mge_format::{AssetRef, TerrainDef};
 use mge_runtime::terrain::{
     Brush, BrushEdit, GenerateSettings, Rng, TerrainDraft, TerrainField,
     brush::{apply, ramp},
+    generate,
 };
 
 use crate::{
     camera::{ViewportCamera, wheel_steps},
+    jobs::Job,
     state::Editor,
     workspace::Workspace,
 };
@@ -276,7 +278,84 @@ struct HeightmapDialog(Option<(HeightmapIo, Mutex<Receiver<Option<PathBuf>>>)>);
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<HeightmapDialog>()
-        .add_systems(Update, (brush_wheel, stroke, heightmap_dialog));
+        .add_systems(Update, (
+                brush_wheel,
+                stroke,
+                heightmap_dialog,
+                heightmap_work,
+                generating,
+            ),
+        );
+}
+
+/// A landscape a thread is working out.
+pub struct Generating {
+    /// The heights, `None` when it was stopped.
+    job: Job<Option<Vec<f32>>>,
+    settings: GenerateSettings,
+    /// The map it was started on.
+    map: AssetRef,
+}
+
+impl Generating {
+    pub fn start(editor: &Editor) -> Option<Self> {
+        let terrain = editor.terrain()?;
+        let settings = editor.terraform.generate;
+        let cells = terrain.cells;
+        let cell = terrain.tile_size / cells.max(1) as f32;
+        let job = Job::start("Generating the terrain", move |context| {
+            let progress = |share: f32| context.progress().set(share);
+            let heights = generate::heights(&settings, cells, cell, &progress, context.cancel());
+            Ok(heights)
+        });
+        Some(Self {
+            job,
+            settings,
+            map: editor.map().path.clone(),
+        })
+    }
+
+    pub fn fraction(&self) -> f32 {
+        self.job.progress().fraction()
+    }
+
+    pub fn cancel(&self) {
+        self.job.cancel();
+    }
+}
+
+/// Puts a generated landscape on the terrain once it is worked out.
+fn generating(mut editor: ResMut<Editor>) {
+    let Some(result) = editor.generating.as_ref().and_then(|made| made.job.poll()) else {
+        return;
+    };
+    let Some(made) = editor.generating.take() else {
+        return;
+    };
+    let heights = match result {
+        Ok(Some(heights)) => heights,
+        Ok(None) => {
+            editor.status = "Stopped generating the terrain".to_owned();
+            return;
+        }
+        Err(error) => {
+            editor.status = format!("could not generate the terrain: {error}");
+            return;
+        }
+    };
+    if editor.map().path != made.map || editor.terrain().is_none() {
+        editor.status = "The terrain is gone, nothing was generated".to_owned();
+        return;
+    }
+    let mut fits = false;
+    editor.edit_terrain(|field| fits = generate::apply(field, &made.settings, &heights));
+    editor.status = if fits {
+        "Generated the terrain".to_owned()
+    } else {
+        "The terrain changed its size, nothing was generated".to_owned()
+    };
+    editor.terraform.cursor = None;
+    editor.focus_requested = true;
 }
 
 /// Ctrl, shift or alt with the wheel change radius, strength or hardness.
@@ -330,6 +409,8 @@ fn stroke(
     let Some(terrain) = editor
         .terrain()
         .filter(|_| editor.workspace == Workspace::Terraform && editor.terrain_allowed())
+        // the brush rests while a landscape is worked out, it would be written over
+        .filter(|_| editor.generating.is_none() && editor.heightmap.is_none())
         .cloned()
     else {
         if state.active {
@@ -523,9 +604,14 @@ fn sample_bounds(field: &TerrainField) -> Option<(IVec2, IVec2)> {
 }
 
 /// Picture of the whole terrain and the heights black and white stand for.
+#[cfg(test)]
 pub fn to_heightmap(field: &TerrainField) -> Option<(Heightmap, f32, f32)> {
     let (min, max) = sample_bounds(field)?;
-    let window = field.window(min, max);
+    picture_of(&field.window(min, max))
+}
+
+/// Picture of copied heights, apart from the field so a thread can make it.
+fn picture_of(window: &mge_runtime::terrain::field::Window) -> Option<(Heightmap, f32, f32)> {
     let present = || {
         window
             .heights
@@ -559,25 +645,54 @@ pub fn to_heightmap(field: &TerrainField) -> Option<(Heightmap, f32, f32)> {
 }
 
 /// Stretches a heightmap over all tiles of the terrain.
+#[cfg(test)]
 pub fn apply_heightmap(field: &mut TerrainField, map: &Heightmap, low: f32, high: f32) {
     let Some((min, max)) = sample_bounds(field) else {
         return;
     };
-    let mut window = field.window(min, max);
-    let span = (window.size - 1).max(IVec2::ONE).as_vec2();
-    for z in 0..window.size.y {
-        for x in 0..window.size.x {
+    let heights = stretched(map, max - min + 1, low, high);
+    put_heights(field, &heights);
+}
+
+/// The heights a heightmap gives an area of `size` samples.
+fn stretched(map: &Heightmap, size: IVec2, low: f32, high: f32) -> Vec<f32> {
+    let span = (size - 1).max(IVec2::ONE).as_vec2();
+    let mut heights = Vec::with_capacity((size.x * size.y).max(0) as usize);
+    for z in 0..size.y {
+        for x in 0..size.x {
             let level = map.sample(x as f32 / span.x, z as f32 / span.y);
-            let index = window.index(x, z);
-            window.heights[index] = low + level * (high - low);
+            heights.push(low + level * (high - low));
         }
     }
+    heights
+}
+
+/// Writes heights over all tiles, `false` when they are for another size.
+fn put_heights(field: &mut TerrainField, heights: &[f32]) -> bool {
+    let Some((min, max)) = sample_bounds(field) else {
+        return false;
+    };
+    let mut window = field.window(min, max);
+    if window.heights.len() != heights.len() {
+        return false;
+    }
+    window.heights.copy_from_slice(heights);
     field.write(&window);
+    true
+}
+
+/// A heightmap a thread reads or writes.
+pub enum HeightmapWork {
+    /// The heights for the area the terrain had when the file was picked.
+    Import(Job<Vec<f32>>, String),
+    /// The heights black and white stand for in the written file.
+    Export(Job<(f32, f32)>, String),
 }
 
 fn heightmap_dialog(mut editor: ResMut<Editor>, mut dialog: ResMut<HeightmapDialog>) {
     if let Some(io) = editor.terraform.heightmap_requested.take()
         && dialog.0.is_none()
+        && editor.heightmap.is_none()
     {
         let (sender, receiver) = channel();
         // the dialog blocks, keep it off the main thread
@@ -618,15 +733,20 @@ fn heightmap_dialog(mut editor: ResMut<Editor>, mut dialog: ResMut<HeightmapDial
         return;
     }
     let name = path.display().to_string();
-    editor.status = match io {
-        HeightmapIo::Import => match Heightmap::read(&path) {
-            Ok(map) => {
-                let (low, high) = (editor.terraform.height_low, editor.terraform.height_high);
-                editor.edit_terrain(|field| apply_heightmap(field, &map, low, high));
-                format!("Imported heightmap {name}")
-            }
-            Err(error) => format!("Error: could not read {name}: {error}"),
-        },
+    let Some((min, max)) = sample_bounds(editor.field()) else {
+        editor.status = "Error: the terrain has no tiles".to_owned();
+        return;
+    };
+    editor.heightmap = Some(match io {
+        HeightmapIo::Import => {
+            let (low, high) = (editor.terraform.height_low, editor.terraform.height_high);
+            let size = max - min + 1;
+            let job = Job::start("Importing the heightmap", move |_| {
+                let map = Heightmap::read(&path)?;
+                Ok(stretched(&map, size, low, high))
+            });
+            HeightmapWork::Import(job, name)
+        }
         HeightmapIo::Export => {
             // without an extension the picture type is unknown
             let path = if path.extension().is_none() {
@@ -634,18 +754,63 @@ fn heightmap_dialog(mut editor: ResMut<Editor>, mut dialog: ResMut<HeightmapDial
             } else {
                 path
             };
-            match to_heightmap(editor.field()) {
-                Some((map, low, high)) => match map.write(&path) {
-                    Ok(()) => {
-                        // importing the file again gives the same terrain
-                        editor.terraform.height_low = low;
-                        editor.terraform.height_high = high;
-                        format!("Exported heightmap {name}, heights {low:.2} to {high:.2}")
-                    }
-                    Err(error) => format!("Error: could not write {name}: {error}"),
-                },
-                None => "Error: the terrain has no tiles".to_owned(),
+            // the heights are copied here, making the picture is what takes long
+            let window = editor.field().window(min, max);
+            let job = Job::start("Exporting the heightmap", move |_| {
+                let (map, low, high) = picture_of(&window).ok_or("the terrain has no tiles")?;
+                map.write(&path)?;
+                Ok((low, high))
+            });
+            HeightmapWork::Export(job, name)
+        }
+    });
+}
+
+/// What a heightmap thread came back with.
+enum HeightmapDone {
+    Import(Result<Vec<f32>, String>, String),
+    Export(Result<(f32, f32), String>, String),
+}
+
+/// Picks up a heightmap once its thread is through.
+fn heightmap_work(mut editor: ResMut<Editor>) {
+    let editor = &mut *editor;
+    let done = match &editor.heightmap {
+        None => return,
+        Some(HeightmapWork::Import(job, name)) => match job.poll() {
+            Some(result) => HeightmapDone::Import(result, name.clone()),
+            None => return,
+        },
+        Some(HeightmapWork::Export(job, name)) => match job.poll() {
+            Some(result) => HeightmapDone::Export(result, name.clone()),
+            None => return,
+        },
+    };
+    editor.heightmap = None;
+    editor.status = match done {
+        HeightmapDone::Import(Ok(_), _) if editor.terrain().is_none() => {
+            "The terrain is gone, nothing was imported".to_owned()
+        }
+        HeightmapDone::Import(Ok(heights), name) => {
+            let mut fits = false;
+            editor.edit_terrain(|field| fits = put_heights(field, &heights));
+            if fits {
+                format!("Imported heightmap {name}")
+            } else {
+                "The terrain changed its size, nothing was imported".to_owned()
             }
+        }
+        HeightmapDone::Import(Err(error), name) => {
+            format!("Error: could not read {name}: {error}")
+        }
+        HeightmapDone::Export(Ok((low, high)), name) => {
+            // importing the file again gives the same terrain
+            editor.terraform.height_low = low;
+            editor.terraform.height_high = high;
+            format!("Exported heightmap {name}, heights {low:.2} to {high:.2}")
+        }
+        HeightmapDone::Export(Err(error), name) => {
+            format!("Error: could not write {name}: {error}")
         }
     };
 }

@@ -160,6 +160,8 @@ fn ui(
     // drawn first so it gets escape and the click before anything below
     color::overlay(ctx);
     editor.collect_status();
+    editor.project.poll_scan();
+    editor.poll_save();
 
     let mut root = egui::Ui::new(
         ctx.clone(),
@@ -246,7 +248,7 @@ fn status_bar(ui: &mut egui::Ui, editor: &mut Editor) {
             let text = if conversion.cancelled() {
                 format!("Finishing {}", conversion.current)
             } else {
-                format!("Converting {at} of {}: {}", conversion.total, conversion.current)
+                format!("Importing {at} of {}: {}", conversion.total, conversion.current)
             };
             ui.label(egui::RichText::new(text).color(theme::TEXT_WEAK));
             let more = conversion.total > conversion.done + 1 && !conversion.cancelled();
@@ -260,16 +262,24 @@ fn status_bar(ui: &mut egui::Ui, editor: &mut Editor) {
             }
         }
 
-        if let Some(export) = &editor.export {
+        for (label, share) in crate::jobs::running() {
             theme::divider(ui);
-            let fraction = export.progress.fraction();
-            let text = format!("Exporting… {:.0}%", fraction * 100.0);
-            ui.label(egui::RichText::new(text).color(theme::TEXT_WEAK));
-            ui.add(
-                egui::ProgressBar::new(fraction)
-                    .desired_width(160.0)
-                    .desired_height(6.0),
-            );
+            match share {
+                Some(share) => {
+                    let text = format!("{label}… {:.0}%", share * 100.0);
+                    ui.label(egui::RichText::new(text).color(theme::TEXT_WEAK));
+                    ui.add(
+                        egui::ProgressBar::new(share)
+                            .desired_width(160.0)
+                            .desired_height(6.0),
+                    );
+                }
+                None => {
+                    ui.spinner();
+                    let text = format!("{label}…");
+                    ui.label(egui::RichText::new(text).color(theme::TEXT_WEAK));
+                }
+            }
         }
 
         // remember when the last message arrived to fade it out later
@@ -922,6 +932,16 @@ fn leave(
     }
     if editor.project.is_dirty() && !editor.leave_confirmed {
         return;
+    }
+    if editor.leave.is_none() {
+        return;
+    }
+    // a save that is still writing has to end first, a failed one keeps the project open
+    if let Err(error) = editor.project.finish_save() {
+        editor.status = format!("save failed: {error}");
+        if !editor.leave_confirmed {
+            return;
+        }
     }
     let Some(leave) = editor.leave.take() else {
         return;

@@ -19,6 +19,9 @@ mod gltf_anim;
 mod history;
 mod import;
 mod import_plan;
+mod jobs;
+mod save;
+mod scan;
 mod impostor;
 mod launcher;
 mod lod;
@@ -121,11 +124,20 @@ fn main() {
     }
     if handoff {
         handoff::emit(&handoff::Report::Stage {
-            progress: 0.05,
+            progress: 0.02,
             label: "Reading project".into(),
         });
     }
-    let project = match Project::open(&path) {
+    // the launcher shows the bar while the maps and their tiles are read
+    let mut reading = |share: f32, label: &str| {
+        if handoff {
+            handoff::emit(&handoff::Report::Stage {
+                progress: 0.02 + 0.08 * share,
+                label: label.to_owned(),
+            });
+        }
+    };
+    let project = match Project::open_with(&path, &mut reading) {
         Ok(project) => project,
         Err(error) => {
             eprintln!("could not open {}: {error}", path.display());

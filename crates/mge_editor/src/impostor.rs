@@ -233,6 +233,8 @@ struct Stage {
     frames: u32,
     shot: bool,
     pictures: Vec<Option<Vec<u8>>>,
+    /// The file a thread is making out of the pictures.
+    building: Option<crate::jobs::Job<Result<Vec<u8>, Flaw>>>,
 }
 
 /// What a bake of the editor is for.
@@ -566,6 +568,7 @@ fn step(
                 images: made,
                 frames: 0,
                 shot: false,
+                building: None,
             });
             continue;
         };
@@ -595,11 +598,24 @@ fn step(
             }
             continue;
         }
-        if stage.pictures.iter().any(Option::is_none) {
+        // the pictures become a file on a thread, bleeding and packing them takes a while
+        let Some(building) = &stage.building else {
+            if stage.pictures.iter().any(Option::is_none) {
+                continue;
+            }
+            let pictures: Vec<Vec<u8>> =
+                stage.pictures.iter_mut().flat_map(Option::take).collect();
+            let (cards, size, recipe) = (stage.cards.clone(), stage.size, bake.recipe);
+            stage.building = Some(crate::jobs::Job::quiet("impostor", move |_| {
+                Ok(build(&cards, size, &pictures, &recipe))
+            }));
             continue;
-        }
-        let pictures: Vec<Vec<u8>> = stage.pictures.iter_mut().flat_map(Option::take).collect();
-        match build(&stage.cards, stage.size, &pictures, &bake.recipe) {
+        };
+        let Some(built) = building.poll() else {
+            continue;
+        };
+        stage.building = None;
+        match built.unwrap_or(Err(Flaw::Broken("the picture of the model could not be saved"))) {
             Ok(file) => {
                 commands.trigger(Baked {
                     entity: root,
@@ -612,6 +628,7 @@ fn step(
             Err(Flaw::Empty) => {
                 stage.frames = 0;
                 stage.shot = false;
+                stage.pictures.fill(None);
             }
             Err(Flaw::Broken(error)) => {
                 fail(&mut commands, root, error);
@@ -711,6 +728,14 @@ struct Watch {
     recipes: HashMap<PathBuf, (SystemTime, Option<Recipe>)>,
     /// Bakes that were started on their own, each is tried once.
     tried: HashSet<(AssetRef, u64, u64)>,
+    /// Files a thread is reading, with the time they had when it began.
+    reading: HashMap<PathBuf, (SystemTime, crate::jobs::Job<Read>)>,
+}
+
+/// What a thread found in a file.
+enum Read {
+    Stamp(SourceStamp),
+    Recipe(Option<Recipe>),
 }
 
 impl Default for Watch {
@@ -720,11 +745,45 @@ impl Default for Watch {
             stamps: default(),
             recipes: default(),
             tried: default(),
+            reading: default(),
         }
     }
 }
 
 impl Watch {
+    /// Whether a file is still being read, what asked for it has to ask again.
+    fn busy(&self) -> bool {
+        !self.reading.is_empty()
+    }
+
+    /// Takes what a thread read of `file`, or lets one read it. `None` until it is through.
+    fn read(&mut self, file: &std::path::Path, modified: SystemTime, recipe: bool) -> Option<Read> {
+        if let Some((at, job)) = self.reading.get(file) {
+            // a file that changed meanwhile is read again
+            let result = (*at == modified).then(|| job.poll());
+            match result {
+                Some(None) => return None,
+                Some(Some(read)) => {
+                    self.reading.remove(file);
+                    return read.ok();
+                }
+                None => {
+                    self.reading.remove(file);
+                }
+            }
+        }
+        let path = file.to_owned();
+        let job = crate::jobs::Job::quiet("read", move |_| {
+            let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+            Ok(match recipe {
+                true => Read::Recipe(impostor::recipe(&bytes)),
+                false => Read::Stamp(mge_collider::stamp(&bytes)),
+            })
+        });
+        self.reading.insert(file.to_owned(), (modified, job));
+        None
+    }
+
     fn file(&mut self, project: &Project, path: &AssetRef) -> Option<SourceStamp> {
         let file = project.root.join(path.as_str());
         let modified = std::fs::metadata(&file)
@@ -735,7 +794,9 @@ impl Watch {
         {
             return Some(*stamp);
         }
-        let stamp = mge_collider::stamp(&std::fs::read(&file).ok()?);
+        let Read::Stamp(stamp) = self.read(&file, modified, false)? else {
+            return None;
+        };
         self.stamps.insert(file, (modified, stamp));
         Some(stamp)
     }
@@ -750,9 +811,9 @@ impl Watch {
         {
             return *recipe;
         }
-        let recipe = std::fs::read(&file)
-            .ok()
-            .and_then(|bytes| impostor::recipe(&bytes));
+        let Read::Recipe(recipe) = self.read(&file, modified, true)? else {
+            return None;
+        };
         self.recipes.insert(file, (modified, recipe));
         recipe
     }
@@ -886,7 +947,8 @@ fn prefab_parts<'a>(
 
 /// Bakes impostors again when what they show has changed.
 fn watch(mut editor: ResMut<Editor>, mut watch: ResMut<Watch>, bakes: Query<(), With<Bake>>) {
-    if watch.checked.elapsed() < WATCH {
+    // what a thread is reading is asked for again right away
+    if watch.checked.elapsed() < WATCH && !watch.busy() {
         return;
     }
     watch.checked = Instant::now();
@@ -962,8 +1024,14 @@ fn start(
     if !bakes.is_empty() || editor.lod.impostor_queue.is_empty() {
         return;
     }
-    let job = editor.lod.impostor_queue.remove(0);
-    let Some((parts, stamp)) = watch.parts(&editor.project, &job.source, job.scene) else {
+    let job = editor.lod.impostor_queue[0].clone();
+    let found = watch.parts(&editor.project, &job.source, job.scene);
+    // its files are still being read, the bake waits in the queue
+    if found.is_none() && watch.busy() {
+        return;
+    }
+    editor.lod.impostor_queue.remove(0);
+    let Some((parts, stamp)) = found else {
         editor.lod.impostor_error = Some(format!("{} could not be read", job.source.as_str()));
         return;
     };

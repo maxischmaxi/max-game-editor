@@ -1,6 +1,10 @@
 //! Entity tree of the active map or prefab.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    hash::{BuildHasher, RandomState},
+    sync::{Arc, OnceLock},
+};
 
 use bevy_egui::egui::{self, Rect, Sense, pos2, vec2};
 use mge_format::{AssetRef, ComponentDef, EntityDef, EntityId};
@@ -30,8 +34,68 @@ struct Pass {
     /// The selection as it was when the frame began.
     chosen: HashSet<EntityId>,
     /// Entities of the rows from top to bottom.
-    order: Vec<EntityId>,
+    order: Arc<Vec<EntityId>>,
+    /// Line and place in `order` of each entity that has a row.
+    place: Arc<HashMap<EntityId, (usize, usize)>>,
     searching: bool,
+}
+
+/// The rows of the tree, kept until something they are made from changes.
+struct Listing {
+    /// Revision of the document, the folds and the search.
+    key: (u64, u64, String),
+    lines: Arc<Vec<Line>>,
+    order: Arc<Vec<EntityId>>,
+    place: Arc<HashMap<EntityId, (usize, usize)>>,
+}
+
+impl Listing {
+    fn new(key: (u64, u64, String), lines: Vec<Line>) -> Self {
+        let rows = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(line, entry)| Some((line, entry.row()?.id)));
+        let mut order = Vec::new();
+        let mut place = HashMap::new();
+        for (line, id) in rows {
+            place.insert(id, (line, order.len()));
+            order.push(id);
+        }
+        Self {
+            key,
+            lines: Arc::new(lines),
+            order: Arc::new(order),
+            place: Arc::new(place),
+        }
+    }
+}
+
+/// Stands for which entities are folded, whatever order the sets have.
+fn folds(outline: &crate::state::Outline) -> u64 {
+    static HASHER: OnceLock<RandomState> = OnceLock::new();
+    let hasher = HASHER.get_or_init(RandomState::new);
+    let sum = |ids: &HashSet<EntityId>, salt: u8| {
+        ids.iter()
+            .fold(ids.len() as u64, |sum, id| {
+                sum.wrapping_add(hasher.hash_one((salt, id)))
+            })
+    };
+    sum(&outline.closed, 0) ^ sum(&outline.parts, 1).rotate_left(1)
+}
+
+/// The rows to show, built again only after an edit, a fold or a new search.
+fn listing(ui: &egui::Ui, editor: &Editor, fuzzy: &mut Fuzzy) -> Arc<Listing> {
+    let outline = &editor.outline;
+    let key = (editor.map().revision(), folds(outline), outline.query.clone());
+    let id = egui::Id::new("hierarchy listing");
+    if let Some(kept) = ui.data(|data| data.get_temp::<Arc<Listing>>(id))
+        && kept.key == key
+    {
+        return kept;
+    }
+    let listing = Arc::new(Listing::new(key, lines(editor, fuzzy)));
+    ui.data_mut(|data| data.insert_temp(id, listing.clone()));
+    listing
 }
 
 struct Row {
@@ -103,17 +167,15 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     let (body, footer) = tree::areas(ui);
 
     let mut fuzzy = Fuzzy::new(&editor.outline.query);
-    let lines = lines(editor, &mut fuzzy);
+    let listing = listing(ui, editor, &mut fuzzy);
+    let lines = listing.lines.clone();
     let mut pass = Pass {
         rename: editor.rename.take(),
         renamed: None,
         start: None,
         chosen: editor.chosen().into_iter().collect(),
-        order: lines
-            .iter()
-            .filter_map(Line::row)
-            .map(|row| row.id)
-            .collect(),
+        order: listing.order.clone(),
+        place: listing.place.clone(),
         searching: !fuzzy.is_empty(),
     };
     // the tab never holds the focus, so the shortcuts of the editor keep working
@@ -336,17 +398,16 @@ fn keys(ui: &mut egui::Ui, editor: &mut Editor, pass: &mut Pass, lines: &[Line])
     }
     let at = editor
         .selection
-        .and_then(|selection| pass.order.iter().position(|id| *id == selection));
+        .and_then(|selection| pass.place.get(&selection))
+        .map(|place| place.1);
     if let Some(step) = tree::step(ui) {
         let next = tree::stepped(at, step, pass.order.len());
         pick(editor, pass.order[next], false, shift, &pass.order);
     }
-    let row = editor.selection.and_then(|selection| {
-        lines
-            .iter()
-            .filter_map(Line::row)
-            .find(|row| row.id == selection)
-    });
+    let row = editor
+        .selection
+        .and_then(|selection| pass.place.get(&selection))
+        .and_then(|place| lines[place.0].row());
     if let Some(row) = row
         && !pass.searching
     {
@@ -426,11 +487,8 @@ fn tree(ui: &mut egui::Ui, editor: &mut Editor, pass: &mut Pass, lines: &[Line],
         .auto_shrink(false)
         .show_viewport(ui, |ui, viewport| {
             let width = ui.available_width();
-            let index_of = |id: EntityId| {
-                lines
-                    .iter()
-                    .position(|line| line.row().is_some_and(|row| row.id == id))
-            };
+            let place = pass.place.clone();
+            let index_of = |id: EntityId| place.get(&id).map(|place| place.0);
             // a row that is being renamed has to be in view to take the keyboard
             let renaming = pass.rename.as_ref().and_then(|rename| match rename.target {
                 RenameTarget::Entity(id) => index_of(id),

@@ -17,7 +17,7 @@ use mge_runtime::MgeMaterial;
 use crate::{
     PROJECT_SOURCE, bvh, fbx, glb_write, gltf_anim,
     import_plan::{self, Plan, Role, Step},
-    project::{CLIP_EXTENSION, Result},
+    project::{CLIP_EXTENSION, Result, gltf_uris, same_file},
     state::{Editor, ImportPick, Sync},
 };
 
@@ -34,6 +34,7 @@ pub fn plugin(app: &mut App) {
         (
             import_dialog,
             dropped_files,
+            proposing,
             converting,
             write_materials,
             rebuild_on_reload,
@@ -52,8 +53,17 @@ fn flip_green(source: &Path, target: &Path) -> Result<()> {
     for pixel in picture.pixels_mut() {
         pixel.0[1] = 255 - pixel.0[1];
     }
-    picture.save(target)?;
-    Ok(())
+    write_picture(&picture, target)
+}
+
+/// Encodes a picture by the ending of `target` and writes it in one go.
+fn write_picture(picture: &image::RgbImage, target: &Path) -> Result<()> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut bytes, image::ImageFormat::from_path(target)?)?;
+    if let Some(dir) = target.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    write_whole(target, bytes.get_ref())
 }
 
 /// Writes roughness into green and metalness into blue, as glTF does.
@@ -86,8 +96,7 @@ fn pack(roughness: Option<&Path>, metalness: Option<&Path>, target: &Path) -> Re
                 .map_or(0, |picture| picture.get_pixel(x, y).0[0]),
         ])
     });
-    packed.save(target)?;
-    Ok(())
+    write_picture(&packed, target)
 }
 
 /// Material that uses the enabled textures of a set.
@@ -163,25 +172,93 @@ fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// A model to convert, where it lies and where it goes in the project.
+/// What the thread does with a file.
+enum Work {
+    /// Reads a model of another format and writes it as glTF.
+    Convert(bvh::Options),
+    /// Copies the file, the animations of a model are written as clips.
+    Copy { clips: bool },
+    FlipGreen,
+    Pack {
+        roughness: Option<PathBuf>,
+        metallic: Option<PathBuf>,
+    },
+}
+
+/// A file to bring in, where it lies and where it goes in the project.
 struct Job {
     root: PathBuf,
     source: PathBuf,
     target: String,
-    motion: bvh::Options,
+    work: Work,
     /// Set when the import it came with was stopped.
     stop: Arc<AtomicBool>,
 }
 
+impl Job {
+    fn run(&self) -> Result<Written> {
+        let target = self.root.join(&self.target);
+        let mut written = Written::default();
+        match &self.work {
+            Work::Convert(motion) => {
+                let (model, clips) = convert_model(&self.root, &self.source, &self.target, *motion)?;
+                written.models = usize::from(model);
+                written.clips = clips;
+            }
+            Work::Copy { clips } => {
+                copy_in(&self.source, &target)?;
+                written.files = 1;
+                if *clips {
+                    let read = gltf_anim::clips(&target, &AssetRef::new(&*self.target));
+                    let dir = clip_dir(&self.root, &self.target);
+                    match read.and_then(|found| write_clips(&dir, &found)) {
+                        Ok(count) => written.clips = count,
+                        Err(error) => written.trouble = Some(format!("animations: {error}")),
+                    }
+                }
+            }
+            Work::FlipGreen => {
+                flip_green(&self.source, &target)?;
+                written.files = 1;
+            }
+            Work::Pack {
+                roughness,
+                metallic,
+            } => {
+                pack(roughness.as_deref(), metallic.as_deref(), &target)?;
+                written.files = 1;
+            }
+        }
+        Ok(written)
+    }
+}
+
+/// What a job left in the project.
+#[derive(Default)]
+struct Written {
+    files: usize,
+    models: usize,
+    clips: usize,
+    /// Something that went wrong after the file itself was written.
+    trouble: Option<String>,
+}
+
 enum Converted {
     Started(String),
-    /// Whether a model was written and how many clips, or what went wrong.
-    Done(String, std::result::Result<(bool, usize), String>),
+    Done(String, std::result::Result<Written, String>),
     Skipped,
 }
 
-/// Models of other formats being converted off the main thread, reading a big
-/// file takes seconds.
+/// Materials that are made once the textures of their import are there.
+struct Waiting {
+    /// How many jobs have to be through first.
+    after: usize,
+    stop: Arc<AtomicBool>,
+    materials: Vec<(String, StandardMaterialDef)>,
+}
+
+/// Files being brought in off the main thread: copying a big folder, repacking
+/// textures and reading models of other formats take seconds.
 pub struct Conversion {
     jobs: Sender<Job>,
     results: Mutex<Receiver<Converted>>,
@@ -190,8 +267,14 @@ pub struct Conversion {
     pub done: usize,
     /// File that is being read.
     pub current: String,
+    /// Jobs handed to the thread, and how many of them are dealt with.
+    queued: usize,
+    settled: usize,
+    waiting: Vec<Waiting>,
     files: usize,
+    models: usize,
     clips: usize,
+    materials: usize,
     failed: Vec<String>,
 }
 
@@ -215,11 +298,9 @@ impl Conversion {
                     .into_owned();
                 let _ = sender.send(Converted::Started(name.clone()));
                 // a broken file must not take the thread with it
-                let result = std::panic::catch_unwind(|| {
-                    convert_model(&job.root, &job.source, &job.target, job.motion)
-                        .map_err(|error| error.to_string())
-                })
-                .unwrap_or_else(|_| Err("the file could not be read".to_owned()));
+                let run = || job.run().map_err(|error| error.to_string());
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+                    .unwrap_or_else(|_| Err("the file could not be read".to_owned()));
                 let _ = sender.send(Converted::Done(name, result));
             }
         });
@@ -230,8 +311,13 @@ impl Conversion {
             total: 0,
             done: 0,
             current: String::new(),
+            queued: 0,
+            settled: 0,
+            waiting: Vec::new(),
             files: 0,
+            models: 0,
             clips: 0,
+            materials: 0,
             failed: Vec::new(),
         }
     }
@@ -241,8 +327,8 @@ impl Conversion {
         self.cancel.store(true, Ordering::Relaxed);
     }
 
-    /// Queues a model. One that comes after a stop is converted again.
-    fn add(&mut self, root: &Path, source: &Path, target: &str, motion: bvh::Options) {
+    /// Queues a file. One that comes after a stop is brought in again.
+    fn add(&mut self, root: &Path, source: &Path, target: &str, work: Work) {
         if self.cancelled() {
             self.cancel = Arc::new(AtomicBool::new(false));
         }
@@ -250,12 +336,38 @@ impl Conversion {
             root: root.to_owned(),
             source: source.to_owned(),
             target: target.to_owned(),
-            motion,
+            work,
             stop: self.cancel.clone(),
         };
         if self.jobs.send(job).is_ok() {
             self.total += 1;
+            self.queued += 1;
         }
+    }
+
+    /// Materials to make when everything queued so far is through.
+    fn add_materials(&mut self, materials: Vec<(String, StandardMaterialDef)>) {
+        if !materials.is_empty() {
+            self.waiting.push(Waiting {
+                after: self.queued,
+                stop: self.cancel.clone(),
+                materials,
+            });
+        }
+    }
+
+    /// The materials whose textures arrived, the ones of a stopped import are dropped.
+    fn due(&mut self) -> Vec<(String, StandardMaterialDef)> {
+        let settled = self.settled;
+        let (due, waiting) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|waiting| waiting.after <= settled);
+        self.waiting = waiting;
+        let due: Vec<Waiting> = due;
+        due.into_iter()
+            .filter(|waiting| !waiting.stop.load(Ordering::Relaxed))
+            .flat_map(|waiting| waiting.materials)
+            .collect()
     }
 
     pub fn cancelled(&self) -> bool {
@@ -274,24 +386,33 @@ impl Conversion {
                 Ok(Converted::Started(name)) => self.current = name,
                 Ok(Converted::Done(name, result)) => {
                     self.done += 1;
+                    self.settled += 1;
                     arrived = true;
                     match result {
-                        Ok((model, clips)) => {
-                            self.files += usize::from(model);
-                            self.clips += clips;
+                        Ok(written) => {
+                            self.files += written.files;
+                            self.models += written.models;
+                            self.clips += written.clips;
+                            if let Some(trouble) = written.trouble {
+                                self.failed.push(format!("{name}: {trouble}"));
+                            }
                         }
                         Err(error) => self.failed.push(format!("{name}: {error}")),
                     }
                 }
-                Ok(Converted::Skipped) => self.total = self.total.saturating_sub(1),
+                Ok(Converted::Skipped) => {
+                    self.total = self.total.saturating_sub(1);
+                    self.settled += 1;
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     // the thread is gone, nothing more will come
                     let lost = self.total.saturating_sub(self.done);
                     if lost > 0 {
-                        self.failed.push(format!("{lost} file(s) were not converted"));
+                        self.failed.push(format!("{lost} file(s) were not imported"));
                     }
                     self.total = self.done;
+                    self.settled = self.queued;
                     break;
                 }
             }
@@ -300,24 +421,74 @@ impl Conversion {
     }
 
     fn finished(&self) -> bool {
-        self.done >= self.total
+        self.done >= self.total && self.waiting.is_empty()
     }
 
     fn report(&self) -> String {
         if !self.failed.is_empty() {
             return format!(
-                "could not convert {} of {} model(s):\n{}",
+                "could not import {} of {} file(s):\n{}",
                 self.failed.len(),
                 self.done,
                 self.failed.join("\n")
             );
         }
+        let counts = [
+            (self.files, "imported", "file(s)"),
+            (self.models, "converted", "model(s)"),
+            (self.clips, "read", "animation(s)"),
+            (self.materials, "created", "material(s)"),
+        ];
+        let parts: Vec<String> = counts
+            .iter()
+            .filter(|(count, ..)| *count > 0)
+            .map(|(count, verb, what)| format!("{verb} {count} {what}"))
+            .collect();
         let stopped = if self.cancelled() { ", stopped" } else { "" };
-        format!(
-            "converted {} model(s), {} animation(s){stopped}",
-            self.files, self.clips
-        )
+        if parts.is_empty() {
+            return format!("nothing was imported{stopped}");
+        }
+        format!("{}{stopped}", parts.join(", "))
     }
+}
+
+/// Copies a file to its place in the project. A text gltf takes the files it
+/// points to along, they are there before the model shows up.
+fn copy_in(source: &Path, target: &Path) -> Result<()> {
+    let dir = target.parent().ok_or("no target folder")?;
+    std::fs::create_dir_all(dir)?;
+    if source.extension().is_some_and(|ext| ext == "gltf") {
+        let from = source.parent().unwrap_or(Path::new("."));
+        for uri in gltf_uris(&std::fs::read_to_string(source)?) {
+            let relative = Path::new(&uri);
+            // only files next to or below the gltf are taken along
+            if relative.is_absolute() || uri.contains("..") {
+                continue;
+            }
+            let target = dir.join(relative);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            copy_whole(&from.join(relative), &target)?;
+        }
+    }
+    copy_whole(source, target)
+}
+
+/// Copies so that the file is never seen half written.
+fn copy_whole(source: &Path, target: &Path) -> Result<()> {
+    if same_file(source, target) {
+        return Ok(());
+    }
+    let mut part = target.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let copied = std::fs::copy(source, &part).and_then(|_| std::fs::rename(&part, target));
+    if let Err(error) = copied {
+        let _ = std::fs::remove_file(&part);
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 /// Follows the conversion and shows what it made as it arrives.
@@ -332,9 +503,30 @@ fn follow_conversion(editor: &mut Editor) {
         return;
     };
     let arrived = conversion.collect();
+    let mut first = None;
+    for (wanted, def) in conversion.due() {
+        // the name was free when the plan was made
+        let taken = |name: &str| editor.project.materials.iter().any(|m| m.name == name);
+        let mut name = wanted.clone();
+        let mut n = 2;
+        while taken(&name) {
+            name = format!("{wanted}_{n}");
+            n += 1;
+        }
+        match editor.project.add_material_named(name, MaterialDef::Standard(def)) {
+            Ok(material) => {
+                conversion.materials += 1;
+                first.get_or_insert(material);
+            }
+            Err(error) => conversion.failed.push(format!("material {wanted}: {error}")),
+        }
+    }
+    if let Some(material) = first {
+        editor.selected_material = Some(material);
+    }
     let report = conversion.finished().then(|| conversion.report());
     if arrived {
-        editor.project.scan_assets();
+        editor.project.request_scan();
     }
     if let Some(report) = report {
         editor.conversion = None;
@@ -392,29 +584,23 @@ fn convert_model(
     Ok((seen, clips))
 }
 
+/// Queues what the plan asks for, a thread does the work.
 pub fn run(editor: &mut Editor, plan: &Plan) {
     let root = editor.project.root.clone();
-    let mut files = 0;
-    let mut clips = 0;
-    let mut failed: Vec<String> = Vec::new();
     let mut packed: Vec<&str> = Vec::new();
-    let mut convert: Vec<(&Path, &str, bvh::Options)> = Vec::new();
+    let mut files: Vec<(&Path, &str, Work)> = Vec::new();
+    let mut models: Vec<(&Path, &str, Work)> = Vec::new();
     for item in plan.items.iter().filter(|item| item.enabled) {
-        let target = root.join(&item.target);
-        let result = match item.step {
+        let work = match item.step {
             Step::WithModel => continue,
-            Step::Copy | Step::CopyModel => editor.project.copy_in(&item.source, &item.target),
+            Step::Copy => Work::Copy { clips: false },
+            Step::CopyModel => Work::Copy { clips: true },
             Step::ConvertModel => {
-                // reading takes a while, a thread does it
                 let motion = item.motion.map(|(_, options)| options).unwrap_or_default();
-                convert.push((&item.source, &item.target, motion));
+                models.push((&item.source, &item.target, Work::Convert(motion)));
                 continue;
             }
-            Step::FlipGreen => target
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .map_err(Into::into)
-                .and_then(|()| flip_green(&item.source, &target)),
+            Step::FlipGreen => Work::FlipGreen,
             Step::Pack => {
                 // roughness and metalness of a set share the target
                 if packed.contains(&item.target.as_str()) {
@@ -425,106 +611,37 @@ pub fn run(editor: &mut Editor, plan: &Plan) {
                     item.set
                         .and_then(|set| plan.texture(set, role))
                         .filter(|other| other.step == Step::Pack)
-                        .map(|other| other.source.as_path())
+                        .map(|other| other.source.clone())
                 };
-                target
-                    .parent()
-                    .map_or(Ok(()), std::fs::create_dir_all)
-                    .map_err(Into::into)
-                    .and_then(|()| pack(source(Role::Roughness), source(Role::Metallic), &target))
+                Work::Pack {
+                    roughness: source(Role::Roughness),
+                    metallic: source(Role::Metallic),
+                }
             }
         };
-        match result {
-            Ok(()) => files += 1,
-            Err(error) => {
-                failed.push(format!("{}: {error}", item.source.display()));
-                continue;
-            }
-        }
-        if item.step == Step::CopyModel {
-            let read = gltf_anim::clips(&root.join(&item.target), &AssetRef::new(&*item.target));
-            match read.and_then(|found| write_clips(&clip_dir(&root, &item.target), &found)) {
-                Ok(count) => clips += count,
-                Err(error) => failed.push(format!("animations of {}: {error}", item.target)),
-            }
-        }
+        files.push((&item.source, &item.target, work));
+    }
+    let sets = plan.sets.iter().enumerate();
+    let materials: Vec<(String, StandardMaterialDef)> = sets
+        .filter(|(_, set)| set.create_material)
+        .filter_map(|(index, set)| Some((set.material.clone(), set_material(plan, index)?)))
+        .collect();
+    if files.is_empty() && models.is_empty() && materials.is_empty() {
+        editor.status = "nothing to import was picked".to_owned();
+        return;
     }
 
-    let mut materials = 0;
-    let mut first = None;
-    for (index, set) in plan.sets.iter().enumerate() {
-        if !set.create_material {
-            continue;
-        }
-        let Some(def) = set_material(plan, index) else {
-            continue;
-        };
-        // the name was free when the plan was made
-        let taken = |name: &str| {
-            editor
-                .project
-                .materials
-                .iter()
-                .any(|material| material.name == name)
-        };
-        let mut name = set.material.clone();
-        let mut n = 2;
-        while taken(&name) {
-            name = format!("{}_{n}", set.material);
-            n += 1;
-        }
-        match editor
-            .project
-            .add_material_named(name, MaterialDef::Standard(def))
-        {
-            Ok(material) => {
-                materials += 1;
-                first.get_or_insert(material);
-            }
-            Err(error) => failed.push(format!("material {}: {error}", set.material)),
-        }
+    let conversion = editor.conversion.get_or_insert_with(Conversion::start);
+    let count = files.len() + models.len();
+    for (source, target, work) in files {
+        conversion.add(&root, source, target, work);
     }
-    editor.project.scan_assets();
-    if let Some(material) = first {
-        editor.selected_material = Some(material);
+    // the materials only wait for the textures, the models take the longest
+    conversion.add_materials(materials);
+    for (source, target, work) in models {
+        conversion.add(&root, source, target, work);
     }
-
-    let models = convert.len();
-    if models > 0 {
-        let conversion = editor.conversion.get_or_insert_with(Conversion::start);
-        for (source, target, motion) in convert {
-            conversion.add(&root, source, target, motion);
-        }
-    }
-    editor.status = if failed.is_empty() {
-        let clips = match clips {
-            0 => String::new(),
-            count => format!(", {count} animation(s)"),
-        };
-        let models = match models {
-            0 => String::new(),
-            count => format!(", converting {count} model(s)"),
-        };
-        if files + materials == 0 && !models.is_empty() {
-            format!("converting {} model(s)", convert_count(editor))
-        } else {
-            format!("imported {files} file(s){clips}, created {materials} material(s){models}")
-        }
-    } else {
-        format!(
-            "could not import {} of {} file(s):\n{}",
-            failed.len(),
-            failed.len() + files,
-            failed.join("\n")
-        )
-    };
-}
-
-fn convert_count(editor: &Editor) -> usize {
-    editor
-        .conversion
-        .as_ref()
-        .map_or(0, |conversion| conversion.total - conversion.done)
+    editor.status = format!("importing {count} file(s)…");
 }
 
 /// Shows what an import of the picked paths would do.
@@ -532,11 +649,26 @@ fn propose(editor: &mut Editor, picked: Vec<PathBuf>) {
     if picked.is_empty() {
         return;
     }
-    let plan = import_plan::plan(&picked, &editor.project);
-    if plan.items.is_empty() {
-        editor.status = "nothing to import was found".to_owned();
-    } else {
-        editor.import_plan = Some(plan);
+    // a big folder takes a while to read, the window opens once that is done
+    let materials = import_plan::material_names(&editor.project);
+    let reading = crate::jobs::Job::start("Reading the files to import", move |_| {
+        Ok(import_plan::plan_with(&picked, materials))
+    });
+    editor.import_reading = Some(reading);
+}
+
+/// Opens the import window once the picked files were looked at.
+fn proposing(mut editor: ResMut<Editor>) {
+    let Some(result) = editor.import_reading.as_ref().and_then(|job| job.poll()) else {
+        return;
+    };
+    editor.import_reading = None;
+    match result {
+        Ok(plan) if plan.items.is_empty() => {
+            editor.status = "nothing to import was found".to_owned();
+        }
+        Ok(plan) => editor.import_plan = Some(plan),
+        Err(error) => editor.status = format!("the files could not be read: {error}"),
     }
 }
 
@@ -650,6 +782,9 @@ mod tests {
 
         let plan = import_plan::plan(&[source], &editor.project);
         run(&mut editor, &plan);
+        // the call comes back at once, the thread has the files
+        assert_eq!(editor.status, "importing 3 file(s)…");
+        wait(&mut editor);
         assert!(
             editor
                 .status
@@ -718,7 +853,7 @@ mod tests {
         let project = root.join("project");
         assert!(project.join("assets/models/quad.glb").is_file());
         assert!(!project.join("assets/models/broken.glb").exists());
-        assert!(editor.status.contains("could not convert 1 of"), "{}", editor.status);
+        assert!(editor.status.contains("could not import 1 of"), "{}", editor.status);
         assert!(editor.status.contains("broken.fbx"), "{}", editor.status);
         // what arrived is in the list of the project without a scan by hand
         let listed = |path: &str| editor.project.assets.iter().any(|asset| asset == path);

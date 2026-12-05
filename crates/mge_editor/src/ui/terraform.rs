@@ -5,7 +5,7 @@ use bevy_egui::egui::{self, DragValue};
 use mge_format::{
     AssetRef, LodAssetDef, MAX_TERRAIN_LAYERS, ScatterKindDef, TerrainDef, TerrainLayerDef,
 };
-use mge_runtime::terrain::{Landscape, generate::generate};
+use mge_runtime::terrain::Landscape;
 
 use super::inspector::{Catalog, drag, fill, grid, pair, pick, row};
 use crate::{
@@ -729,14 +729,26 @@ fn generate_section(ui: &mut egui::Ui, editor: &mut Editor) {
                     .color(theme::TEXT_WEAK),
             );
             ui.add_space(6.0);
-            run = theme::primary_button(ui, theme::icon::PLUS, "Generate").clicked();
+            match &editor.generating {
+                Some(made) => {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::ProgressBar::new(made.fraction())
+                                .desired_width(160.0)
+                                .desired_height(6.0),
+                        );
+                        if ui.small_button("Stop").clicked() {
+                            made.cancel();
+                        }
+                    });
+                }
+                None => {
+                    run = theme::primary_button(ui, theme::icon::PLUS, "Generate").clicked();
+                }
+            }
         },
     );
     if run {
-        let settings = editor.terraform.generate;
-        editor.edit_terrain(|field| generate(field, &settings));
-        editor.status = "Generated the terrain".to_owned();
-        editor.terraform.cursor = None;
-        editor.focus_requested = true;
+        editor.generating = crate::terraform::Generating::start(editor);
     }
 }

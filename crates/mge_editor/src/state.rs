@@ -82,6 +82,10 @@ pub struct Editor {
     pub sky_playing: bool,
     pub workspace: Workspace,
     pub terraform: Terraform,
+    /// A landscape a thread is working out.
+    pub generating: Option<crate::terraform::Generating>,
+    /// A heightmap a thread reads or writes.
+    pub heightmap: Option<crate::terraform::HeightmapWork>,
     pub collider: ColliderState,
     pub anim: AnimState,
     pub lod: LodState,
@@ -127,6 +131,8 @@ pub struct Editor {
     pub thumbnails: crate::thumbnails::Thumbnails,
     /// Import waiting for the user to confirm it.
     pub import_plan: Option<Plan>,
+    /// The picked files of an import a thread is looking at.
+    pub import_reading: Option<crate::jobs::Job<Plan>>,
     /// Models of an import that a thread is still converting.
     pub conversion: Option<crate::import::Conversion>,
     pub export_requested: bool,
@@ -136,6 +142,8 @@ pub struct Editor {
     pub leave: Option<Leave>,
     /// The user decided to drop unsaved changes.
     pub leave_confirmed: bool,
+    /// The save that is running was started by the timer.
+    pub autosaved: bool,
     /// Folder dialog for another project the user asked for.
     pub project_requested: Option<crate::recent::Pick>,
     /// Respawn the map once the edited material is loaded again.
@@ -420,15 +428,19 @@ impl Editor {
             browser: Default::default(),
             thumbnails: Default::default(),
             import_plan: None,
+            import_reading: None,
             conversion: None,
             export_requested: false,
             export: None,
             leave: None,
             leave_confirmed: false,
+            autosaved: false,
             project_requested: None,
             rebuild_after_reload: false,
             workspace: Workspace::default(),
             terraform: Terraform::default(),
+            generating: None,
+            heightmap: None,
             collider: ColliderState::default(),
             anim: AnimState::default(),
             lod: LodState::default(),
@@ -465,7 +477,14 @@ impl Editor {
         if flat { MapKind::D2 } else { MapKind::D3 }
     }
 
+    /// The edited document for a change, its caches are dropped.
     fn map_mut(&mut self) -> &mut MapDoc {
+        let map = self.doc_mut();
+        map.touch();
+        map
+    }
+
+    fn doc_mut(&mut self) -> &mut MapDoc {
         match self.active_prefab {
             Some(index) => &mut self.project.prefabs[index],
             None => &mut self.project.maps[self.active_map],
@@ -473,7 +492,7 @@ impl Editor {
     }
 
     pub fn entity(&self, id: EntityId) -> Option<&EntityDef> {
-        self.map().def.entities.iter().find(|e| e.id == id)
+        self.map().entity(id)
     }
 
     /// Tile layer of the selected entity.
@@ -1009,7 +1028,8 @@ impl Editor {
     /// The tiles for editing. Wrap changes in `begin_stroke` and `end_stroke`
     /// or use `edit_terrain`, otherwise they cannot be undone.
     pub fn field_mut(&mut self) -> &mut TerrainField {
-        &mut self.map_mut().field
+        // the tiles are not part of what the revision stands for
+        &mut self.doc_mut().field
     }
 
     pub fn begin_stroke(&mut self) {
@@ -1494,8 +1514,41 @@ impl Editor {
             .expect("a free name always exists")
     }
 
+    /// Saves on a thread, the status follows once it is through.
     pub fn save(&mut self) {
-        self.status = match self.project.save() {
+        // tests have no frames that would pick up the result
+        if cfg!(test) {
+            return self.save_now();
+        }
+        self.autosaved = false;
+        self.project.start_save();
+        if self.project.saving() {
+            self.status = "saving…".to_owned();
+        } else {
+            self.saved(Ok(()));
+        }
+    }
+
+    /// Saves and waits until everything is written.
+    pub fn save_now(&mut self) {
+        self.autosaved = false;
+        let result = self.project.save();
+        self.saved(result);
+    }
+
+    /// Picks up the end of a save, called once a frame.
+    pub fn poll_save(&mut self) {
+        if let Some(result) = self.project.poll_save() {
+            self.saved(result);
+        }
+        if let Some(error) = self.project.save_failed.take() {
+            self.status = format!("save failed: {error}");
+        }
+    }
+
+    fn saved(&mut self, result: crate::project::Result<()>) {
+        self.status = match result {
+            Ok(()) if std::mem::take(&mut self.autosaved) => "saved automatically".to_owned(),
             Ok(()) => "saved".to_owned(),
             Err(error) => format!("save failed: {error}"),
         };
@@ -1613,6 +1666,43 @@ fn arrange(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_edit_gives_the_document_a_new_revision() {
+        let root = std::env::temp_dir().join(format!("mge_editor_rev_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        // what the panels cache is found by the revision, and by the entity index
+        let mut seen = vec![editor.map().revision()];
+        let mut check = |editor: &Editor| {
+            let revision = editor.map().revision();
+            assert!(!seen.contains(&revision), "an edit kept the revision");
+            seen.push(revision);
+            let map = editor.map();
+            for (at, entity) in map.def.entities.iter().enumerate() {
+                assert_eq!(map.position(entity.id), Some(at));
+            }
+        };
+        let car = editor.add_entity("car", None, Vec::new());
+        check(&editor);
+        let wheel = editor.add_entity("wheel", None, Vec::new());
+        check(&editor);
+        editor.move_entities(&[wheel], Some(car), None);
+        check(&editor);
+        assert_eq!(editor.entity(wheel).unwrap().parent, Some(car));
+        editor.undo();
+        check(&editor);
+        assert_eq!(editor.entity(wheel).unwrap().parent, None);
+        editor.redo();
+        check(&editor);
+        editor.delete(car);
+        check(&editor);
+        assert!(editor.entity(car).is_none() && editor.entity(wheel).is_none());
+        editor.undo();
+        check(&editor);
+        assert!(editor.entity(wheel).is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_moved_entity_stays_where_it_is() {

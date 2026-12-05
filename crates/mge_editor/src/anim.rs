@@ -31,6 +31,7 @@ use crate::{
     anim_graph::MachineState,
     camera::ViewportCamera,
     gltf_anim,
+    jobs::Job,
     preview::{GizmoProxy, project_root},
     project::{self, ClipDoc, Disk, RigDoc},
     state::Editor,
@@ -56,6 +57,8 @@ pub struct Bone {
 }
 
 pub struct AnimState {
+    /// What a thread is making of a clip.
+    pub work: Option<ClipWork>,
     /// Model on the stage.
     pub model: Option<AssetRef>,
     pub scene: u32,
@@ -152,6 +155,7 @@ pub struct BoneList {
 impl Default for AnimState {
     fn default() -> Self {
         Self {
+            work: None,
             model: None,
             scene: 0,
             open: None,
@@ -360,6 +364,23 @@ impl Editor {
     pub fn convert_to_curves(&mut self, all: bool) {
         let only = self.curve_track();
         if !all && only.is_none() {
+            return;
+        }
+        // every track of a long clip takes a while, a thread fits them
+        if all && !cfg!(test) {
+            let Some(doc) = self.clip_doc() else {
+                return;
+            };
+            let (path, revision, mut clip) = (doc.path.clone(), doc.revision, doc.def.clone());
+            let job = Job::start("Fitting curves", move |_| {
+                clip.tracks.iter_mut().for_each(mge_anim::to_curves);
+                Ok(clip)
+            });
+            self.anim.work = Some(ClipWork::Curves {
+                job,
+                path,
+                revision,
+            });
             return;
         }
         self.edit_clip(false, |clip| {
@@ -1121,6 +1142,26 @@ impl Editor {
 
     /// Brings a clip made for another model to the staged one, as a new clip of its own.
     pub fn retarget_clip(&mut self, path: &AssetRef) {
+        // tests have no frames that would pick up the result
+        if !cfg!(test) {
+            let work = self.project.clip(path).and_then(|index| {
+                let clip = self.project.clips[index].def.clone();
+                self.bringing_over(&clip)
+            });
+            match work {
+                Ok(work) => {
+                    let job = Job::start("Bringing the clip over", move |_| {
+                        work().map_err(|error| error.to_string())
+                    });
+                    let (path, model) = (path.clone(), self.anim.model.clone());
+                    self.anim.work = Some(ClipWork::Retarget { job, path, model });
+                }
+                Err(error) => {
+                    self.status = format!("could not bring {} over: {error}", path.as_str());
+                }
+            }
+            return;
+        }
         match self.retargeted(path) {
             Ok((index, parts)) => {
                 self.show_clip(index);
@@ -1135,12 +1176,21 @@ impl Editor {
 
     /// Index of the new clip and how many bones it moves.
     fn retargeted(&mut self, path: &AssetRef) -> project::Result<(usize, usize)> {
+        let index = self.project.clip(path)?;
+        let clip = self.project.clips[index].def.clone();
+        let made = self.brought_over(&clip)?;
+        self.keep_retargeted(path, made)
+    }
+
+    /// Adds a clip that was brought over to the project.
+    fn keep_retargeted(
+        &mut self,
+        path: &AssetRef,
+        mut made: AnimClipDef,
+    ) -> project::Result<(usize, usize)> {
         let Some(model) = self.anim.model.clone() else {
             return Err("there is no model on the stage".into());
         };
-        let index = self.project.clip(path)?;
-        let clip = self.project.clips[index].def.clone();
-        let mut made = self.brought_over(&clip)?;
         let parts = made.tracks.len();
         if parts == 0 {
             return Err(
@@ -1172,6 +1222,14 @@ impl Editor {
 
     /// A clip made for another model as the staged one plays it.
     pub fn brought_over(&mut self, clip: &AnimClipDef) -> project::Result<AnimClipDef> {
+        self.bringing_over(clip)?()
+    }
+
+    /// The work of `brought_over`, apart from the editor so a thread can do it.
+    fn bringing_over(
+        &mut self,
+        clip: &AnimClipDef,
+    ) -> project::Result<impl FnOnce() -> project::Result<AnimClipDef> + Send + 'static + use<>> {
         let Some(model) = self.anim.model.clone() else {
             return Err("there is no model on the stage".into());
         };
@@ -1184,13 +1242,10 @@ impl Editor {
         if from == model {
             return Err("the clip is of this model already".into());
         }
-        let mut source = gltf_anim::skeleton(&self.project.root.join(from.as_str()), 0)?;
+        let file = self.project.root.join(from.as_str());
         let rig = self.project.rig(&from, 0);
-        source.humanoid = self.project.rigs[rig].def.humanoid.clone();
-        if source.humanoid.is_empty() {
-            source.humanoid = guess_humanoid(&source.names);
-        }
-        source.pose_as(&self.project.rigs[rig].def.t_pose);
+        let humanoid = self.project.rigs[rig].def.humanoid.clone();
+        let t_pose = self.project.rigs[rig].def.t_pose.clone();
         let bones = &self.anim.bones;
         let mut target = RetargetRig {
             names: bones.iter().map(|bone| bone.name.clone()).collect(),
@@ -1202,7 +1257,76 @@ impl Editor {
         if let Some(rig) = self.rig_doc() {
             target.pose_as(&rig.def.t_pose);
         }
-        Ok(retarget_clip(clip, &source, &target))
+        let clip = clip.clone();
+        Ok(move || {
+            let mut source = gltf_anim::skeleton(&file, 0)?;
+            source.humanoid = humanoid;
+            if source.humanoid.is_empty() {
+                source.humanoid = guess_humanoid(&source.names);
+            }
+            source.pose_as(&t_pose);
+            Ok(retarget_clip(&clip, &source, &target))
+        })
+    }
+
+    /// Picks up what a thread made of a clip, called once a frame.
+    pub fn poll_clip_work(&mut self) {
+        match self.anim.work.take() {
+            None => {}
+            Some(ClipWork::Curves {
+                job,
+                path,
+                revision,
+            }) => {
+                let Some(result) = job.poll() else {
+                    self.anim.work = Some(ClipWork::Curves {
+                        job,
+                        path,
+                        revision,
+                    });
+                    return;
+                };
+                let same = self
+                    .clip_doc()
+                    .is_some_and(|doc| doc.path == path && doc.revision == revision);
+                match result {
+                    Ok(clip) if same => {
+                        self.edit_clip(false, |open| *open = clip);
+                        // keys were selected by times that may be gone
+                        self.anim.keys.clear();
+                        self.anim.curve_keys.clear();
+                        self.status = "fitted curves to every track".to_owned();
+                    }
+                    Ok(_) => {
+                        self.status = "the clip changed meanwhile, no curves were fitted".to_owned();
+                    }
+                    Err(error) => self.status = format!("could not fit curves: {error}"),
+                }
+            }
+            Some(ClipWork::Retarget { job, path, model }) => {
+                let Some(result) = job.poll() else {
+                    self.anim.work = Some(ClipWork::Retarget { job, path, model });
+                    return;
+                };
+                let made = match result {
+                    Ok(_) if self.anim.model != model => {
+                        Err("another model is on the stage now".into())
+                    }
+                    Ok(made) => self.keep_retargeted(&path, made),
+                    Err(error) => Err(error.into()),
+                };
+                match made {
+                    Ok((index, parts)) => {
+                        self.show_clip(index);
+                        let name = self.project.clips[index].path.as_str().to_owned();
+                        self.status = format!("made {name}, {parts} body parts follow the clip");
+                    }
+                    Err(error) => {
+                        self.status = format!("could not bring {} over: {error}", path.as_str());
+                    }
+                }
+            }
+        }
     }
 
     /// Opens a clip of the project at its start, on the model that is staged.
@@ -1386,6 +1510,28 @@ struct AnimStage {
 #[derive(Default, Reflect, GizmoConfigGroup)]
 struct BoneGizmos;
 
+/// Work on a clip a thread is doing.
+pub enum ClipWork {
+    /// Every track of a clip as curves, kept when the clip did not change meanwhile.
+    Curves {
+        job: Job<AnimClipDef>,
+        path: AssetRef,
+        revision: u32,
+    },
+    /// A clip of another model for the one that was staged then.
+    Retarget {
+        job: Job<AnimClipDef>,
+        path: AssetRef,
+        model: Option<AssetRef>,
+    },
+}
+
+fn clip_work(mut editor: ResMut<Editor>) {
+    if editor.anim.work.is_some() {
+        editor.poll_clip_work();
+    }
+}
+
 pub fn plugin(app: &mut App) {
     app.init_gizmo_group::<BoneGizmos>()
         .add_systems(Startup, on_top)
@@ -1393,6 +1539,7 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 stage,
+                clip_work,
                 collect,
                 advance,
                 crate::anim_graph::run,
@@ -1623,7 +1770,9 @@ fn collect(
 /// Looks at the files of the open clips now and then, they can change under the editor.
 fn watch_clip_files(mut editor: ResMut<Editor>, time: Res<Time<Real>>, mut since: Local<f32>) {
     *since += time.delta_secs();
-    if *since < 1.0 || !staged(&editor) || editor.project.clips.is_empty() {
+    // the files a save is writing are not changes from outside
+    let idle = !staged(&editor) || editor.project.clips.is_empty() || editor.project.saving();
+    if *since < 1.0 || idle {
         return;
     }
     *since = 0.0;

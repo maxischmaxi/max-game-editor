@@ -124,7 +124,7 @@ fn leave(mut canvases: Query<(&mut Canvas, &mut EguiContext)>, mut editor: ResMu
         let detail = "The project has changes that are not saved yet.";
         question(ui, "Unsaved changes", detail, |ui| {
             if theme::primary_button(ui, theme::icon::FLOPPY_DISK, "Save").clicked() {
-                editor.save();
+                editor.save_now();
                 // a failed save keeps the project open
                 if editor.project.is_dirty() {
                     editor.leave = None;

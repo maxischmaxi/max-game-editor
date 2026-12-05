@@ -10,6 +10,7 @@ use bevy::mesh::skinning::SkinnedMesh;
 use bevy::mesh::{Indices, MeshVertexAttributeId, PrimitiveTopology};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 use bevy::world_serialization::{WorldAsset, WorldAssetRoot};
 use mge_format::{
     ComponentDef, LodAssetDef, LodLevelDef, ScatterInstance, TerrainDef, TerrainTile,
@@ -111,7 +112,12 @@ pub struct TerrainTiles {
     kinds: Vec<ScatterLook>,
     /// Tiles changed during a draft, their collider, neighbours and scatter follow after it.
     late: HashSet<IVec2>,
+    /// Meshes that threads are building, by tile.
+    building: HashMap<IVec2, Task<Vec<Mesh>>>,
 }
+
+/// Up to this many changed tiles get their meshes within the frame, so a brush shows at once.
+const INLINE_TILES: usize = 4;
 
 /// While set, changed terrain tiles only get new meshes.
 ///
@@ -141,6 +147,11 @@ struct TileState {
 }
 
 impl TerrainTiles {
+    /// Whether meshes of tiles are still being built.
+    pub fn is_building(&self) -> bool {
+        !self.building.is_empty()
+    }
+
     /// Entity of the tile at a coordinate.
     pub fn entity(&self, coord: IVec2) -> Option<Entity> {
         self.tiles.get(&coord).map(|tile| tile.entity)
@@ -1550,6 +1561,25 @@ pub(crate) fn sync_terrain(
         })
         .collect();
     for (root, terrain, mut state) in &mut terrains {
+        // meshes that threads finished since the last frame
+        if state.is_building() {
+            let state = &mut *state;
+            let (building, tiles) = (&mut state.building, &state.tiles);
+                building.retain(|coord, task| {
+                let Some(built) = block_on(future::poll_once(task)) else {
+                    return true;
+                };
+                // a tile that is gone or has other levels by now gets new meshes anyway
+                if let Some(tile) = tiles.get(coord)
+                    && tile.meshes.len() == built.len()
+                {
+                    for (handle, mesh) in tile.meshes.iter().zip(built) {
+                        let _ = meshes.insert(handle.id(), mesh);
+                    }
+                }
+                false
+            });
+        }
         // tiles that failed to load or do not fit must not keep this running every frame
         let waiting = terrain.tiles.len() != state.tiles.len()
             && terrain.tiles.iter().any(|(coord, handle)| {
@@ -1566,6 +1596,7 @@ pub(crate) fn sync_terrain(
             for (_, tile) in state.tiles.drain() {
                 commands.entity(tile.entity).try_despawn();
             }
+            state.building.clear();
             state.layout = Some(layout);
             state.unfit.clear();
             state.late.clear();
@@ -1689,13 +1720,57 @@ pub(crate) fn sync_terrain(
             let tile = &assets.get(terrain.tiles.get(&coord)?)?.tile;
             tile.fits(layout.cells).then_some(tile)
         };
-        for coord in dirty {
-            let (Some(tile_state), Some(tile)) = (state.tiles.get(&coord), tile_at(coord)) else {
-                continue;
-            };
-            for (handle, stride) in tile_state.meshes.iter().zip(&lods) {
-                let mesh = build_tile_mesh(layout, tile, |offset| tile_at(coord + offset), *stride);
-                let _ = meshes.insert(handle.id(), mesh);
+        let dirty: Vec<IVec2> = dirty
+            .into_iter()
+            .filter(|coord| state.tiles.contains_key(coord) && tile_at(*coord).is_some())
+            .collect();
+        if dirty.len() <= INLINE_TILES {
+            for coord in dirty {
+                let (Some(tile_state), Some(tile)) = (state.tiles.get(&coord), tile_at(coord))
+                else {
+                    continue;
+                };
+                for (handle, stride) in tile_state.meshes.iter().zip(&lods) {
+                    let mesh =
+                        build_tile_mesh(layout, tile, |offset| tile_at(coord + offset), *stride);
+                    let _ = meshes.insert(handle.id(), mesh);
+                }
+                // what a thread still builds of this tile is older
+                state.building.remove(&coord);
+            }
+        } else {
+            // many tiles at once would stall the frame, threads build them from a copy
+            let mut copies: HashMap<IVec2, Arc<TerrainTile>> = HashMap::default();
+            for coord in &dirty {
+                for y in -1..=1 {
+                    for x in -1..=1 {
+                        let at = *coord + IVec2::new(x, y);
+                        if !copies.contains_key(&at)
+                            && let Some(tile) = tile_at(at)
+                        {
+                            copies.insert(at, Arc::new(tile.clone()));
+                        }
+                    }
+                }
+            }
+            let pool = AsyncComputeTaskPool::get();
+            for coord in dirty {
+                let around: HashMap<IVec2, Arc<TerrainTile>> = copies
+                    .iter()
+                    .filter(|(at, _)| (**at - coord).abs().max_element() <= 1)
+                    .map(|(at, tile)| (*at - coord, tile.clone()))
+                    .collect();
+                let strides = lods.clone();
+                let task = pool.spawn(async move {
+                    let tile = &around[&IVec2::ZERO];
+                    let near = |offset: IVec2| around.get(&offset).map(|tile| &**tile);
+                    let meshes = strides.iter();
+                    meshes
+                        .map(|stride| build_tile_mesh(layout, tile, near, *stride))
+                        .collect()
+                });
+                // replaces what a thread still builds of this tile, that is older
+                state.building.insert(coord, task);
             }
         }
 

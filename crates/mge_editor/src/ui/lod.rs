@@ -389,7 +389,7 @@ pub fn settings(ui: &mut egui::Ui, editor: &mut Editor) {
     let before = doc.def.clone();
     let stale = doc.stale.is_some();
     let mut def = before.clone();
-    let models: Vec<String> = editor.project.kinds.models.clone();
+    let models = editor.project.kinds.models.clone();
     let models: Vec<&str> = models.iter().map(String::as_str).collect();
 
     if editor.lod.load_failed {

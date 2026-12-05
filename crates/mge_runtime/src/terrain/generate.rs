@@ -1,5 +1,7 @@
 //! Fills a whole terrain with a generated landscape.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use bevy::math::{IVec2, Vec2};
 
 use super::field::TerrainField;
@@ -72,44 +74,92 @@ impl GenerateSettings {
 /// Replaces heights of the area with a landscape, creating missing tiles.
 /// Painted layers, holes and scattered objects of existing tiles stay.
 pub fn generate(field: &mut TerrainField, settings: &GenerateSettings) {
+    let never = AtomicBool::new(false);
+    if let Some(heights) = heights(settings, field.cells, field.cell_size(), &|_| {}, &never) {
+        apply(field, settings, &heights);
+    }
+}
+
+/// First and last sample of the area in a terrain with `cells` cells per tile.
+fn samples(settings: &GenerateSettings, cells: u32) -> (IVec2, IVec2) {
+    let (min, max) = settings.bounds();
+    (min * cells as i32, (max + 1) * cells as i32)
+}
+
+/// Computes the heights of the area without a terrain, so a thread can do it.
+/// `progress` is told the share that is done, `None` when `stop` was set.
+pub fn heights(
+    settings: &GenerateSettings,
+    cells: u32,
+    cell: f32,
+    progress: &dyn Fn(f32),
+    stop: &AtomicBool,
+) -> Option<Vec<f32>> {
+    let (min, max) = settings.bounds();
+    let (sample_min, sample_max) = samples(settings, cells);
+    let low = sample_min.as_vec2() * cell;
+    let high = sample_max.as_vec2() * cell;
+    let center = (low + high) * 0.5;
+    let half = (high - low) * 0.5;
+    let size = sample_max - sample_min + 1;
+    // the shape is a small part of the work once droplets fall
+    let shaped = if settings.erosion > 0 { 0.2 } else { 1.0 };
+
+    let mut heights = vec![0.0; (size.x * size.y) as usize];
+    for z in 0..size.y {
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        for x in 0..size.x {
+            let position = (sample_min + IVec2::new(x, z)).as_vec2() * cell;
+            heights[(x + z * size.x) as usize] = settings.height_at(position, center, half);
+        }
+        progress(shaped * (z + 1) as f32 / size.y as f32);
+    }
+    if settings.erosion > 0 {
+        let tiles = ((max.x - min.x + 1) * (max.y - min.y + 1)) as u32;
+        let mut rng = Rng(settings.seed as u64 ^ 0x5eed_0000_0000);
+        let count = settings.erosion.saturating_mul(tiles);
+        let fell = |share: f32| progress(shaped + (1.0 - shaped) * share);
+        if !droplets(&mut heights, size, count, &mut rng, &fell, stop) {
+            return None;
+        }
+    }
+    Some(heights)
+}
+
+/// Puts computed heights into the terrain, creating missing tiles. Returns
+/// false when they were made for a terrain of another size.
+pub fn apply(field: &mut TerrainField, settings: &GenerateSettings, heights: &[f32]) -> bool {
+    let (sample_min, sample_max) = samples(settings, field.cells);
+    let size = sample_max - sample_min + 1;
+    if heights.len() != (size.x * size.y) as usize {
+        return false;
+    }
     let (min, max) = settings.bounds();
     for z in min.y..=max.y {
         for x in min.x..=max.x {
             field.ensure(IVec2::new(x, z));
         }
     }
-    let cells = field.cells as i32;
-    let cell = field.cell_size();
-    let sample_min = min * cells;
-    let sample_max = (max + 1) * cells;
-    let low = sample_min.as_vec2() * cell;
-    let high = sample_max.as_vec2() * cell;
-    let center = (low + high) * 0.5;
-    let half = (high - low) * 0.5;
-
     let mut window = field.window(sample_min, sample_max);
-    for z in 0..window.size.y {
-        for x in 0..window.size.x {
-            let position = (window.min + IVec2::new(x, z)).as_vec2() * cell;
-            let index = window.index(x, z);
-            window.heights[index] = settings.height_at(position, center, half);
-        }
-    }
-    if settings.erosion > 0 {
-        let tiles = ((max.x - min.x + 1) * (max.y - min.y + 1)) as u32;
-        let mut rng = Rng(settings.seed as u64 ^ 0x5eed_0000_0000);
-        droplets(
-            &mut window.heights,
-            window.size,
-            settings.erosion.saturating_mul(tiles),
-            &mut rng,
-        );
-    }
+    window.heights.copy_from_slice(heights);
     field.write(&window);
+    true
 }
 
 /// Hydraulic erosion with single droplets on a grid in cell units.
-fn droplets(heights: &mut [f32], size: IVec2, count: u32, rng: &mut Rng) {
+/// Returns false when `stop` was set before all of them fell.
+fn droplets(
+    heights: &mut [f32],
+    size: IVec2,
+    count: u32,
+    rng: &mut Rng,
+    progress: &dyn Fn(f32),
+    stop: &AtomicBool,
+) -> bool {
+    /// Droplets between two looks at `stop`.
+    const BATCH: u32 = 4096;
     const INERTIA: f32 = 0.05;
     const CAPACITY: f32 = 4.0;
     const MIN_SLOPE: f32 = 0.01;
@@ -119,7 +169,7 @@ fn droplets(heights: &mut [f32], size: IVec2, count: u32, rng: &mut Rng) {
     const GRAVITY: f32 = 4.0;
     const LIFETIME: u32 = 48;
     if size.x < 3 || size.y < 3 {
-        return;
+        return true;
     }
     let width = size.x as usize;
     let limit = Vec2::new(size.x as f32 - 1.001, size.y as f32 - 1.001);
@@ -146,7 +196,13 @@ fn droplets(heights: &mut [f32], size: IVec2, count: u32, rng: &mut Rng) {
         (height, gradient, i, f)
     };
 
-    for _ in 0..count {
+    for droplet in 0..count {
+        if droplet % BATCH == 0 {
+            if stop.load(Ordering::Relaxed) {
+                return false;
+            }
+            progress(droplet as f32 / count as f32);
+        }
         let mut p = Vec2::new(rng.next_f32(), rng.next_f32()) * limit;
         let mut direction = Vec2::ZERO;
         let mut speed = 1.0f32;
@@ -194,6 +250,7 @@ fn droplets(heights: &mut [f32], size: IVec2, count: u32, rng: &mut Rng) {
             p = next;
         }
     }
+    true
 }
 
 #[cfg(test)]
@@ -227,6 +284,30 @@ mod tests {
         let heights = &a.tile(IVec2::ZERO).unwrap().heights;
         assert!(heights.iter().all(|h| h.is_finite()));
         assert!(heights.iter().any(|h| *h > 1.0));
+    }
+
+    #[test]
+    fn heights_made_apart_from_the_field_give_the_same_terrain() {
+        let settings = GenerateSettings {
+            tiles: IVec2::new(2, 2),
+            erosion: 100,
+            ..Default::default()
+        };
+        let mut whole = field();
+        generate(&mut whole, &settings);
+
+        let mut split = field();
+        let never = AtomicBool::new(false);
+        let made = heights(&settings, split.cells, split.cell_size(), &|_| {}, &never).unwrap();
+        assert!(apply(&mut split, &settings, &made));
+        for coord in whole.coords() {
+            assert_eq!(whole.tile(coord), split.tile(coord));
+        }
+        // heights of another resolution are not written
+        assert!(!apply(&mut split, &settings, &made[1..]));
+
+        let stopped = AtomicBool::new(true);
+        assert!(heights(&settings, 16, 1.0, &|_| {}, &stopped).is_none());
     }
 
     #[test]

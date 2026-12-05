@@ -1,7 +1,10 @@
 //! Keeps the spawned preview in sync with the document. The preview is spawned
 //! by the runtime, so the editor shows exactly what a game gets.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 use bevy::{
     asset::AssetPath,
@@ -15,7 +18,7 @@ use bevy::{
 };
 use bevy_egui::{EguiContexts, EguiTextureHandle};
 use mge_format::{
-    BakedGeometry, BakedShape, ColliderDef, ColliderShape, ComponentDef, EntityDef, EntityId,
+    AssetRef, BakedGeometry, BakedShape, ColliderDef, ColliderShape, ComponentDef, EntityDef, EntityId,
     LightDef, LightKind, Rgba, ShapeOrigin, SkyDef, TerrainDef, TransformDef,
 };
 use mge_runtime::{
@@ -295,7 +298,8 @@ fn sync_preview(
     match sync {
         Sync::None | Sync::Tiles => {}
         Sync::Transforms | Sync::Entities => {
-            let patched = std::mem::take(&mut editor.patched);
+            let patched: HashSet<EntityId> =
+                std::mem::take(&mut editor.patched).into_iter().collect();
             for entity in &editor.map().def.entities {
                 if patched.contains(&entity.id)
                     && let Some(live) = index.0.get(&entity.id)
@@ -623,23 +627,30 @@ fn draw_markers(
     editor: Res<Editor>,
     index: Res<LiveIndex>,
     transforms: Query<&GlobalTransform>,
+    mut marked: Local<(u64, Vec<(usize, Color)>)>,
     mut gizmos: Gizmos,
 ) {
     if editor.staging() {
         return;
     }
-    for entity in &editor.map().def.entities {
-        let color = match entity
-            .components
-            .iter()
-            .find_map(|component| match component {
-                ComponentDef::Light(_) => Some(Color::srgb(1.0, 0.85, 0.3)),
-                ComponentDef::Camera(_) => Some(Color::srgb(0.4, 0.7, 1.0)),
-                _ => None,
-            }) {
-            Some(color) => color,
-            None => continue,
-        };
+    let map = editor.map();
+    // the lights and cameras are looked up again only after an edit
+    if marked.0 != map.revision() {
+        let found = map.def.entities.iter().enumerate().filter_map(|(at, entity)| {
+            let color = entity
+                .components
+                .iter()
+                .find_map(|component| match component {
+                    ComponentDef::Light(_) => Some(Color::srgb(1.0, 0.85, 0.3)),
+                    ComponentDef::Camera(_) => Some(Color::srgb(0.4, 0.7, 1.0)),
+                    _ => None,
+                })?;
+            Some((at, color))
+        });
+        *marked = (map.revision(), found.collect());
+    }
+    for (at, color) in &marked.1 {
+        let (entity, color) = (&map.def.entities[*at], *color);
         let Some(transform) = index
             .0
             .get(&entity.id)
@@ -683,6 +694,10 @@ fn preview_light() -> EntityDef {
 /// Lines of the mesh colliders of an entity, in its own space.
 type MeshWires = HashMap<(Entity, usize), Vec<[Vec3; 2]>>;
 
+/// Lines of the collider a mesh gets, as a hull or not, in the space of the mesh.
+/// They outlive the entities, a map that is spawned again does not compute them anew.
+type MeshEdges = HashMap<(AssetId<Mesh>, bool), Vec<[Vec3; 2]>>;
+
 /// Triangles up to which a trimesh collider is drawn edge by edge.
 const TRIMESH_WIRE_LIMIT: usize = 30_000;
 
@@ -697,12 +712,18 @@ fn draw_colliders(
     bones: Query<(&Name, &GlobalTransform)>,
     meshes: Res<Assets<Mesh>>,
     mut wires: Local<MeshWires>,
+    mut edges_of: Local<MeshEdges>,
     mut gizmos: Gizmos,
 ) {
     if !editor.show_colliders || editor.staging() {
         return;
     }
     wires.retain(|(entity, _), _| colliders.contains(*entity));
+    edges_of.retain(|(mesh, _), _| meshes.contains(*mesh));
+    let docs: HashMap<&AssetRef, &crate::project::ColliderDoc> = (editor.project.colliders)
+        .iter()
+        .map(|doc| (&doc.path, doc))
+        .collect();
     let selected = editor.selection.and_then(|id| index.0.get(&id)).copied();
     let grabbed = editor.selected_slot();
     for (entity, transform, colliders) in &colliders {
@@ -727,12 +748,7 @@ fn draw_colliders(
             };
             match &collider.shape {
                 ColliderShape::Baked { asset } => {
-                    let Some(doc) = editor
-                        .project
-                        .colliders
-                        .iter()
-                        .find(|doc| doc.path == *asset)
-                    else {
+                    let Some(doc) = docs.get(asset).copied() else {
                         continue;
                     };
                     let offset = transform_of(&collider.offset).compute_affine();
@@ -774,9 +790,15 @@ fn draw_colliders(
                     let key = (entity, slot);
                     if !wires.contains_key(&key) {
                         let hull = matches!(collider.shape, ColliderShape::ConvexHull { .. });
-                        let Some(edges) =
-                            mesh_wires(entity, hull, &children, &parents, &nodes, &meshes)
-                        else {
+                        let Some(edges) = mesh_wires(
+                            entity,
+                            hull,
+                            &children,
+                            &parents,
+                            &nodes,
+                            &meshes,
+                            &mut edges_of,
+                        ) else {
                             continue;
                         };
                         wires.insert(key, edges);
@@ -826,6 +848,7 @@ fn mesh_wires(
     parents: &Query<&ChildOf>,
     nodes: &Query<(&Transform, Option<&Mesh3d>)>,
     meshes: &Assets<Mesh>,
+    edges_of: &mut MeshEdges,
 ) -> Option<Vec<[Vec3; 2]>> {
     let mut edges = Vec::new();
     let mut found = false;
@@ -834,11 +857,13 @@ fn mesh_wires(
             continue;
         };
         let mesh = meshes.get(&mesh3d.0)?;
-        let Some(VertexAttributeValues::Float32x3(positions)) =
-            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-        else {
-            continue;
-        };
+        let key = (mesh3d.0.id(), hull);
+        if !edges_of.contains_key(&key) {
+            let Some(own) = mesh_edges(mesh, hull) else {
+                continue;
+            };
+            edges_of.insert(key, own);
+        }
         let mut matrix = if entity == root {
             Mat4::IDENTITY
         } else {
@@ -852,31 +877,42 @@ fn mesh_wires(
                 matrix = transform.to_matrix() * matrix;
             }
         }
-        let vertices: Vec<Vec3> = positions
-            .iter()
-            .map(|position| matrix.transform_point3(Vec3::from_array(*position)))
-            .collect();
-        let flat: Vec<u32> = match mesh.indices() {
-            Some(Indices::U32(indices)) => indices.clone(),
-            Some(Indices::U16(indices)) => indices.iter().map(|index| u32::from(*index)).collect(),
-            None => (0..vertices.len() as u32).collect(),
-        };
-        let indices: Vec<[u32; 3]> = flat
-            .chunks_exact(3)
-            .map(|triangle| [triangle[0], triangle[1], triangle[2]])
-            .collect();
         found = true;
-        let geometry = if hull || indices.len() > TRIMESH_WIRE_LIMIT {
-            let Ok((points, indices)) = mge_collider::hull(&vertices) else {
-                continue;
-            };
-            BakedGeometry::Hull { points, indices }
-        } else {
-            BakedGeometry::Trimesh { vertices, indices }
+        let moved = |[from, to]: &[Vec3; 2]| {
+            [matrix.transform_point3(*from), matrix.transform_point3(*to)]
         };
-        edges.extend(mge_collider::wire_edges(&geometry));
+        edges.extend(edges_of[&key].iter().map(moved));
     }
     found.then_some(edges)
+}
+
+/// Edges of the collider one mesh gets, in its own space.
+fn mesh_edges(mesh: &Mesh, hull: bool) -> Option<Vec<[Vec3; 2]>> {
+    let Some(VertexAttributeValues::Float32x3(positions)) =
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+    else {
+        return None;
+    };
+    let vertices: Vec<Vec3> = positions.iter().map(|at| Vec3::from_array(*at)).collect();
+    let flat: Vec<u32> = match mesh.indices() {
+        Some(Indices::U32(indices)) => indices.clone(),
+        Some(Indices::U16(indices)) => indices.iter().map(|index| u32::from(*index)).collect(),
+        None => (0..vertices.len() as u32).collect(),
+    };
+    let indices: Vec<[u32; 3]> = flat
+        .chunks_exact(3)
+        .map(|triangle| [triangle[0], triangle[1], triangle[2]])
+        .collect();
+    let geometry = if hull || indices.len() > TRIMESH_WIRE_LIMIT {
+        // a mesh without a hull still counts as found, it only has no lines
+        match mge_collider::hull(&vertices) {
+            Ok((points, indices)) => BakedGeometry::Hull { points, indices },
+            Err(_) => return Some(Vec::new()),
+        }
+    } else {
+        BakedGeometry::Trimesh { vertices, indices }
+    };
+    Some(mge_collider::wire_edges(&geometry))
 }
 
 /// Stands in for the grabbed collider so the gizmo moves its offset.
