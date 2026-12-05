@@ -12,9 +12,11 @@ use crate::{
 pub fn show(ui: &mut egui::Ui, launcher: &mut Launcher, action: &mut Option<Action>) {
     ui.horizontal(|ui| {
         heading(ui, "Projects");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            theme::text_field(ui, &mut launcher.filter, "Filter", 180.0);
-        });
+        if !launcher.recent.projects.is_empty() {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                theme::text_field(ui, &mut launcher.filter, "Filter", 180.0);
+            });
+        }
     });
     ui.add_space(4.0);
     show_status(ui, &launcher.status);

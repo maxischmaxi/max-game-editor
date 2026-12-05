@@ -583,12 +583,20 @@ pub fn template_card(
 
 /// Single line of text to type into, with a hint while it is empty.
 pub fn text_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
-    ui.add(
-        egui::TextEdit::singleline(text)
-            .desired_width(width)
-            .hint_text(hint)
-            .margin(egui::Margin::symmetric(8, 5)),
-    )
+    ui.scope(|ui| {
+        // an outline keeps the field visible on the dark background
+        let widgets = &mut ui.visuals_mut().widgets;
+        widgets.inactive.bg_stroke = egui::Stroke::new(1.0, BORDER);
+        widgets.hovered.bg_stroke = egui::Stroke::new(1.0, SURFACE_ACTIVE);
+        ui.add(
+            egui::TextEdit::singleline(text)
+                .desired_width(width)
+                .hint_text(hint)
+                .background_color(SURFACE)
+                .margin(egui::Margin::symmetric(8, 5)),
+        )
+    })
+    .inner
 }
 
 /// Filled button for an action that destroys something.

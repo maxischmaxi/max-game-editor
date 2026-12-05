@@ -178,6 +178,8 @@ fn main() {
         // an empty map has nothing but the grid to show
         let entities = editor.project.maps.get(editor.active_map);
         editor.settings.show_grid = entities.is_some_and(|map| map.def.entities.len() < 2);
+        // fog would wash the picture out
+        editor.sky_effects = false;
     }
     // the window opens once the project is loaded, unless asked otherwise
     let windowed = std::env::var_os("MGE_PRELOAD").is_some_and(|mode| mode == "window");

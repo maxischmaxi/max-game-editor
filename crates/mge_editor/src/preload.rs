@@ -309,6 +309,9 @@ fn drive(
                         if let Some((focus, distance)) = terrain {
                             orbit.focus = focus;
                             orbit.distance = distance * 0.6;
+                        } else {
+                            // room for what stands in front of the middle
+                            orbit.distance *= 1.35;
                         }
                     }
                 }

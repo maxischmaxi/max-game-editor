@@ -109,6 +109,12 @@ pub fn run(start: Start) {
     if let Start::Load { path, map } = start {
         launcher.load(path, map);
     }
+    // wayland places windows itself and knows no primary monitor
+    let position = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        WindowPosition::Automatic
+    } else {
+        WindowPosition::Centered(MonitorSelection::Primary)
+    };
     App::new()
         .add_plugins((
             DefaultPlugins.set(WindowPlugin {
@@ -126,7 +132,7 @@ pub fn run(start: Start) {
                     },
                     resizable: false,
                     decorations: false,
-                    position: WindowPosition::Centered(MonitorSelection::Primary),
+                    position,
                     ..default()
                 }),
                 ..default()
