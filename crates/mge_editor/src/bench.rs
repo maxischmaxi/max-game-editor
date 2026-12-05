@@ -16,7 +16,10 @@ use mge_runtime::bench::{BenchConfig, BenchPlugin};
 
 use crate::camera::{OrbitCamera, ViewportCamera};
 use crate::state::Editor;
-use crate::ui::settings::{Category, SettingsWindow};
+use crate::ui::{
+    settings::Category,
+    windows::{Extra, Kind},
+};
 
 /// Seconds the settings window is shown before its screenshot.
 const SETTINGS_SHOT: f32 = 2.5;
@@ -68,11 +71,14 @@ fn settings_shot(
     mut commands: Commands,
     config: Res<BenchConfig>,
     time: Res<Time>,
-    mut windows: Query<(Entity, &mut Window, Ref<SettingsWindow>)>,
+    mut windows: Query<(Entity, &mut Window, Ref<Extra>)>,
     mut shown: Local<f32>,
     mut done: Local<bool>,
 ) {
-    let Ok((entity, mut window, marker)) = windows.single_mut() else {
+    let settings = windows
+        .iter_mut()
+        .find(|(_, _, marker)| marker.0 == Kind::Settings);
+    let Some((entity, mut window, marker)) = settings else {
         return;
     };
     if marker.is_added() {

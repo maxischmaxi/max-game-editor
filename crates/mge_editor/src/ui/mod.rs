@@ -3,9 +3,12 @@
 mod anim;
 mod anim_graph;
 mod assets;
+mod bones;
+mod clips;
 mod collider;
 mod color;
 mod curves;
+mod dialogs;
 mod hierarchy;
 mod import;
 mod inspector;
@@ -15,7 +18,9 @@ pub mod settings;
 mod sky;
 mod terraform;
 mod timeline;
+mod tree;
 mod viewport;
+pub mod windows;
 
 use bevy::{
     gizmos::transform_gizmo::{TransformGizmoMode, TransformGizmoSettings, TransformGizmoSpace},
@@ -32,7 +37,7 @@ use crate::{
     collider::Picked,
     recent::{Pick, ProjectDialog, Recent, display_name, relaunch},
     settings::Settings,
-    state::{Doomed, Editor, ImportPick, Leave, Rename, RenameTarget},
+    state::{Editor, ImportPick, Leave, Rename, RenameTarget},
     terraform::{MAX_RADIUS, MIN_RADIUS},
     theme,
     workspace::{self, Workspace},
@@ -117,7 +122,8 @@ pub fn plugin(app: &mut App) {
                 .chain()
                 .run_if(crate::bench::ui_shown),
         )
-        .add_plugins(settings::plugin);
+        .add_systems(windows::Pass(windows::Kind::Import), import::window)
+        .add_plugins((windows::plugin, settings::plugin, dialogs::plugin));
 }
 
 fn ui(
@@ -127,7 +133,7 @@ fn ui(
     mut gizmo: ResMut<TransformGizmoSettings>,
     keys: Res<ButtonInput<KeyCode>>,
     letters: Res<ButtonInput<Key>>,
-    settings_window: Query<&Window, With<settings::SettingsWindow>>,
+    extra: Query<&Window, With<windows::Extra>>,
     primary: Query<&Window, With<PrimaryWindow>>,
     mut themed: Local<bool>,
 ) -> Result {
@@ -140,13 +146,17 @@ fn ui(
         return Ok(());
     }
 
-    // keys typed into the settings window are not shortcuts
-    let typing_elsewhere = settings_window.iter().any(|window| window.focused);
-    editor.keyboard_free = !ctx.egui_wants_keyboard_input() && !typing_elsewhere;
+    // keys typed into another window are not shortcuts
+    let typing_elsewhere = extra.iter().any(|window| window.focused);
+    // a question in a window of its own is answered first
+    let blocked = windows::blocking(editor);
+    editor.keyboard_free = !ctx.egui_wants_keyboard_input() && !typing_elsewhere && !blocked;
     let over_color = color::take_shortcuts(ctx);
     if editor.keyboard_free {
         shortcuts(editor, &mut gizmo, &keys, &letters, over_color);
     }
+    // the lists set it again while the pointer is over them
+    editor.anim.list_keys = false;
     // drawn first so it gets escape and the click before anything below
     color::overlay(ctx);
     editor.collect_status();
@@ -158,6 +168,9 @@ fn ui(
             .layer_id(egui::LayerId::background())
             .max_rect(ctx.viewport_rect()),
     );
+    if blocked {
+        root.disable();
+    }
     egui::Panel::top("menu")
         .frame(theme::bar(theme::BG, egui::Margin::symmetric(6, 3)))
         .show_separator_line(false)
@@ -186,9 +199,10 @@ fn ui(
         .show_leaf_close_all_buttons(false)
         .show_leaf_collapse_buttons(false)
         .show_inside(&mut root, &mut Tabs { editor });
-    // wheel and clicks over or into the settings window stay out of the view
-    let away = typing_elsewhere
-        || settings_window
+    // wheel and clicks over or into another window stay out of the view
+    let away = blocked
+        || typing_elsewhere
+        || extra
             .iter()
             .any(|window| window.cursor_position().is_some())
         || primary
@@ -206,11 +220,9 @@ fn ui(
         });
     }
     viewport::overlay(ctx, editor);
-    terraform::generate_window(ctx, editor);
-    messages_window(ctx, editor);
-    confirm_dialog(ctx, editor);
-    import::dialog(ctx, editor);
-    leave_dialog(ctx, editor);
+    if blocked {
+        windows::shade(ctx);
+    }
     Ok(())
 }
 
@@ -246,6 +258,18 @@ fn status_bar(ui: &mut egui::Ui, editor: &mut Editor) {
             {
                 conversion.cancel();
             }
+        }
+
+        if let Some(export) = &editor.export {
+            theme::divider(ui);
+            let fraction = export.progress.fraction();
+            let text = format!("Exporting… {:.0}%", fraction * 100.0);
+            ui.label(egui::RichText::new(text).color(theme::TEXT_WEAK));
+            ui.add(
+                egui::ProgressBar::new(fraction)
+                    .desired_width(160.0)
+                    .desired_height(6.0),
+            );
         }
 
         // remember when the last message arrived to fade it out later
@@ -367,8 +391,8 @@ impl TabViewer for Tabs<'_> {
             Tab::ColliderSettings => collider::settings(ui, self.editor),
             Tab::LodLevels => lod::levels(ui, self.editor),
             Tab::LodSettings => lod::settings(ui, self.editor),
-            Tab::AnimBones => anim::bones(ui, self.editor),
-            Tab::AnimClips => anim::clips(ui, self.editor),
+            Tab::AnimBones => bones::ui(ui, self.editor),
+            Tab::AnimClips => clips::ui(ui, self.editor),
             Tab::AnimInspector => anim::inspector(ui, self.editor),
             Tab::AnimTimeline => timeline::timeline(ui, self.editor),
             Tab::AnimGraph => anim_graph::graph(ui, self.editor),
@@ -471,7 +495,7 @@ fn shortcuts(
             (Some('v'), _) if editor.workspace == Workspace::Animation => editor.paste_keys(),
             (Some('a'), _) if editor.workspace == Workspace::Animation => {
                 let anim = &editor.anim;
-                if !anim.machine.focus && !anim.graph {
+                if !anim.machine.focus && !anim.graph && !anim.list_keys {
                     editor.select_all_keys();
                 }
             }
@@ -527,7 +551,7 @@ fn shortcuts(
             anim.curve_keys.clear();
             anim.event = None;
         }
-        if keys.just_pressed(KeyCode::Delete) {
+        if keys.just_pressed(KeyCode::Delete) && !editor.anim.list_keys {
             let keys = match editor.anim.graph {
                 true => !editor.anim.curve_keys.is_empty(),
                 false => !editor.anim.keys.is_empty(),
@@ -545,7 +569,9 @@ fn shortcuts(
         }
         // the playhead: a frame, a key, an end
         let (left, right) = (KeyCode::ArrowLeft, KeyCode::ArrowRight);
-        if keys.just_pressed(KeyCode::ArrowDown) || (shift && keys.just_pressed(left)) {
+        if editor.anim.list_keys {
+            // the list under the pointer moves its own selection with them
+        } else if keys.just_pressed(KeyCode::ArrowDown) || (shift && keys.just_pressed(left)) {
             editor.step_key(false);
         } else if keys.just_pressed(KeyCode::ArrowUp) || (shift && keys.just_pressed(right)) {
             editor.step_key(true);
@@ -554,11 +580,11 @@ fn shortcuts(
         } else if keys.just_pressed(right) {
             editor.step_frame(1);
         }
-        if keys.just_pressed(KeyCode::Home) {
+        if keys.just_pressed(KeyCode::Home) && !editor.anim.list_keys {
             editor.anim.playing = false;
             editor.seek_clip(0.0);
         }
-        if keys.just_pressed(KeyCode::End) {
+        if keys.just_pressed(KeyCode::End) && !editor.anim.list_keys {
             let end = editor.clip().map_or(0.0, |clip| clip.duration);
             editor.anim.playing = false;
             editor.seek_clip(end);
@@ -871,129 +897,6 @@ pub(crate) fn set_snap(gizmo: &mut TransformGizmoSettings, settings: &Settings, 
     gizmo.snap_translate = snap.then_some(settings.snap_translate);
     gizmo.snap_rotate = snap.then_some(settings.snap_rotate.to_radians());
     gizmo.snap_scale = snap.then_some(settings.snap_scale);
-}
-
-/// Asks what to do with unsaved changes before the project is left.
-/// Log of everything the status bar showed, with text that can be selected and copied.
-fn messages_window(ctx: &egui::Context, editor: &mut Editor) {
-    if !editor.show_messages {
-        return;
-    }
-    let mut open = true;
-    egui::Window::new("Messages")
-        .open(&mut open)
-        .default_size([560.0, 320.0])
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let all = editor
-                    .messages
-                    .iter()
-                    .map(|message| message.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let enabled = !editor.messages.is_empty();
-                let copy =
-                    egui::Button::new(theme::with_icon(theme::icon::COPY, "Copy All", theme::TEXT));
-                if ui.add_enabled(enabled, copy).clicked() {
-                    ui.ctx().copy_text(all);
-                }
-                let clear =
-                    egui::Button::new(theme::with_icon(theme::icon::TRASH, "Clear", theme::TEXT));
-                if ui.add_enabled(enabled, clear).clicked() {
-                    editor.messages.clear();
-                }
-            });
-            ui.separator();
-            if editor.messages.is_empty() {
-                ui.weak("No messages");
-            }
-            egui::ScrollArea::vertical()
-                .auto_shrink(false)
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    for (index, message) in editor.messages.iter().enumerate() {
-                        ui.push_id(index, |ui| {
-                            ui.horizontal_top(|ui| {
-                                if theme::icon_button(ui, theme::icon::COPY, "Copy").clicked() {
-                                    ui.ctx().copy_text(message.text.clone());
-                                }
-                                let color = if message.error {
-                                    theme::DANGER
-                                } else {
-                                    theme::TEXT
-                                };
-                                let text = egui::RichText::new(&message.text).color(color);
-                                ui.add(egui::Label::new(text).wrap().selectable(true));
-                            });
-                        });
-                    }
-                });
-        });
-    editor.show_messages = open;
-}
-
-/// Asks before something is deleted from disk.
-fn confirm_dialog(ctx: &egui::Context, editor: &mut Editor) {
-    let Some(doomed) = editor.confirm.clone() else {
-        return;
-    };
-    let Some(name) = editor.doomed_name(&doomed) else {
-        editor.confirm = None;
-        return;
-    };
-    let detail = match doomed {
-        Doomed::Material(_) => "Meshes and sprites using it fall back to the default material.",
-        Doomed::Prefab(_) => "Its file is removed from the project.",
-        Doomed::File(_) => "The file is removed from the project folder.",
-        Doomed::Paths(_) => "Their files are removed from the project folder.",
-    };
-    let response = egui::Modal::new("confirm".into()).show(ctx, |ui| {
-        ui.set_width(340.0);
-        ui.label(theme::strong(format!("Delete {name}?")));
-        ui.add_space(2.0);
-        ui.weak(format!("{detail} This cannot be undone."));
-        ui.add_space(14.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if theme::danger_button(ui, theme::icon::TRASH, "Delete").clicked() {
-                editor.confirm = None;
-                editor.delete_doomed(doomed.clone());
-            }
-            if ui.button("Cancel").clicked() {
-                editor.confirm = None;
-            }
-        });
-    });
-    if response.should_close() {
-        editor.confirm = None;
-    }
-}
-
-fn leave_dialog(ctx: &egui::Context, editor: &mut Editor) {
-    if editor.leave.is_none() || editor.leave_confirmed || !editor.project.is_dirty() {
-        return;
-    }
-    egui::Modal::new("leave".into()).show(ctx, |ui| {
-        ui.set_width(320.0);
-        ui.label(theme::strong("Unsaved changes"));
-        ui.add_space(2.0);
-        ui.weak("The project has changes that are not saved yet.");
-        ui.add_space(14.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if theme::primary_button(ui, theme::icon::FLOPPY_DISK, "Save").clicked() {
-                editor.save();
-                // a failed save keeps the project open
-                if editor.project.is_dirty() {
-                    editor.leave = None;
-                }
-            }
-            if ui.button("Discard").clicked() {
-                editor.leave_confirmed = true;
-            }
-            if ui.button("Cancel").clicked() {
-                editor.leave = None;
-            }
-        });
-    });
 }
 
 /// Folder dialog, window close button and the actual leaving.
@@ -1494,8 +1397,8 @@ mod tests {
         let found = clashes(&ctx, |ui| {
             ui.horizontal(|ui| anim::toolbar(ui, &mut editor, &mut gizmo));
             ui.columns(3, |columns| {
-                columns[0].push_id("bones", |ui| anim::bones(ui, &mut editor));
-                columns[1].push_id("clips", |ui| anim::clips(ui, &mut editor));
+                columns[0].push_id("bones", |ui| bones::ui(ui, &mut editor));
+                columns[1].push_id("clips", |ui| clips::ui(ui, &mut editor));
                 columns[2].push_id("inspector", |ui| anim::inspector(ui, &mut editor));
             });
             ui.push_id("timeline", |ui| timeline::timeline(ui, &mut editor));

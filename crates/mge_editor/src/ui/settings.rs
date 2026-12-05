@@ -1,14 +1,8 @@
 //! Window of its own with the preferences of the editor, laid out like the asset browser.
 
-use bevy::{
-    camera::{RenderTarget, visibility::RenderLayers},
-    ecs::schedule::ScheduleLabel,
-    gizmos::transform_gizmo::TransformGizmoSettings,
-    prelude::*,
-    window::{WindowCloseRequested, WindowRef, WindowResizeConstraints, WindowResolution},
-};
+use bevy::{gizmos::transform_gizmo::TransformGizmoSettings, prelude::*};
 use bevy_egui::{
-    EguiContext, EguiSchedule,
+    EguiContext,
     egui::{self, Rect, Sense, pos2, vec2},
 };
 
@@ -24,7 +18,10 @@ use crate::{
     theme::{self, icon},
 };
 
-use super::assets::part;
+use super::{
+    assets::part,
+    windows::{self, Canvas, Kind, Pass},
+};
 
 const SIDE: f32 = 216.0;
 /// Sidebar with icons only.
@@ -800,112 +797,21 @@ fn search(query: &str) -> Vec<Shown> {
         .collect()
 }
 
-/// Egui pass of the settings window.
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
-pub struct SettingsPass;
-
-/// The operating system window the settings are shown in.
-#[derive(Component)]
-pub struct SettingsWindow;
-
-#[derive(Component)]
-struct SettingsCamera;
-
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, open_or_close)
-        .add_systems(SettingsPass, ui);
-}
-
-/// Follows `show_settings` with a window of its own.
-fn open_or_close(
-    mut commands: Commands,
-    mut editor: ResMut<Editor>,
-    windows: Query<Entity, With<SettingsWindow>>,
-    cameras: Query<Entity, With<SettingsCamera>>,
-    mut closed: MessageReader<WindowCloseRequested>,
-) {
-    if closed.read().any(|close| windows.contains(close.window)) {
-        editor.show_settings = false;
-    }
-    let open = windows.iter().next();
-    match (editor.show_settings, open) {
-        (true, None) => {
-            let window = commands
-                .spawn((
-                    SettingsWindow,
-                    Window {
-                        title: "Settings".to_owned(),
-                        // lets window managers pick it out, e.g. to float it
-                        name: Some("mge-settings".to_owned()),
-                        resolution: WindowResolution::new(900, 600),
-                        resize_constraints: WindowResizeConstraints {
-                            min_width: 380.0,
-                            min_height: 300.0,
-                            ..default()
-                        },
-                        ..default()
-                    },
-                ))
-                .id();
-            commands.spawn((
-                SettingsCamera,
-                Camera2d,
-                RenderLayers::none(),
-                Camera {
-                    clear_color: ClearColorConfig::Custom(Color::srgb_u8(
-                        theme::BG.r(),
-                        theme::BG.g(),
-                        theme::BG.b(),
-                    )),
-                    ..default()
-                },
-                RenderTarget::Window(WindowRef::Entity(window)),
-                EguiSchedule::new(SettingsPass),
-            ));
-            editor.settings_view.focus_search = true;
-        }
-        (false, Some(window)) => {
-            commands.entity(window).despawn();
-            for camera in &cameras {
-                commands.entity(camera).despawn();
-            }
-        }
-        _ => {}
-    }
+    app.add_systems(Pass(Kind::Settings), ui);
 }
 
 fn ui(
-    mut contexts: Query<(Entity, &mut EguiContext), With<SettingsCamera>>,
+    mut canvases: Query<(&mut Canvas, &mut EguiContext)>,
     mut editor: ResMut<Editor>,
     mut gizmo: ResMut<TransformGizmoSettings>,
-    mut themed: Local<Option<Entity>>,
 ) {
-    let Ok((camera, mut context)) = contexts.single_mut() else {
-        return;
-    };
-    let ctx = context.get_mut().clone();
-    // every new window brings a new context
-    if *themed != Some(camera) {
-        theme::apply(&ctx);
-        *themed = Some(camera);
-        // new fonts are only bound from the next pass on
-        return;
-    }
     let editor = &mut *editor;
     let before = editor.settings.clone();
-    let mut root = egui::Ui::new(
-        ctx.clone(),
-        "settings root".into(),
-        egui::UiBuilder::new()
-            .layer_id(egui::LayerId::background())
-            .max_rect(ctx.viewport_rect()),
-    );
     let mut close = false;
-    egui::CentralPanel::default()
-        .frame(theme::bar(theme::BG, egui::Margin::ZERO))
-        .show(&mut root, |ui| {
-            close = body(ui, &mut editor.settings, &mut editor.settings_view);
-        });
+    windows::show(Kind::Settings, &mut canvases, 0, |ui| {
+        close = body(ui, &mut editor.settings, &mut editor.settings_view);
+    });
     if close {
         editor.show_settings = false;
     }

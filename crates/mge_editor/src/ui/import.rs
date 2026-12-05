@@ -1,12 +1,15 @@
-//! Dialog that shows what an import is going to do.
+//! Window that shows what an import is going to do.
 
-use bevy_egui::egui;
+use bevy::prelude::*;
+use bevy_egui::{EguiContext, egui};
 
 use crate::{
     import_plan::{Item, Kind, Plan, Step},
     state::Editor,
     theme::{self, icon},
 };
+
+use super::windows::{self, Canvas};
 
 fn kind_label(item: &Item) -> &'static str {
     match (item.role, item.kind) {
@@ -141,15 +144,18 @@ pub(super) fn body(ui: &mut egui::Ui, plan: &mut Plan) {
     }
 }
 
-pub(super) fn dialog(ctx: &egui::Context, editor: &mut Editor) {
+/// Window that asks before an import runs.
+pub(super) fn window(
+    mut canvases: Query<(&mut Canvas, &mut EguiContext)>,
+    mut editor: ResMut<Editor>,
+) {
+    let editor = &mut *editor;
     let Some(mut plan) = editor.import_plan.take() else {
         return;
     };
     let mut keep = true;
     let mut run = false;
-    let area = ctx.content_rect();
-    let response = egui::Modal::new("import".into()).show(ctx, |ui| {
-        ui.set_width((area.width() - 80.0).clamp(320.0, 1100.0));
+    windows::show(windows::Kind::Import, &mut canvases, 16, |ui| {
         ui.label(theme::strong("Import"));
         ui.weak(format!(
             "{} of {} files are imported into {}. Untick what you do not want.",
@@ -164,9 +170,11 @@ pub(super) fn dialog(ctx: &egui::Context, editor: &mut Editor) {
             );
         }
         ui.add_space(10.0);
+        // the buttons keep their place at the bottom
+        let footer = theme::CONTROL + 14.0;
         egui::ScrollArea::both()
-            .max_height((area.height() - 220.0).max(120.0))
-            .auto_shrink([false, true])
+            .max_height((ui.available_height() - footer).max(40.0))
+            .auto_shrink(false)
             .show(ui, |ui| body(ui, &mut plan));
         ui.add_space(14.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -181,10 +189,10 @@ pub(super) fn dialog(ctx: &egui::Context, editor: &mut Editor) {
                 keep = false;
             }
         });
+        if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            keep = false;
+        }
     });
-    if response.should_close() {
-        keep = false;
-    }
     if run {
         crate::import::run(editor, &plan);
     } else if keep {

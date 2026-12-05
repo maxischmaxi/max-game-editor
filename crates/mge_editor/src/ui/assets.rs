@@ -1091,7 +1091,7 @@ fn run(editor: &mut Editor, action: Action) {
 }
 
 /// Hands a file or folder to the program the system opens it with.
-fn open(editor: &mut Editor, path: &std::path::Path) {
+pub(super) fn open(editor: &mut Editor, path: &std::path::Path) {
     let program = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(target_os = "windows") {

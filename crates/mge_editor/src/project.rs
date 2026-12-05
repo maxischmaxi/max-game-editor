@@ -1687,6 +1687,21 @@ impl Project {
             }
             None => "assets/anims".to_owned(),
         };
+        def.model = model.cloned();
+        self.store_clip(&folder, name, def)
+    }
+
+    /// Index of a copy of the clip at `path`, written next to it.
+    pub fn copy_clip(&mut self, path: &AssetRef) -> Result<usize> {
+        let index = self.clip(path)?;
+        let def = self.clips[index].def.clone();
+        let (folder, file) = path.as_str().rsplit_once('/').unwrap_or(("", path.as_str()));
+        let name = file.strip_suffix(CLIP_EXTENSION).unwrap_or(file);
+        self.store_clip(folder, name, def)
+    }
+
+    /// Index of `def`, written into `folder` to a file named `name` no other one has.
+    fn store_clip(&mut self, folder: &str, name: &str, def: AnimClipDef) -> Result<usize> {
         let taken = |path: &str| {
             self.root.join(path).exists() || self.clips.iter().any(|doc| doc.path.as_str() == path)
         };
@@ -1696,7 +1711,6 @@ impl Project {
             count += 1;
             path = format!("{folder}/{name}_{count}{CLIP_EXTENSION}");
         }
-        def.model = model.cloned();
         let file = self.root.join(&path);
         write(&file, def.to_ron()?)?;
         let mut doc = ClipDoc::new(AssetRef::new(path), def, false);

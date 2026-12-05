@@ -158,14 +158,7 @@ pub fn tools(ui: &mut egui::Ui, editor: &mut Editor) {
         ))
         .color(theme::TEXT_WEAK),
     );
-    ui.add_space(4.0);
-    if ui
-        .button("Generate…")
-        .on_hover_text("Fill the terrain with hills, mountains or an island")
-        .clicked()
-    {
-        editor.terraform.show_generate = true;
-    }
+    generate_section(ui, editor);
 
     theme::section(ui, "Heightmap");
     grid(ui, "heightmap", |ui| {
@@ -664,21 +657,14 @@ const LANDSCAPES: [(&str, Landscape); 4] = [
 ];
 
 /// Settings for filling the whole terrain at once.
-pub fn generate_window(ctx: &egui::Context, editor: &mut Editor) {
-    if !editor.terraform.show_generate {
-        return;
-    }
-    if editor.terrain().is_none() {
-        editor.terraform.show_generate = false;
-        return;
-    }
-    let mut open = true;
+fn generate_section(ui: &mut egui::Ui, editor: &mut Editor) {
     let mut run = false;
-    egui::Window::new("Generate terrain")
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .show(ctx, |ui| {
+    theme::fold(
+        ui,
+        "terrain generate",
+        "Generate",
+        |_| {},
+        |ui| {
             let settings = &mut editor.terraform.generate;
             grid(ui, "generate", |ui| {
                 row(ui, "landscape", |ui| {
@@ -744,7 +730,8 @@ pub fn generate_window(ctx: &egui::Context, editor: &mut Editor) {
             );
             ui.add_space(6.0);
             run = theme::primary_button(ui, theme::icon::PLUS, "Generate").clicked();
-        });
+        },
+    );
     if run {
         let settings = editor.terraform.generate;
         editor.edit_terrain(|field| generate(field, &settings));
@@ -752,5 +739,4 @@ pub fn generate_window(ctx: &egui::Context, editor: &mut Editor) {
         editor.terraform.cursor = None;
         editor.focus_requested = true;
     }
-    editor.terraform.show_generate = open;
 }

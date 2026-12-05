@@ -159,7 +159,6 @@ pub struct Terraform {
     /// Steepest slope in degrees the erode tool leaves alone.
     pub talus: f32,
     pub generate: GenerateSettings,
-    pub show_generate: bool,
     /// Sizes a new terrain is created with.
     pub new_terrain: TerrainDef,
     /// Heights black and white of a heightmap stand for.
@@ -181,7 +180,6 @@ impl Default for Terraform {
             noise_scale: 12.0,
             talus: 35.0,
             generate: GenerateSettings::default(),
-            show_generate: false,
             new_terrain: TerrainDef::default(),
             height_low: 0.0,
             height_high: 100.0,

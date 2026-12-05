@@ -1,5 +1,7 @@
 //! Animation workspace: a model on a stage, its bones and the clip that plays on it.
 
+use std::collections::HashSet;
+
 use bevy::{
     asset::LoadState,
     camera::primitives::Aabb,
@@ -114,7 +116,37 @@ pub struct AnimState {
     pub key_drag: bool,
     /// Escape was pressed during such a drag, the dopesheet takes it back.
     pub cancel_drag: bool,
+    pub clip_list: ClipList,
+    pub bone_list: BoneList,
+    /// The pointer is over a list that takes the arrows and delete itself.
+    pub list_keys: bool,
     bounds: Option<(Vec3, Vec3)>,
+}
+
+/// What the tab with the clips remembers.
+#[derive(Default)]
+pub struct ClipList {
+    pub query: String,
+    pub focus_search: bool,
+    /// Paths of the picked clips.
+    pub picked: Vec<String>,
+    /// Where a range picked with shift starts.
+    pub anchor: Option<String>,
+    /// Folded folders.
+    pub closed: HashSet<String>,
+    /// The open clip the list last followed.
+    pub seen: Option<String>,
+}
+
+/// What the tab with the bones remembers.
+#[derive(Default)]
+pub struct BoneList {
+    pub query: String,
+    pub focus_search: bool,
+    /// Names of the folded bones.
+    pub closed: HashSet<String>,
+    /// The selection the list last scrolled to.
+    pub seen: Option<usize>,
 }
 
 impl Default for AnimState {
@@ -154,6 +186,9 @@ impl Default for AnimState {
             track_filter: String::new(),
             key_drag: false,
             cancel_drag: false,
+            clip_list: ClipList::default(),
+            bone_list: BoneList::default(),
+            list_keys: false,
             bounds: None,
         }
     }
@@ -1188,6 +1223,20 @@ impl Editor {
             Ok(index) => self.show_clip(index),
             Err(error) => self.status = format!("could not make a clip: {error}"),
         }
+    }
+
+    /// Copies a clip next to itself and opens the copy.
+    pub fn duplicate_clip(&mut self, path: &AssetRef) {
+        match self.project.copy_clip(path) {
+            Ok(index) => self.show_clip(index),
+            Err(error) => self.status = format!("could not copy {}: {error}", path.as_str()),
+        }
+    }
+
+    /// Takes the track of a bone out of the open clip.
+    pub fn delete_track(&mut self, bone: &str) {
+        self.edit_clip(false, |clip| clip.tracks.retain(|track| track.bone != bone));
+        self.prune_keys();
     }
 
     fn enter_animation(&mut self) {

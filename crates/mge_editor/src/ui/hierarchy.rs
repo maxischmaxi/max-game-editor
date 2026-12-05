@@ -2,10 +2,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use bevy_egui::egui::{self, Color32, Rect, Sense, pos2, vec2};
+use bevy_egui::egui::{self, Rect, Sense, pos2, vec2};
 use mge_format::{AssetRef, ComponentDef, EntityDef, EntityId};
 
-use super::assets::part;
+use super::{
+    assets::part,
+    tree::{self, GAP, INDENT, PITCH, ROW},
+};
 use crate::{
     browse::Fuzzy,
     state::{Editor, Rename, RenameTarget},
@@ -15,11 +18,6 @@ use crate::{
 /// Entities dragged inside the tree.
 struct Moved(Vec<EntityId>);
 
-const ROW: f32 = theme::CONTROL;
-/// Space between two rows.
-const GAP: f32 = 1.0;
-const PITCH: f32 = ROW + GAP;
-const INDENT: f32 = 14.0;
 /// Near the edges a drag scrolls the tree.
 const EDGE: f32 = 24.0;
 
@@ -44,6 +42,8 @@ struct Row {
     name: String,
     icon: &'static str,
     children: bool,
+    /// It has colliders, they are rows below it.
+    colliders: bool,
     open: bool,
     instance: Option<AssetRef>,
     /// Names of the entities above it, only filled while searching.
@@ -64,6 +64,13 @@ enum Line {
     },
 }
 
+impl Row {
+    /// Something is below it that can be folded away.
+    fn folds(&self) -> bool {
+        self.children || self.colliders
+    }
+}
+
 impl Line {
     fn row(&self) -> Option<&Row> {
         match self {
@@ -82,15 +89,18 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         editor.outline.seen = editor.selection;
         unfold_above(editor);
     }
+    // a collider grabbed in the viewport has to have its row
+    if editor.selected_collider().is_some()
+        && let Some(id) = editor.selection
+    {
+        editor.outline.closed.remove(&id);
+        editor.outline.parts.insert(id);
+    }
 
     toolbar(ui, editor);
     ui.add_space(4.0);
-    let mut rest = ui.available_rect_before_wrap();
-    if !rest.height().is_finite() {
-        rest.set_height(480.0);
-    }
-    let footer = Rect::from_min_max(pos2(rest.left(), rest.bottom() - ROW), rest.max);
-    let body = Rect::from_min_max(rest.min, pos2(rest.right(), footer.top() - 4.0));
+    let rest = ui.available_rect_before_wrap();
+    let (body, footer) = tree::areas(ui);
 
     let mut fuzzy = Fuzzy::new(&editor.outline.query);
     let lines = lines(editor, &mut fuzzy);
@@ -111,7 +121,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         keys(ui, editor, &mut pass, &lines);
     }
     part(ui, body, |ui| tree(ui, editor, &mut pass, &lines, reveal));
-    part(ui, footer, |ui| status(ui, editor, &pass));
+    part(ui, footer, |ui| tree::status(ui, status(editor, &pass)));
     ui.allocate_rect(rest, Sense::hover());
 
     if back.clicked() {
@@ -152,27 +162,21 @@ fn unfold_above(editor: &mut Editor) {
 
 fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let buttons = 3.0 * (theme::CONTROL + 4.0) + 24.0;
-        let width = (ui.available_width() - buttons).max(60.0);
-        let field = ui.add(
-            egui::TextEdit::singleline(&mut editor.outline.query)
-                .id(egui::Id::new("entity search"))
-                .desired_width(width)
-                .hint_text("Search entities"),
+        let outline = &mut editor.outline;
+        tree::search(
+            ui,
+            "entity search",
+            "Search entities",
+            3,
+            &mut outline.query,
+            &mut outline.focus_search,
         );
-        if std::mem::take(&mut editor.outline.focus_search) {
-            field.request_focus();
-        }
-        if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-            editor.outline.query.clear();
-        }
         let plus = egui::RichText::new(icon::PLUS).font(theme::icon_font(15.0));
         ui.menu_button(plus, |ui| super::add_menu(ui, editor, None))
             .response
             .on_hover_text("Add an entity");
         if theme::icon_button(ui, icon::CARET_DOUBLE_DOWN, "Unfold everything").clicked() {
-            editor.outline.closed.clear();
+            unfold_all(editor);
         }
         if theme::icon_button(ui, icon::CARET_DOUBLE_UP, "Fold everything").clicked() {
             fold_all(editor);
@@ -189,11 +193,29 @@ fn fold_all(editor: &mut Editor) {
         .filter_map(|entity| entity.parent)
         .collect();
     editor.outline.closed = parents.into_iter().collect();
+    editor.outline.parts.clear();
+    editor.sub_selection = None;
+}
+
+fn unfold_all(editor: &mut Editor) {
+    let entities = &editor.map().def.entities;
+    let parts: Vec<EntityId> = entities
+        .iter()
+        .filter(|entity| has_collider(entity))
+        .map(|entity| entity.id)
+        .collect();
+    editor.outline.closed.clear();
+    editor.outline.parts = parts.into_iter().collect();
+}
+
+fn has_collider(entity: &EntityDef) -> bool {
+    let mut components = entity.components.iter();
+    components.any(|component| matches!(component, ComponentDef::Collider { .. }))
 }
 
 fn fold_items(ui: &mut egui::Ui, editor: &mut Editor) {
     if theme::menu_item(ui, icon::CARET_DOUBLE_DOWN, "Unfold Everything") {
-        editor.outline.closed.clear();
+        unfold_all(editor);
     }
     if theme::menu_item(ui, icon::CARET_DOUBLE_UP, "Fold Everything") {
         fold_all(editor);
@@ -211,6 +233,12 @@ fn lines(editor: &Editor, fuzzy: &mut Fuzzy) -> Vec<Line> {
         let parent = entity.parent.filter(|parent| known.contains_key(parent));
         children.entry(parent).or_default().push(entity);
     }
+    let outline = &editor.outline;
+    // colliders alone start folded, children start unfolded
+    let open = |entity: &EntityDef| match children.contains_key(&Some(entity.id)) {
+        true => !outline.closed.contains(&entity.id),
+        false => outline.parts.contains(&entity.id),
+    };
     let row = |entity: &EntityDef, depth: usize| Row {
         id: entity.id,
         depth,
@@ -218,7 +246,8 @@ fn lines(editor: &Editor, fuzzy: &mut Fuzzy) -> Vec<Line> {
         name: entity.name.clone(),
         icon: entity_icon(entity),
         children: children.contains_key(&Some(entity.id)),
-        open: !editor.outline.closed.contains(&entity.id),
+        colliders: has_collider(entity),
+        open: open(entity),
         instance: entity
             .components
             .iter()
@@ -270,9 +299,8 @@ fn lines(editor: &Editor, fuzzy: &mut Fuzzy) -> Vec<Line> {
         let row = row(entity, depth);
         let open = row.open;
         lines.push(Line::Entity(row));
-        // an unfolded parent keeps them, so they do not come and go with the selection
-        let parent = open && children.contains_key(&Some(entity.id));
-        if editor.selection == Some(entity.id) || parent {
+        // they are folded like children, so they do not come and go with the selection
+        if open {
             let colliders = entity
                 .components
                 .iter()
@@ -306,27 +334,12 @@ fn keys(ui: &mut egui::Ui, editor: &mut Editor, pass: &mut Pass, lines: &[Line])
     if pass.order.is_empty() {
         return;
     }
-    let last = pass.order.len() as isize - 1;
     let at = editor
         .selection
         .and_then(|selection| pass.order.iter().position(|id| *id == selection));
-    let step = [
-        (egui::Key::ArrowDown, 1),
-        (egui::Key::ArrowUp, -1),
-        (egui::Key::PageDown, 12),
-        (egui::Key::PageUp, -12),
-        (egui::Key::End, isize::MAX / 2),
-        (egui::Key::Home, isize::MIN / 2),
-    ]
-    .into_iter()
-    .find(|(key, _)| pressed(*key));
-    if let Some((_, step)) = step {
-        let next = match at {
-            Some(at) => (at as isize + step).clamp(0, last),
-            None if step > 0 => 0,
-            None => last,
-        };
-        pick(editor, pass.order[next as usize], false, shift, &pass.order);
+    if let Some(step) = tree::step(ui) {
+        let next = tree::stepped(at, step, pass.order.len());
+        pick(editor, pass.order[next], false, shift, &pass.order);
     }
     let row = editor.selection.and_then(|selection| {
         lines
@@ -337,12 +350,13 @@ fn keys(ui: &mut egui::Ui, editor: &mut Editor, pass: &mut Pass, lines: &[Line])
     if let Some(row) = row
         && !pass.searching
     {
-        if pressed(egui::Key::ArrowRight) && row.children {
-            editor.outline.closed.remove(&row.id);
+        let (id, folds, open) = (row.id, row.folds(), row.open);
+        if pressed(egui::Key::ArrowRight) && folds {
+            fold(editor, &[id], false);
         }
         if pressed(egui::Key::ArrowLeft) {
-            if row.children && row.open {
-                editor.outline.closed.insert(row.id);
+            if folds && open {
+                fold(editor, &[id], true);
             } else if let Some(parent) = row.parent {
                 pick(editor, parent, false, false, &pass.order);
             }
@@ -412,14 +426,6 @@ fn tree(ui: &mut egui::Ui, editor: &mut Editor, pass: &mut Pass, lines: &[Line],
         .auto_shrink(false)
         .show_viewport(ui, |ui, viewport| {
             let width = ui.available_width();
-            let origin = ui.cursor().min;
-            let place = |index: usize| {
-                Rect::from_min_size(origin + vec2(0.0, index as f32 * PITCH), vec2(width, ROW))
-            };
-            ui.allocate_rect(
-                Rect::from_min_size(origin, vec2(width, lines.len() as f32 * PITCH)),
-                Sense::hover(),
-            );
             let index_of = |id: EntityId| {
                 lines
                     .iter()
@@ -433,14 +439,10 @@ fn tree(ui: &mut egui::Ui, editor: &mut Editor, pass: &mut Pass, lines: &[Line],
             let shown = reveal
                 .then(|| editor.selection.and_then(index_of))
                 .flatten();
-            if let Some(index) = renaming.or(shown) {
-                ui.scroll_to_rect(place(index), None);
-            }
-            let first = (viewport.min.y / PITCH).floor().max(0.0) as usize;
-            let last = ((viewport.max.y / PITCH).ceil().max(0.0) as usize).min(lines.len());
-            for (index, line) in lines.iter().enumerate().take(last).skip(first) {
-                match line {
-                    Line::Entity(row) => entry(ui, editor, pass, row, place(index)),
+            let reveal = renaming.or(shown);
+            let origin = tree::rows(ui, viewport, lines.len(), reveal, |ui, index, rect| {
+                match &lines[index] {
+                    Line::Entity(row) => entry(ui, editor, pass, row, rect),
                     Line::Collider {
                         owner,
                         index: component,
@@ -450,20 +452,22 @@ fn tree(ui: &mut egui::Ui, editor: &mut Editor, pass: &mut Pass, lines: &[Line],
                         let name = format!("Collider {}", number + 1);
                         let grabbed = editor.selection == Some(*owner)
                             && editor.sub_selection == Some(*component);
-                        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place(index)));
-                        ui.push_id(("collider", owner.0, *component), |ui| {
-                            let row =
-                                theme::list_row(ui, grabbed, *depth + 1, icon::BOUNDING_BOX, &name);
-                            if row.clicked() {
-                                if editor.selection != Some(*owner) {
-                                    editor.select(Some(*owner));
-                                }
-                                editor.sub_selection = Some(*component);
-                            }
-                        });
+                        let look = tree::Look {
+                            depth: *depth,
+                            icon: icon::BOUNDING_BOX,
+                            name: &name,
+                            selected: grabbed,
+                            ..Default::default()
+                        };
+                        let salt = ("collider", owner.0, *component);
+                        let row = tree::row(ui, rect, salt, &look, Sense::click()).row;
+                        if row.clicked() || row.secondary_clicked() {
+                            grab(editor, *owner, *component);
+                        }
+                        row.context_menu(|ui| collider_menu(ui, editor, *owner, *component));
                     }
                 }
-            }
+            });
             if let Some(ids) = moving.filter(|_| !pass.searching) {
                 drop_on(ui, editor, lines, &ids, view, origin, width);
             }
@@ -597,39 +601,6 @@ fn drop_on(
     }
 }
 
-/// The name with the letters the search hit set apart.
-fn name_job(row: &Row, selected: bool) -> egui::text::LayoutJob {
-    let format = |color, size| egui::TextFormat {
-        font_id: egui::FontId::proportional(size),
-        color,
-        valign: egui::Align::Center,
-        ..Default::default()
-    };
-    let plain = if selected {
-        theme::TEXT_STRONG
-    } else {
-        theme::TEXT
-    };
-    let mut job = egui::text::LayoutJob::default();
-    let mut run = String::new();
-    let mut lit = false;
-    for (at, letter) in row.name.chars().enumerate() {
-        let hit = row.hits.binary_search(&at).is_ok();
-        if hit != lit && !run.is_empty() {
-            let color = if lit { theme::ACCENT_HOVER } else { plain };
-            job.append(&std::mem::take(&mut run), 0.0, format(color, 13.0));
-        }
-        lit = hit;
-        run.push(letter);
-    }
-    let color = if lit { theme::ACCENT_HOVER } else { plain };
-    job.append(&run, 0.0, format(color, 13.0));
-    if !row.path.is_empty() {
-        job.append(&row.path, 10.0, format(theme::TEXT_WEAK, 11.5));
-    }
-    job
-}
-
 fn entry(ui: &mut egui::Ui, editor: &mut Editor, pass: &mut Pass, row: &Row, rect: Rect) {
     let here = |target: &RenameTarget| *target == RenameTarget::Entity(row.id);
     if pass
@@ -648,73 +619,28 @@ fn entry(ui: &mut egui::Ui, editor: &mut Editor, pass: &mut Pass, row: &Row, rec
         );
         return;
     }
-    let id = ui.id().with(("row", row.id.0));
-    let response = ui.interact(rect, id, Sense::click_and_drag());
     let selected = pass.chosen.contains(&row.id);
-    let hover = ui
-        .ctx()
-        .animate_bool_with_time(id, response.hovered(), 0.08);
-    let fill = if selected {
-        theme::ACCENT_SOFT
-    } else {
-        Color32::TRANSPARENT.lerp_to_gamma(theme::SURFACE, hover)
+    let look = tree::Look {
+        depth: row.depth,
+        icon: row.icon,
+        name: &row.name,
+        hits: &row.hits,
+        note: &row.path,
+        selected,
+        open: (row.folds() && !pass.searching).then_some(row.open),
+        ..Default::default()
     };
-    let painter = ui.painter().clone();
-    painter.rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), fill);
-
-    let left = rect.left() + 6.0 + row.depth as f32 * INDENT;
-    let middle = rect.center().y;
-    if row.children && !pass.searching {
-        let caret = Rect::from_center_size(pos2(left + 7.0, middle), vec2(16.0, ROW));
-        // registered after the row, so it gets the click
-        let caret_hit = ui.interact(caret, ui.id().with(("fold", row.id.0)), Sense::click());
-        let symbol = if row.open {
-            icon::CARET_DOWN
+    let hit = tree::row(ui, rect, row.id.0, &look, Sense::click_and_drag());
+    let response = hit.row;
+    if hit.fold {
+        // with alt everything below folds along
+        let below: Vec<EntityId> = if ui.input(|input| input.modifiers.alt) {
+            editor.subtrees(&[row.id]).into_iter().collect()
         } else {
-            icon::CARET_RIGHT
+            vec![row.id]
         };
-        let color = if caret_hit.hovered() {
-            theme::TEXT
-        } else {
-            theme::TEXT_WEAK
-        };
-        painter.text(
-            caret.center(),
-            egui::Align2::CENTER_CENTER,
-            symbol,
-            theme::icon_font(11.0),
-            color,
-        );
-        if caret_hit.clicked() {
-            let below: Vec<EntityId> = if ui.input(|input| input.modifiers.alt) {
-                editor.subtrees(&[row.id]).into_iter().collect()
-            } else {
-                vec![row.id]
-            };
-            fold(editor, &below, row.open);
-        }
+        fold(editor, &below, row.open);
     }
-    let tint = if selected {
-        theme::ACCENT_HOVER
-    } else {
-        theme::TEXT_WEAK
-    };
-    painter.text(
-        pos2(left + 25.0, middle),
-        egui::Align2::CENTER_CENTER,
-        row.icon,
-        theme::icon_font(15.0),
-        tint,
-    );
-    let text = left + 38.0;
-    let mut job = name_job(row, selected);
-    job.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - 6.0 - text).max(0.0));
-    let galley = painter.layout_job(job);
-    painter.galley(
-        pos2(text, middle - galley.size().y / 2.0),
-        galley,
-        theme::TEXT,
-    );
 
     if response.clicked() {
         let (toggle, range) = ui.input(|input| (input.modifiers.command, input.modifiers.shift));
@@ -755,13 +681,57 @@ fn entry(ui: &mut egui::Ui, editor: &mut Editor, pass: &mut Pass, row: &Row, rec
     response.context_menu(|ui| row_menu(ui, editor, pass, row));
 }
 
+/// Selects a collider of an entity.
+fn grab(editor: &mut Editor, owner: EntityId, component: usize) {
+    if editor.selection != Some(owner) {
+        editor.select(Some(owner));
+    }
+    editor.sub_selection = Some(component);
+}
+
+fn collider_menu(ui: &mut egui::Ui, editor: &mut Editor, owner: EntityId, component: usize) {
+    if theme::menu_item(ui, icon::CROSSHAIR, "Focus") {
+        grab(editor, owner, component);
+        editor.focus_requested = true;
+    }
+    let Some(mut entity) = editor.entity(owner).cloned() else {
+        return;
+    };
+    if component >= entity.components.len() {
+        return;
+    }
+    if theme::menu_item(ui, icon::COPY, "Duplicate") {
+        let copy = entity.components[component].clone();
+        entity.components.insert(component + 1, copy);
+        editor.set_entity(entity, false);
+        grab(editor, owner, component + 1);
+    } else if theme::menu_item(ui, icon::TRASH, "Delete") {
+        entity.components.remove(component);
+        editor.set_entity(entity, false);
+        editor.sub_selection = None;
+    }
+}
+
 /// Folds or unfolds entities.
 fn fold(editor: &mut Editor, ids: &[EntityId], close: bool) {
+    let parents: HashSet<EntityId> = {
+        let entities = editor.map().def.entities.iter();
+        entities.filter_map(|entity| entity.parent).collect()
+    };
+    if close && editor.selection.is_some_and(|id| ids.contains(&id)) {
+        // its row goes away
+        editor.sub_selection = None;
+    }
+    let outline = &mut editor.outline;
     for id in ids {
         if close {
-            editor.outline.closed.insert(*id);
+            outline.parts.remove(id);
+            if parents.contains(id) {
+                outline.closed.insert(*id);
+            }
         } else {
-            editor.outline.closed.remove(id);
+            outline.closed.remove(id);
+            outline.parts.insert(*id);
         }
     }
 }
@@ -857,8 +827,7 @@ fn row_menu(ui: &mut egui::Ui, editor: &mut Editor, pass: &mut Pass, row: &Row) 
 }
 
 /// Line below the tree: how many entities there are and how many are picked.
-fn status(ui: &mut egui::Ui, editor: &Editor, pass: &Pass) {
-    let small = |text: String| egui::RichText::new(text).size(11.5).color(theme::TEXT_WEAK);
+fn status(editor: &Editor, pass: &Pass) -> String {
     let total = editor.map().def.entities.len();
     let mut text = if pass.searching {
         format!("{} of {total}", pass.order.len())
@@ -870,10 +839,7 @@ fn status(ui: &mut egui::Ui, editor: &Editor, pass: &Pass) {
     } else if !pass.searching && total > 1 {
         text.push_str("  ·  drag to reorder or to put below another");
     }
-    ui.horizontal_centered(|ui| {
-        ui.add_space(4.0);
-        ui.add(egui::Label::new(small(text)).truncate());
-    });
+    text
 }
 
 /// Icon telling what an entity mainly is.
@@ -910,6 +876,7 @@ mod tests {
             name: String::new(),
             icon: icon::CIRCLE,
             children,
+            colliders: false,
             open: true,
             instance: None,
             path: String::new(),

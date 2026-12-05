@@ -130,6 +130,8 @@ pub struct Editor {
     /// Models of an import that a thread is still converting.
     pub conversion: Option<crate::import::Conversion>,
     pub export_requested: bool,
+    /// Export a thread is still writing.
+    pub export: Option<crate::export::Running>,
     /// Way out of the project the user asked for.
     pub leave: Option<Leave>,
     /// The user decided to drop unsaved changes.
@@ -297,7 +299,14 @@ impl Editor {
                 }
                 result
             }
-            Doomed::File(file) => self.project.remove_asset(file),
+            Doomed::File(file) => {
+                let result = self.project.remove_asset(file);
+                let open = self.clip_doc().is_some_and(|doc| doc.path.as_str() == file);
+                if result.is_ok() && open {
+                    self.close_clip();
+                }
+                result
+            }
             Doomed::Paths(_) => Ok(()),
         }
     }
@@ -413,6 +422,7 @@ impl Editor {
             import_plan: None,
             conversion: None,
             export_requested: false,
+            export: None,
             leave: None,
             leave_confirmed: false,
             project_requested: None,
@@ -1506,6 +1516,8 @@ pub struct Outline {
     pub query: String,
     /// Entities whose children are folded away.
     pub closed: HashSet<EntityId>,
+    /// Entities without children whose colliders are shown.
+    pub parts: HashSet<EntityId>,
     /// Where a range picked with shift starts.
     pub anchor: Option<EntityId>,
     /// Selection the tab showed last, a new one is scrolled to.

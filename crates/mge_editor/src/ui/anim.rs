@@ -3,14 +3,13 @@
 use bevy::gizmos::transform_gizmo::TransformGizmoSettings;
 use bevy_egui::egui;
 use mge_anim::{clip_time, sample_track};
-use mge_format::{AssetRef, EventValue, HumanBone, RootMotionMode};
+use mge_format::{EventValue, HumanBone, RootMotionMode};
 
 use super::{
     MODES,
     inspector::{drag, euler, fill, grid, readout, row, vec3},
 };
 use crate::{
-    project,
     state::Editor,
     theme::{self, icon},
 };
@@ -62,124 +61,6 @@ pub fn toolbar(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizm
 fn short(path: &str) -> &str {
     let file = path.rsplit('/').next().unwrap_or(path);
     file.split('.').next().unwrap_or(file)
-}
-
-/// The bones of the model on the stage. Those the open clip does not move are dimmed.
-pub fn bones(ui: &mut egui::Ui, editor: &mut Editor) {
-    if editor.anim.model.is_none() {
-        ui.weak("Open a clip, or right click a model in the assets and choose Animate.");
-        return;
-    }
-    if editor.anim.load_failed {
-        ui.colored_label(theme::DANGER, "The model could not be loaded.");
-        return;
-    }
-    if editor.anim.bones.is_empty() {
-        ui.weak("Loading the model…");
-        return;
-    }
-    let moved: Vec<bool> = {
-        let clip = editor.clip();
-        editor
-            .anim
-            .bones
-            .iter()
-            .map(|bone| clip.is_none_or(|clip| clip.track(&bone.name).is_some()))
-            .collect()
-    };
-    let mut picked = None;
-    egui::ScrollArea::vertical()
-        .id_salt("bones")
-        .auto_shrink(false)
-        .show(ui, |ui| {
-            theme::rows(ui, editor.anim.bones.len(), |ui, index| {
-                let bone = &editor.anim.bones[index];
-                let glyph = if bone.joint { icon::BONE } else { icon::CUBE };
-                let selected = editor.anim.selected == Some(index);
-                let row = theme::list_row_detail(
-                    ui,
-                    selected,
-                    bone.depth,
-                    glyph,
-                    &bone.name,
-                    "",
-                    !moved[index],
-                );
-                if row.clicked() {
-                    picked = Some(index);
-                }
-            });
-        });
-    if picked.is_some() {
-        editor.anim.selected = picked;
-    }
-}
-
-/// The clips of the project.
-pub fn clips(ui: &mut egui::Ui, editor: &mut Editor) {
-    let files: Vec<String> = editor
-        .project
-        .assets
-        .iter()
-        .filter(|file| project::is_clip(file))
-        .cloned()
-        .collect();
-    if theme::primary_button(ui, icon::PLUS, "New clip").clicked() {
-        editor.new_clip();
-        return;
-    }
-    ui.add_space(4.0);
-    if files.is_empty() {
-        ui.weak("No clips yet. Models bring their animations along when they are imported.");
-        return;
-    }
-    let open = editor.clip_doc().map(|doc| doc.path.clone());
-    let staged = !editor.anim.bones.is_empty();
-    let mut wanted = None;
-    let mut brought = None;
-    egui::ScrollArea::vertical()
-        .id_salt("clips")
-        .auto_shrink(false)
-        .show(ui, |ui| {
-            theme::rows(ui, files.len(), |ui, index| {
-                let file = &files[index];
-                let folder = file
-                    .rsplit_once('/')
-                    .map_or("", |(folder, _)| short(folder));
-                let selected = open.as_ref().is_some_and(|open| open.as_str() == file);
-                let row = theme::list_row_detail(
-                    ui,
-                    selected,
-                    0,
-                    icon::FILM_STRIP,
-                    short(file),
-                    folder,
-                    false,
-                );
-                if row.clicked() {
-                    wanted = Some(AssetRef::new(file.clone()));
-                }
-                row.context_menu(|ui| {
-                    if theme::menu_item(ui, icon::FILM_STRIP, "Open") {
-                        wanted = Some(AssetRef::new(file.clone()));
-                    }
-                    if theme::menu_item_enabled(
-                        ui,
-                        staged,
-                        icon::PERSON,
-                        "Bring to the model on the stage",
-                    ) {
-                        brought = Some(AssetRef::new(file.clone()));
-                    }
-                });
-            });
-        });
-    if let Some(path) = wanted {
-        editor.open_clip(&path);
-    }
-    if let Some(path) = brought {
-        editor.retarget_clip(&path);
-    }
 }
 
 /// The open clip and the pose of the selected bone, both can be changed.

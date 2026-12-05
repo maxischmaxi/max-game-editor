@@ -6,15 +6,16 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
     sync::{
-        Mutex,
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
         mpsc::{Receiver, TryRecvError, channel},
     },
 };
 
 use bevy::prelude::*;
 use mge_format::{
-    AnimClipDef, AnimatorDef, AssetRef, ComponentDef, Document, LodAssetDef, MaterialDef,
-    PrefabDef, References, RigDef, StandardMaterialDef,
+    AnimClipDef, AnimatorDef, AssetRef, ColliderAssetDef, ComponentDef, Document, LodAssetDef,
+    LodMeshesDef, MapDef, MaterialDef, PrefabDef, References, RigDef, TerrainTile, WorldDef,
 };
 use mge_runtime::texture::{TEXTURE_EXTENSION, bake_texture};
 
@@ -45,9 +46,54 @@ impl ExportReport {
     }
 }
 
+/// How far a running export is, counted in documents, textures and files.
+#[derive(Debug, Default)]
+pub struct Progress {
+    done: AtomicUsize,
+    total: AtomicUsize,
+    /// Highest share that was shown, the total grows as files are found.
+    shown: AtomicUsize,
+}
+
+impl Progress {
+    /// Share of the work that is done, it never goes back.
+    pub fn fraction(&self) -> f32 {
+        let total = self.total.load(Ordering::Relaxed).max(1);
+        let done = self.done.load(Ordering::Relaxed).min(total);
+        let now = done * 1000 / total;
+        self.shown.fetch_max(now, Ordering::Relaxed).max(now) as f32 / 1000.0
+    }
+
+    fn add(&self, steps: usize) {
+        self.total.fetch_add(steps, Ordering::Relaxed);
+    }
+
+    fn step(&self) {
+        self.done.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The texture slots of a material, with whether they hold color.
+fn texture_slots(def: &mut MaterialDef) -> [(&mut Option<AssetRef>, bool); 7] {
+    let def = match def {
+        MaterialDef::Standard(standard) => standard,
+        MaterialDef::Custom(custom) => &mut custom.base,
+    };
+    [
+        (&mut def.base_color_texture, true),
+        (&mut def.emissive_texture, true),
+        (&mut def.metallic_roughness_texture, false),
+        (&mut def.normal_map_texture, false),
+        (&mut def.occlusion_texture, false),
+        (&mut def.detail.color_texture, true),
+        (&mut def.detail.normal_texture, false),
+    ]
+}
+
 struct Exporter<'a> {
     root: &'a Path,
     target: &'a Path,
+    progress: &'a Progress,
     raw: BTreeSet<String>,
     /// Textures written with their mip chain, they have no source to copy.
     baked: BTreeSet<String>,
@@ -70,6 +116,7 @@ impl Exporter<'_> {
         }
         fs::write(file, def.to_bytes()?)?;
         self.report.documents += 1;
+        self.progress.step();
         Ok(())
     }
 
@@ -94,20 +141,12 @@ impl Exporter<'_> {
     /// Points the textures of a material at files that hold their mip chain.
     ///
     /// Sources that are not plain 8 bit color images keep their reference.
-    fn bake_textures(&mut self, def: &mut StandardMaterialDef) -> Result<()> {
-        let slots = [
-            (&mut def.base_color_texture, true),
-            (&mut def.emissive_texture, true),
-            (&mut def.metallic_roughness_texture, false),
-            (&mut def.normal_map_texture, false),
-            (&mut def.occlusion_texture, false),
-            (&mut def.detail.color_texture, true),
-            (&mut def.detail.normal_texture, false),
-        ];
-        for (slot, srgb) in slots {
+    fn bake_textures(&mut self, def: &mut MaterialDef) -> Result<()> {
+        for (slot, srgb) in texture_slots(def) {
             let Some(texture) = slot else {
                 continue;
             };
+            self.progress.step();
             // the same file can be color in one material and data in another
             let space = if srgb { "srgb" } else { "linear" };
             let baked = Path::new(texture.as_str())
@@ -146,6 +185,7 @@ impl Exporter<'_> {
     }
 
     fn copy(&mut self, relative: &str) -> Result<()> {
+        self.progress.step();
         let inside = Path::new(relative)
             .components()
             .all(|part| matches!(part, Component::Normal(_)));
@@ -164,21 +204,19 @@ impl Exporter<'_> {
     }
 }
 
-/// Exports the project as it is in memory, saved or not.
 /// The rig of the model a clip was made for, with its bones and its body parts, guessed from
 /// the names of the bones when nobody named them. None when the model is no skeleton with body
 /// parts or cannot be read.
-fn rig_of(project: &Project, model: &AssetRef) -> Option<RigDef> {
+fn rig_of(root: &Path, rigs: &[(AssetRef, RigDef)], model: &AssetRef) -> Option<RigDef> {
     let path = RigDef::path_for(model);
-    let open = project.rigs.iter().find(|doc| doc.path == path);
-    let mut rig = match open {
-        Some(doc) => doc.def.clone(),
-        None => fs::read(project.root.join(path.as_str()))
+    let mut rig = match open(rigs, &path) {
+        Some(def) => def.clone(),
+        None => fs::read(root.join(path.as_str()))
             .ok()
             .and_then(|bytes| RigDef::decode(&bytes).ok())
             .unwrap_or_else(|| RigDef::new(model.clone(), 0)),
     };
-    let file = project.root.join(model.as_str());
+    let file = root.join(model.as_str());
     rig.skeleton = gltf_anim::rig_bones(&file, rig.scene).ok()?;
     if rig.humanoid.is_empty() {
         let names: Vec<String> = rig.skeleton.iter().map(|bone| bone.name.clone()).collect();
@@ -187,99 +225,144 @@ fn rig_of(project: &Project, model: &AssetRef) -> Option<RigDef> {
     (!rig.humanoid.is_empty()).then_some(rig)
 }
 
-pub fn export(project: &Project, target: &Path) -> Result<ExportReport> {
-    fs::create_dir_all(target)?;
-    if same_file(&project.root, target) {
-        return Err("the export folder must not be the project folder".into());
-    }
-    let mut exporter = Exporter {
-        root: &project.root,
-        target,
-        raw: BTreeSet::new(),
-        baked: BTreeSet::new(),
-        report: ExportReport::default(),
-    };
-    exporter.document(&AssetRef::new(&project.world_file), project.world.clone())?;
-    for map in &project.maps {
-        exporter.document(&map.path, map.def.clone())?;
-        for tile in map.def.terrain.iter().flat_map(|terrain| &terrain.tiles) {
-            if let Some(data) = map.field.tile(tile.coord) {
-                exporter.document(&tile.path, data.clone())?;
-            }
+/// The document of an open file.
+fn open<'a, D>(docs: &'a [(AssetRef, D)], path: &AssetRef) -> Option<&'a D> {
+    docs.iter().find(|(at, _)| at == path).map(|(_, def)| def)
+}
+
+/// What an export reads of a project, copied so a thread can write it while the editor goes on.
+pub struct Snapshot {
+    root: PathBuf,
+    world_file: String,
+    world: WorldDef,
+    maps: Vec<(AssetRef, MapDef)>,
+    tiles: Vec<(AssetRef, TerrainTile)>,
+    prefabs: Vec<(AssetRef, PrefabDef)>,
+    materials: Vec<(AssetRef, MaterialDef)>,
+    /// Only the ones a map or prefab points at.
+    colliders: Vec<(AssetRef, ColliderAssetDef)>,
+    /// Only the ones a map or prefab points at, with the geometry that was generated.
+    lods: Vec<(AssetRef, LodAssetDef, Option<LodMeshesDef>)>,
+    /// Animators a map or prefab points at, opened or not.
+    used_animators: Vec<AssetRef>,
+    animators: Vec<(AssetRef, AnimatorDef)>,
+    clips: Vec<(AssetRef, AnimClipDef)>,
+    rigs: Vec<(AssetRef, RigDef)>,
+}
+
+impl Snapshot {
+    pub fn of(project: &Project) -> Self {
+        let mut used = BTreeSet::new();
+        for doc in project.maps.iter().chain(&project.prefabs) {
+            used.extend(doc.def.refs());
         }
-    }
-    for prefab in &project.prefabs {
-        let def = PrefabDef {
-            entities: prefab.def.entities.clone(),
-        };
-        exporter.document(&prefab.path, def)?;
-    }
-    for material in &project.materials {
-        let mut def = material.def.clone();
-        exporter.bake_textures(match &mut def {
-            MaterialDef::Standard(standard) => standard,
-            MaterialDef::Custom(custom) => &mut custom.base,
-        })?;
-        exporter.document(&material.path, def)?;
-    }
-    let mut used = BTreeSet::new();
-    for doc in project.maps.iter().chain(&project.prefabs) {
-        used.extend(doc.def.refs());
-    }
-    for collider in &project.colliders {
-        if used.contains(&collider.path) {
-            exporter.document(&collider.path, collider.def.clone())?;
-        }
-    }
-    for lod in &project.lods {
-        if !used.contains(&lod.path) {
-            continue;
-        }
-        exporter.document(&lod.path, lod.def.clone())?;
-        if lod.def.has_generated() {
-            let meshes = LodAssetDef::meshes_path(&lod.path);
-            let file = target.join(meshes.as_str());
-            fs::write(file, lod.meshes.to_bytes()?)?;
-            exporter.report.files += 1;
+        let tiles = project
+            .maps
+            .iter()
+            .flat_map(|map| {
+                let listed = map.def.terrain.iter().flat_map(|terrain| &terrain.tiles);
+                listed.filter_map(|tile| {
+                    Some((tile.path.clone(), map.field.tile(tile.coord)?.clone()))
+                })
+            })
+            .collect();
+        let prefabs = project.prefabs.iter().map(|prefab| {
+            let def = PrefabDef {
+                entities: prefab.def.entities.clone(),
+            };
+            (prefab.path.clone(), def)
+        });
+        let lods = project
+            .lods
+            .iter()
+            .filter(|lod| used.contains(&lod.path))
+            .map(|lod| {
+                let meshes = lod.def.has_generated().then(|| lod.meshes.clone());
+                (lod.path.clone(), lod.def.clone(), meshes)
+            });
+        Self {
+            root: project.root.clone(),
+            world_file: project.world_file.clone(),
+            world: project.world.clone(),
+            maps: project
+                .maps
+                .iter()
+                .map(|map| (map.path.clone(), map.def.clone()))
+                .collect(),
+            tiles,
+            prefabs: prefabs.collect(),
+            materials: project
+                .materials
+                .iter()
+                .map(|material| (material.path.clone(), material.def.clone()))
+                .collect(),
+            colliders: project
+                .colliders
+                .iter()
+                .filter(|collider| used.contains(&collider.path))
+                .map(|collider| (collider.path.clone(), collider.def.clone()))
+                .collect(),
+            lods: lods.collect(),
+            used_animators: used
+                .iter()
+                .filter(|path| project::is_animator(path.as_str()))
+                .cloned()
+                .collect(),
+            animators: project
+                .animators
+                .iter()
+                .map(|doc| (doc.path.clone(), doc.def.clone()))
+                .collect(),
+            clips: project
+                .clips
+                .iter()
+                .map(|doc| (doc.path.clone(), doc.def.clone()))
+                .collect(),
+            rigs: project
+                .rigs
+                .iter()
+                .map(|doc| (doc.path.clone(), doc.def.clone()))
+                .collect(),
         }
     }
 
-    // animators bring their clips along, opened in the editor or not
-    let mut clips = BTreeSet::new();
-    for path in used.iter().filter(|path| project::is_animator(path.as_str())) {
-        let open = project.animators.iter().find(|doc| doc.path == *path);
-        let Some(def) = exporter.stored::<AnimatorDef>(open.map(|doc| &doc.def), path) else {
-            continue;
-        };
-        clips.extend(def.clips.iter().map(|clip| clip.path.clone()));
-        exporter.document(path, def)?;
-    }
-    // a clip says which model it was made for when that model has body parts, so a game can
-    // play it on another one
-    let mut rigs: BTreeMap<AssetRef, RigDef> = BTreeMap::new();
-    for path in &clips {
-        let open = project.clips.iter().find(|doc| doc.path == *path);
-        let Some(mut def) = exporter.stored::<AnimClipDef>(open.map(|doc| &doc.def), path) else {
-            continue;
-        };
-        if let Some(model) = def.model.take() {
-            let at = RigDef::path_for(&model);
-            if !rigs.contains_key(&at)
-                && let Some(rig) = rig_of(project, &model)
-            {
-                rigs.insert(at.clone(), rig);
-            }
-            if rigs.contains_key(&at) {
-                def.model = Some(model);
-            }
+    /// Writes the export into `target`, counting what it did in `progress`.
+    pub fn run(mut self, target: &Path, progress: &Progress) -> Result<ExportReport> {
+        fs::create_dir_all(target)?;
+        if same_file(&self.root, target) {
+            return Err("the export folder must not be the project folder".into());
         }
-        exporter.document(path, def)?;
-    }
-
-    // an animated model brings what its skeleton means, for the chains a game reaches with
-    let mut rigged = BTreeSet::new();
-    for doc in project.maps.iter().chain(&project.prefabs) {
-        for entity in &doc.def.entities {
+        let textures: usize = self
+            .materials
+            .iter_mut()
+            .map(|(_, def)| {
+                let slots = texture_slots(def);
+                slots.iter().filter(|(slot, _)| slot.is_some()).count()
+            })
+            .sum();
+        progress.add(
+            1 + self.maps.len()
+                + self.tiles.len()
+                + self.prefabs.len()
+                + self.materials.len()
+                + textures
+                + self.colliders.len()
+                + self.lods.len(),
+        );
+        let mut exporter = Exporter {
+            root: &self.root,
+            target,
+            progress,
+            raw: BTreeSet::new(),
+            baked: BTreeSet::new(),
+            report: ExportReport::default(),
+        };
+        exporter.document(&AssetRef::new(&self.world_file), self.world)?;
+        // an animated model brings what its skeleton means, for the chains a game reaches with
+        let mut rigged = BTreeSet::new();
+        let entities = self.maps.iter().flat_map(|(_, def)| &def.entities);
+        let prefab_entities = self.prefabs.iter().flat_map(|(_, def)| &def.entities);
+        for entity in entities.chain(prefab_entities) {
             let animated = entity
                 .components
                 .iter()
@@ -292,46 +375,155 @@ pub fn export(project: &Project, target: &Path) -> Result<ExportReport> {
                 rigged.insert(RigDef::path_for(model));
             }
         }
-    }
-    for path in &rigged {
-        if rigs.contains_key(path) {
-            continue;
+        for (path, def) in self.maps {
+            exporter.document(&path, def)?;
         }
-        let open = project.rigs.iter().find(|doc| doc.path == *path);
-        // most models have none
-        if open.is_none() && !project.root.join(path.as_str()).is_file() {
-            continue;
+        for (path, tile) in self.tiles {
+            exporter.document(&path, tile)?;
         }
-        if let Some(mut def) = exporter.stored::<RigDef>(open.map(|doc| &doc.def), path) {
-            let model = project.root.join(def.model.as_str());
-            if let Ok(bones) = gltf_anim::rig_bones(&model, def.scene) {
-                def.skeleton = bones;
+        for (path, def) in self.prefabs {
+            exporter.document(&path, def)?;
+        }
+        for (path, mut def) in self.materials {
+            exporter.bake_textures(&mut def)?;
+            exporter.document(&path, def)?;
+        }
+        for (path, def) in self.colliders {
+            exporter.document(&path, def)?;
+        }
+        for (path, def, meshes) in self.lods {
+            exporter.document(&path, def)?;
+            if let Some(meshes) = meshes {
+                let file = target.join(LodAssetDef::meshes_path(&path).as_str());
+                fs::write(file, meshes.to_bytes()?)?;
+                exporter.report.files += 1;
             }
-            rigs.insert(path.clone(), def);
         }
+
+        // animators bring their clips along, opened in the editor or not
+        let mut clips = BTreeSet::new();
+        for path in &self.used_animators {
+            let Some(def) = exporter.stored::<AnimatorDef>(open(&self.animators, path), path)
+            else {
+                continue;
+            };
+            clips.extend(def.clips.iter().map(|clip| clip.path.clone()));
+            progress.add(1);
+            exporter.document(path, def)?;
+        }
+        // a clip says which model it was made for when that model has body parts, so a game can
+        // play it on another one
+        let mut rigs: BTreeMap<AssetRef, RigDef> = BTreeMap::new();
+        for path in &clips {
+            let Some(mut def) = exporter.stored::<AnimClipDef>(open(&self.clips, path), path)
+            else {
+                continue;
+            };
+            if let Some(model) = def.model.take() {
+                let at = RigDef::path_for(&model);
+                if !rigs.contains_key(&at)
+                    && let Some(rig) = rig_of(&self.root, &self.rigs, &model)
+                {
+                    rigs.insert(at.clone(), rig);
+                }
+                if rigs.contains_key(&at) {
+                    def.model = Some(model);
+                }
+            }
+            progress.add(1);
+            exporter.document(path, def)?;
+        }
+
+        for path in &rigged {
+            if rigs.contains_key(path) {
+                continue;
+            }
+            let open = open(&self.rigs, path);
+            // most models have none
+            if open.is_none() && !self.root.join(path.as_str()).is_file() {
+                continue;
+            }
+            if let Some(mut def) = exporter.stored::<RigDef>(open, path) {
+                let model = self.root.join(def.model.as_str());
+                if let Ok(bones) = gltf_anim::rig_bones(&model, def.scene) {
+                    def.skeleton = bones;
+                }
+                rigs.insert(path.clone(), def);
+            }
+        }
+        progress.add(rigs.len());
+        for (path, def) in rigs {
+            exporter.document(&path, def)?;
+        }
+
+        // text gltf files bring their buffers and textures along
+        let mut files = exporter.raw.clone();
+        for file in &exporter.raw {
+            if !file.ends_with(".gltf") {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(self.root.join(file)) else {
+                continue;
+            };
+            let dir = Path::new(file).parent().unwrap_or(Path::new(""));
+            for uri in gltf_uris(&text) {
+                files.insert(dir.join(uri).to_string_lossy().replace('\\', "/"));
+            }
+        }
+        progress.add(files.len());
+        for file in &files {
+            exporter.copy(file)?;
+        }
+        Ok(exporter.report)
     }
-    for (path, def) in rigs {
-        exporter.document(&path, def)?;
+}
+
+/// Exports the project as it is in memory, saved or not.
+pub fn export(project: &Project, target: &Path) -> Result<ExportReport> {
+    Snapshot::of(project).run(target, &Progress::default())
+}
+
+/// An export a thread is writing.
+pub struct Running {
+    pub progress: Arc<Progress>,
+    result: Mutex<Receiver<std::result::Result<ExportReport, String>>>,
+    folder: PathBuf,
+}
+
+impl Running {
+    fn start(project: &Project, folder: PathBuf) -> Self {
+        let snapshot = Snapshot::of(project);
+        let progress = Arc::new(Progress::default());
+        let (sender, result) = channel();
+        let (counted, target) = (progress.clone(), folder.clone());
+        std::thread::spawn(move || {
+            let report = snapshot.run(&target, &counted);
+            let _ = sender.send(report.map_err(|error| error.to_string()));
+        });
+        Self {
+            progress,
+            result: Mutex::new(result),
+            folder,
+        }
     }
 
-    // text gltf files bring their buffers and textures along
-    let mut files = exporter.raw.clone();
-    for file in &exporter.raw {
-        if !file.ends_with(".gltf") {
-            continue;
-        }
-        let Ok(text) = fs::read_to_string(project.root.join(file)) else {
-            continue;
+    /// The message of the export once it is through.
+    fn finished(&self) -> Option<String> {
+        let result = match self.result.lock() {
+            Ok(result) => result.try_recv(),
+            Err(_) => Err(TryRecvError::Disconnected),
         };
-        let dir = Path::new(file).parent().unwrap_or(Path::new(""));
-        for uri in gltf_uris(&text) {
-            files.insert(dir.join(uri).to_string_lossy().replace('\\', "/"));
+        match result {
+            Err(TryRecvError::Empty) => None,
+            Ok(Ok(report)) => Some(format!(
+                "{} to {}",
+                report.summary(),
+                self.folder.display()
+            )),
+            Ok(Err(error)) => Some(format!("export failed: {error}")),
+            Err(TryRecvError::Disconnected) => Some("export failed: it stopped early".to_owned()),
         }
     }
-    for file in &files {
-        exporter.copy(file)?;
-    }
-    Ok(exporter.report)
 }
 
 /// Result of the folder dialog that is currently open.
@@ -344,9 +536,15 @@ pub fn plugin(app: &mut App) {
 }
 
 fn export_dialog(mut editor: ResMut<Editor>, mut dialog: ResMut<ExportDialog>) {
+    if let Some(message) = editor.export.as_ref().and_then(Running::finished) {
+        editor.export = None;
+        editor.status = message;
+    }
     if editor.export_requested {
         editor.export_requested = false;
-        if dialog.0.is_none() {
+        if editor.export.is_some() {
+            editor.status = "an export is already running".to_owned();
+        } else if dialog.0.is_none() {
             let (sender, receiver) = channel();
             // the dialog blocks, keep it off the main thread
             std::thread::spawn(move || {
@@ -369,10 +567,7 @@ fn export_dialog(mut editor: ResMut<Editor>, mut dialog: ResMut<ExportDialog>) {
         Err(TryRecvError::Empty) => {}
         Ok(Some(folder)) => {
             dialog.0 = None;
-            editor.status = match export(&editor.project, &folder) {
-                Ok(report) => format!("{} to {}", report.summary(), folder.display()),
-                Err(error) => format!("export failed: {error}"),
-            };
+            editor.export = Some(Running::start(&editor.project, folder));
         }
         Ok(None) | Err(TryRecvError::Disconnected) => dialog.0 = None,
     }
@@ -380,7 +575,7 @@ fn export_dialog(mut editor: ResMut<Editor>, mut dialog: ResMut<ExportDialog>) {
 
 #[cfg(test)]
 mod tests {
-    use mge_format::{ComponentDef, MapDef, MaterialDef, SpriteDef, WorldDef};
+    use mge_format::{SpriteDef, StandardMaterialDef};
 
     use super::*;
 
