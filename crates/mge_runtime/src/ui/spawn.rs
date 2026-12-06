@@ -1,0 +1,836 @@
+//! Loads interfaces and turns their nodes into entities.
+
+use bevy::asset::io::Reader;
+use bevy::asset::{AssetLoader, LoadContext, LoadState};
+use bevy::picking::Pickable;
+use bevy::picking::hover::Hovered;
+use bevy::platform::collections::{HashMap, HashSet};
+use bevy::prelude::*;
+use bevy::text::{FontSize, FontSource, FontWeight};
+use bevy::ui_widgets::{
+    Button, Checkbox, ScrollArea, Slider, SliderRange, SliderStep, SliderThumb, SliderValue,
+};
+use mge_format::{
+    AssetRef, Rgba, UiAlign, UiCorner, UiDef, UiDirection, UiEdges, UiFill, UiJustify, UiLayoutDef,
+    UiLookDef, UiNodeDef, UiScroll, UiSize, UiStateLook, UiTextAlign, UiTextLook, UiWidgetDef,
+    has_placeholders, parse_template,
+};
+
+use super::bind::{BoundBar, BoundFlag, BoundList, BoundText, Rebind};
+use super::tooltip::Tip;
+use super::values::UiInItem;
+use super::widgets::{
+    BoundSlider, BoundToggle, Fill, Paint, SliderParts, StateLook, StatePaint, TextTint,
+    ToggleParts, UiButton,
+};
+use crate::ActiveWorld;
+use crate::assets::{MgeLoadError, MgeWorld, read_document};
+use crate::paths::{resolve, world_root};
+
+/// Interfaces show each other this deep at most.
+const INSTANCE_DEPTH: u8 = 8;
+
+/// A loaded interface with the files it uses.
+#[derive(Asset, TypePath, Debug, Clone)]
+pub struct MgeUi {
+    pub def: UiDef,
+    pub images: HashMap<AssetRef, Handle<Image>>,
+    pub fonts: HashMap<AssetRef, Handle<Font>>,
+    pub theme: Option<Handle<MgeUi>>,
+    pub instances: HashMap<AssetRef, Handle<MgeUi>>,
+}
+
+fn fill_image(fill: &Option<UiFill>, images: &mut Vec<AssetRef>) {
+    if let Some(UiFill::Image { image, .. }) = fill {
+        images.push(image.clone());
+    }
+}
+
+fn state_image(state: &Option<Box<UiStateLook>>, images: &mut Vec<AssetRef>) {
+    if let Some(state) = state {
+        fill_image(&state.background, images);
+    }
+}
+
+fn look_files(look: &UiLookDef, images: &mut Vec<AssetRef>, fonts: &mut Vec<AssetRef>) {
+    fill_image(&look.background, images);
+    state_image(&look.hovered, images);
+    state_image(&look.pressed, images);
+    state_image(&look.disabled, images);
+    if let Some(font) = look.text.as_ref().and_then(|text| text.font.as_ref()) {
+        fonts.push(font.clone());
+    }
+}
+
+/// The files an interface shows.
+#[derive(Debug, Clone, Default)]
+pub struct UiFiles {
+    pub images: Vec<AssetRef>,
+    pub fonts: Vec<AssetRef>,
+    /// The interfaces its instances show.
+    pub interfaces: Vec<AssetRef>,
+}
+
+impl UiFiles {
+    pub fn of(def: &UiDef) -> Self {
+        let mut files = Self::default();
+        let Self {
+            images,
+            fonts,
+            interfaces,
+        } = &mut files;
+        for style in &def.styles {
+            look_files(&style.look, images, fonts);
+        }
+        for node in &def.nodes {
+            look_files(&node.look, images, fonts);
+            match &node.widget {
+                UiWidgetDef::Image { image, .. } => images.push(image.clone()),
+                UiWidgetDef::Bar { fill, .. } => fill_image(&Some(fill.clone()), images),
+                UiWidgetDef::Instance { ui } => interfaces.push(ui.clone()),
+                _ => {}
+            }
+        }
+        images.retain(|image| !image.0.is_empty());
+        fonts.retain(|font| !font.0.is_empty());
+        interfaces.retain(|other| !other.0.is_empty());
+        files
+    }
+}
+
+#[derive(TypePath, Default)]
+pub struct MgeUiLoader;
+
+impl AssetLoader for MgeUiLoader {
+    type Asset = MgeUi;
+    type Settings = ();
+    type Error = MgeLoadError;
+
+    async fn load(
+        &self,
+        reader: &mut dyn Reader,
+        _settings: &(),
+        ctx: &mut LoadContext<'_>,
+    ) -> Result<MgeUi, MgeLoadError> {
+        let def: UiDef = read_document(reader).await?;
+        let root = world_root(ctx.path());
+        let own = ctx.path().clone_owned();
+        let UiFiles {
+            images,
+            fonts,
+            interfaces: mut others,
+        } = UiFiles::of(&def);
+        // an interface that shows itself would wait for itself
+        others.retain(|other| resolve(&root, other) != own);
+        let theme = (def.theme.as_ref())
+            .filter(|theme| !theme.0.is_empty() && resolve(&root, theme) != own)
+            .map(|theme| ctx.load(resolve(&root, theme)));
+        Ok(MgeUi {
+            images: (images.into_iter())
+                .map(|image| (image.clone(), ctx.load(resolve(&root, &image))))
+                .collect(),
+            fonts: (fonts.into_iter())
+                .map(|font| (font.clone(), ctx.load(resolve(&root, &font))))
+                .collect(),
+            instances: (others.into_iter())
+                .map(|other| (other.clone(), ctx.load(resolve(&root, &other))))
+                .collect(),
+            theme,
+            def,
+        })
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["ui.ron", "ui.bin"]
+    }
+}
+
+/// The interfaces of the active world by name. They stay loaded with it.
+#[derive(Resource, Debug, Default)]
+pub struct UiHandles(pub HashMap<String, Handle<MgeUi>>);
+
+/// Loads what the world lists, again whenever the world changes.
+pub(crate) fn collect(
+    active: Option<Res<ActiveWorld>>,
+    worlds: Res<Assets<MgeWorld>>,
+    mut changes: MessageReader<AssetEvent<MgeWorld>>,
+    mut handles: ResMut<UiHandles>,
+    mut loaded: Local<Option<AssetId<MgeWorld>>>,
+    server: Res<AssetServer>,
+) {
+    let Some(active) = active else {
+        return;
+    };
+    let id = active.0.id();
+    let changed = changes.read().any(|change| match change {
+        AssetEvent::Modified { id: changed } => *changed == id,
+        _ => false,
+    });
+    if *loaded == Some(id) && !changed {
+        return;
+    }
+    let Some(world) = worlds.get(id) else {
+        return;
+    };
+    *loaded = Some(id);
+    let old = std::mem::take(&mut handles.0);
+    let root = world_root(active.0.path().unwrap_or(&world.root));
+    for document in &world.def.documents {
+        if document.path.document_kind() != Some("ui") {
+            continue;
+        }
+        let path = resolve(&root, &document.path);
+        let handle = match old.get(&document.name) {
+            Some(handle) if handle.path() == Some(&path) => handle.clone(),
+            _ => server.load(path),
+        };
+        handles.0.insert(document.name.clone(), handle);
+    }
+}
+
+/// A shown interface. Its nodes are spawned beneath once it is loaded and
+/// again whenever its file changes.
+#[derive(Component, Debug, Clone)]
+#[require(Node)]
+pub struct UiRoot {
+    pub name: String,
+    pub handle: Handle<MgeUi>,
+}
+
+/// The nodes of a root are there.
+#[derive(Component)]
+pub(crate) struct Built;
+
+/// A node of an interface.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UiNode {
+    /// Id of the node in its document.
+    pub id: u32,
+    /// The [`UiRoot`] the node belongs to.
+    pub interface: Entity,
+}
+
+/// An empty node the game fills, see [`super::Ui::slot`].
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct UiSlot;
+
+/// What a node hands down to the nodes below it.
+#[derive(Debug, Clone)]
+pub(crate) struct Inherit {
+    pub interface: Entity,
+    pub opacity: f32,
+    pub text: UiTextLook,
+    pub item: Option<UiInItem>,
+    /// Direction of the parent, it decides what `Fill` means.
+    pub direction: UiDirection,
+    pub depth: u8,
+}
+
+pub(crate) fn color(rgba: Rgba, opacity: f32) -> Color {
+    let [red, green, blue, alpha] = rgba.0;
+    Color::LinearRgba(LinearRgba::new(red, green, blue, alpha * opacity))
+}
+
+fn edges(edges: UiEdges) -> UiRect {
+    UiRect {
+        left: px(edges.left),
+        right: px(edges.right),
+        top: px(edges.top),
+        bottom: px(edges.bottom),
+    }
+}
+
+fn limit(value: f32) -> Val {
+    if value > 0.0 { px(value) } else { Val::Auto }
+}
+
+/// The node of a layout below a parent of the given direction.
+pub fn node_of(layout: &UiLayoutDef, parent: UiDirection) -> (Node, UiTransform) {
+    let mut node = Node {
+        flex_direction: match layout.direction {
+            UiDirection::Row => FlexDirection::Row,
+            UiDirection::Column => FlexDirection::Column,
+        },
+        flex_wrap: if layout.wrap {
+            FlexWrap::Wrap
+        } else {
+            FlexWrap::NoWrap
+        },
+        row_gap: px(layout.gap),
+        column_gap: px(layout.gap),
+        padding: edges(layout.padding),
+        margin: edges(layout.margin),
+        align_items: match layout.align {
+            UiAlign::Start => AlignItems::FlexStart,
+            UiAlign::Center => AlignItems::Center,
+            UiAlign::End => AlignItems::FlexEnd,
+            UiAlign::Stretch => AlignItems::Stretch,
+        },
+        justify_content: match layout.justify {
+            UiJustify::Start => JustifyContent::FlexStart,
+            UiJustify::Center => JustifyContent::Center,
+            UiJustify::End => JustifyContent::FlexEnd,
+            UiJustify::SpaceBetween => JustifyContent::SpaceBetween,
+            UiJustify::SpaceAround => JustifyContent::SpaceAround,
+        },
+        min_width: limit(layout.min.x),
+        min_height: limit(layout.min.y),
+        max_width: limit(layout.max.x),
+        max_height: limit(layout.max.y),
+        overflow: match (layout.scroll, layout.clip) {
+            (UiScroll::Vertical, _) => Overflow::scroll_y(),
+            (UiScroll::Horizontal, _) => Overflow::scroll_x(),
+            (UiScroll::None, true) => Overflow::clip(),
+            (UiScroll::None, false) => Overflow::visible(),
+        },
+        ..default()
+    };
+    for (size, along) in [
+        (layout.width, parent == UiDirection::Row),
+        (layout.height, parent == UiDirection::Column),
+    ] {
+        let value = match size {
+            UiSize::Auto => Val::Auto,
+            UiSize::Px(pixels) => px(pixels),
+            UiSize::Percent(part) => percent(part),
+            UiSize::Fill(grow) if along => {
+                node.flex_grow = grow.max(0.0);
+                node.flex_basis = px(0);
+                // lets a filling node get smaller than its content
+                if parent == UiDirection::Row && layout.min.x <= 0.0 {
+                    node.min_width = px(0);
+                } else if parent == UiDirection::Column && layout.min.y <= 0.0 {
+                    node.min_height = px(0);
+                }
+                Val::Auto
+            }
+            UiSize::Fill(_) => {
+                node.align_self = AlignSelf::Stretch;
+                Val::Auto
+            }
+        };
+        if along == (parent == UiDirection::Row) {
+            node.width = value;
+        } else {
+            node.height = value;
+        }
+    }
+    let mut transform = UiTransform::IDENTITY;
+    if let Some(anchor) = layout.anchor {
+        use UiCorner::*;
+        node.position_type = PositionType::Absolute;
+        let offset = anchor.offset;
+        match anchor.to {
+            TopLeft | Left | BottomLeft => node.left = px(offset.x),
+            TopRight | Right | BottomRight => node.right = px(offset.x),
+            Top | Center | Bottom => {
+                node.left = percent(50);
+                node.margin.left = px(layout.margin.left + offset.x);
+                transform.translation.x = percent(-50);
+            }
+        }
+        match anchor.to {
+            TopLeft | Top | TopRight => node.top = px(offset.y),
+            BottomLeft | Bottom | BottomRight => node.bottom = px(offset.y),
+            Left | Center | Right => {
+                node.top = percent(50);
+                node.margin.top = px(layout.margin.top + offset.y);
+                transform.translation.y = percent(-50);
+            }
+        }
+    }
+    (node, transform)
+}
+
+/// The documents a look can come from.
+struct Source<'a> {
+    ui: &'a MgeUi,
+    theme: Option<&'a MgeUi>,
+}
+
+impl Source<'_> {
+    fn image(&self, image: &AssetRef) -> Handle<Image> {
+        let theme = self.theme.and_then(|theme| theme.images.get(image));
+        self.ui
+            .images
+            .get(image)
+            .or(theme)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn font(&self, font: &AssetRef) -> Handle<Font> {
+        let theme = self.theme.and_then(|theme| theme.fonts.get(font));
+        self.ui
+            .fonts
+            .get(font)
+            .or(theme)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn look(&self, look: &UiLookDef) -> UiLookDef {
+        self.ui
+            .def
+            .resolved(look, self.theme.map(|theme| &theme.def))
+    }
+
+    /// The look of a style, None when there is none of that name.
+    fn style(&self, name: &str) -> Option<UiLookDef> {
+        let named = |ui: &MgeUi| ui.def.styles.iter().any(|style| style.name == name);
+        let known = named(self.ui) || self.theme.is_some_and(named);
+        known.then(|| {
+            self.look(&UiLookDef {
+                style: name.to_owned(),
+                ..default()
+            })
+        })
+    }
+
+    fn fill(&self, fill: &UiFill, opacity: f32) -> Fill {
+        match fill {
+            UiFill::Color(rgba) => Fill::Color(color(*rgba, opacity)),
+            UiFill::Image { image, tint, slice } => Fill::Image {
+                image: self.image(image),
+                tint: color(*tint, opacity),
+                slice: *slice,
+            },
+        }
+    }
+
+    fn state(&self, state: &Option<Box<UiStateLook>>, opacity: f32) -> Option<StatePaint> {
+        let state = state.as_ref()?;
+        Some(StatePaint {
+            background: state
+                .background
+                .as_ref()
+                .map(|fill| self.fill(fill, opacity)),
+            border: (state.border).map(|border| (border.width, color(border.color, opacity))),
+            text: state.text_color.map(|rgba| color(rgba, opacity)),
+            scale: state.scale,
+        })
+    }
+
+    fn text(&self, look: &UiTextLook, opacity: f32) -> (TextFont, TextColor, TextLayout) {
+        let font = TextFont {
+            font: match &look.font {
+                Some(font) if !font.0.is_empty() => FontSource::Handle(self.font(font)),
+                _ => FontSource::default(),
+            },
+            font_size: FontSize::Px(look.size),
+            weight: if look.bold {
+                FontWeight::BOLD
+            } else {
+                FontWeight::NORMAL
+            },
+            ..default()
+        };
+        let justify = match look.align {
+            UiTextAlign::Left => Justify::Left,
+            UiTextAlign::Center => Justify::Center,
+            UiTextAlign::Right => Justify::Right,
+        };
+        (
+            font,
+            TextColor(color(look.color, opacity)),
+            TextLayout::justify(justify),
+        )
+    }
+}
+
+/// A node that is only painted, never in the way of the pointer.
+fn part(commands: &mut Commands, parent: Entity, node: Node, fill: &Fill) -> Entity {
+    let mut part = commands.spawn((node, Pickable::IGNORE, ChildOf(parent)));
+    fill.insert(&mut part);
+    part.id()
+}
+
+/// Spawns a node with everything below it.
+pub(crate) fn spawn_node(
+    commands: &mut Commands,
+    assets: &Assets<MgeUi>,
+    handle: &Handle<MgeUi>,
+    def: &UiNodeDef,
+    parent: Entity,
+    inherit: &Inherit,
+) -> Option<Entity> {
+    let ui = assets.get(handle)?;
+    let theme = ui.theme.as_ref().and_then(|theme| assets.get(theme));
+    let source = Source { ui, theme };
+    let look = source.look(&def.look);
+    let opacity = inherit.opacity * look.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+    let text = look.text.clone().unwrap_or_else(|| inherit.text.clone());
+
+    let (mut node, transform) = node_of(&def.layout, inherit.direction);
+    if let Some(border) = look.border {
+        node.border = UiRect::all(px(border.width));
+    }
+    if let Some(radius) = look.radius {
+        node.border_radius = BorderRadius::all(px(radius));
+    }
+    let paint = Paint {
+        background: look
+            .background
+            .as_ref()
+            .map(|fill| source.fill(fill, opacity)),
+        border: (look.border).map(|border| (border.width, color(border.color, opacity))),
+    };
+    let painted = paint.background.is_some() || paint.border.is_some();
+
+    let mut entity = commands.spawn((
+        node,
+        transform,
+        UiNode {
+            id: def.id,
+            interface: inherit.interface,
+        },
+        Name::new(def.name.clone()),
+        ChildOf(parent),
+    ));
+    let id = entity.id();
+    if let Some(item) = &inherit.item {
+        entity.insert(item.clone());
+    }
+    paint.insert(&mut entity);
+    if def.layout.scroll != UiScroll::None {
+        entity.insert((ScrollPosition::default(), ScrollArea));
+    }
+    let hovered = source.state(&look.hovered, opacity);
+    let pressed = source.state(&look.pressed, opacity);
+    let disabled = source.state(&look.disabled, opacity);
+    let states = hovered.is_some() || pressed.is_some() || disabled.is_some();
+    if states {
+        entity.insert(StateLook::new(paint.clone(), hovered, pressed, disabled));
+    }
+    if !def.visible_if.is_empty() || !def.enabled_if.is_empty() {
+        entity.insert(BoundFlag {
+            visible: def.visible_if.clone(),
+            enabled: def.enabled_if.clone(),
+        });
+    }
+    let tip = !def.tooltip.is_empty();
+    if tip {
+        let style = source.style("tooltip");
+        let look = style.as_ref().and_then(|style| style.text.clone());
+        let look = look.unwrap_or(UiTextLook {
+            size: 18.0,
+            ..default()
+        });
+        let background = (style.as_ref())
+            .and_then(|style| style.background.as_ref())
+            .map(|fill| source.fill(fill, 1.0));
+        entity.insert(Tip {
+            parts: parse_template(&def.tooltip),
+            background: background.unwrap_or(Fill::Color(Color::srgba(0.05, 0.05, 0.07, 0.95))),
+            radius: style.as_ref().and_then(|style| style.radius).unwrap_or(4.0),
+            text: source.text(&look, 1.0),
+        });
+    }
+    // what reacts to the pointer has to know it is there
+    let mut wants_pointer = states || tip;
+    let mut seen = painted;
+    let mut children = true;
+
+    match &def.widget {
+        UiWidgetDef::Panel => {}
+        UiWidgetDef::Slot => {
+            entity.insert(UiSlot);
+        }
+        UiWidgetDef::Text { text: written } => {
+            let parts = parse_template(written);
+            entity.insert((
+                Text::default(),
+                source.text(&text, opacity),
+                TextTint(color(text.color, opacity)),
+            ));
+            if has_placeholders(&parts) {
+                entity.insert(BoundText { parts });
+            } else {
+                let literal: String = (parts.iter())
+                    .map(|part| match part {
+                        mge_format::TemplatePart::Literal(text) => text.as_str(),
+                        mge_format::TemplatePart::Value { .. } => "",
+                    })
+                    .collect();
+                entity.insert(Text::new(literal));
+            }
+        }
+        UiWidgetDef::Image {
+            image,
+            tint,
+            keep_aspect,
+        } => {
+            seen = true;
+            entity.insert(ImageNode {
+                image: source.image(image),
+                color: color(*tint, opacity),
+                image_mode: if *keep_aspect {
+                    NodeImageMode::Auto
+                } else {
+                    NodeImageMode::Stretch
+                },
+                ..default()
+            });
+        }
+        UiWidgetDef::Button {
+            action,
+            argument,
+            repeat,
+        } => {
+            (seen, wants_pointer) = (true, true);
+            entity.insert((
+                Button,
+                UiButton {
+                    action: action.clone(),
+                    argument: parse_template(argument),
+                    repeat: *repeat,
+                    held: 0.0,
+                },
+            ));
+        }
+        UiWidgetDef::Bar {
+            value,
+            fill,
+            direction,
+        } => {
+            seen = true;
+            let fill = source.fill(fill, opacity);
+            // from the left, or from the bottom upwards
+            let node = Node {
+                position_type: PositionType::Absolute,
+                left: px(0),
+                bottom: px(0),
+                width: percent(if *direction == UiDirection::Row {
+                    0
+                } else {
+                    100
+                }),
+                height: percent(if *direction == UiDirection::Row {
+                    100
+                } else {
+                    0
+                }),
+                ..default()
+            };
+            let fill = part(entity.commands_mut(), id, node, &fill);
+            entity.insert(BoundBar {
+                value: value.clone(),
+                fill,
+                direction: *direction,
+            });
+            children = false;
+        }
+        UiWidgetDef::List { items } => {
+            let mut inherit = inherit.clone();
+            inherit.opacity = opacity;
+            inherit.text = text.clone();
+            inherit.direction = def.layout.direction;
+            let template = ui.def.children(Some(def.id)).next().map(|child| child.id);
+            entity.insert(BoundList {
+                items: items.clone(),
+                source: handle.clone(),
+                template,
+                inherit,
+                entries: Vec::new(),
+            });
+            children = false;
+        }
+        UiWidgetDef::Slider {
+            value,
+            min,
+            max,
+            step,
+            action,
+        } => {
+            (seen, wants_pointer) = (true, true);
+            let style = |name: &str, fallback: Color| {
+                let fill = source.style(name).and_then(|look| look.background);
+                fill.map_or(
+                    Fill::Color(fallback.with_alpha(fallback.alpha() * opacity)),
+                    |fill| source.fill(&fill, opacity),
+                )
+            };
+            let fill = Node {
+                position_type: PositionType::Absolute,
+                left: px(0),
+                top: px(0),
+                height: percent(100),
+                width: percent(0),
+                ..default()
+            };
+            let fill = part(
+                entity.commands_mut(),
+                id,
+                fill,
+                &style("slider_fill", Color::srgba(1.0, 1.0, 1.0, 0.35)),
+            );
+            let thumb = Node {
+                position_type: PositionType::Absolute,
+                top: px(0),
+                height: percent(100),
+                width: px(16),
+                ..default()
+            };
+            let thumb = part(
+                entity.commands_mut(),
+                id,
+                thumb,
+                &style("slider_thumb", Color::WHITE),
+            );
+            entity.commands_mut().entity(thumb).insert(SliderThumb);
+            let (low, high) = (min.min(*max), max.max(*min));
+            entity.insert((
+                Slider::default(),
+                SliderValue(low),
+                SliderRange::new(low, high),
+                SliderStep(if *step > 0.0 {
+                    *step
+                } else {
+                    (high - low) / 100.0
+                }),
+                BoundSlider {
+                    value: value.clone(),
+                    action: action.clone(),
+                },
+                SliderParts { fill, thumb },
+            ));
+            children = false;
+        }
+        UiWidgetDef::Toggle { value, action } => {
+            (seen, wants_pointer) = (true, true);
+            let fill = source.style("toggle_mark").and_then(|look| look.background);
+            let fill = fill.map_or(Fill::Color(Color::WHITE.with_alpha(opacity)), |fill| {
+                source.fill(&fill, opacity)
+            });
+            let mark = Node {
+                display: Display::None,
+                position_type: PositionType::Absolute,
+                left: percent(20),
+                top: percent(20),
+                width: percent(60),
+                height: percent(60),
+                ..default()
+            };
+            let mark = part(entity.commands_mut(), id, mark, &fill);
+            entity.insert((
+                Checkbox,
+                BoundToggle {
+                    value: value.clone(),
+                    action: action.clone(),
+                },
+                ToggleParts { mark },
+            ));
+            children = false;
+        }
+        UiWidgetDef::Instance { ui: other } => {
+            children = false;
+            if let Some(other) = ui.instances.get(other)
+                && inherit.depth < INSTANCE_DEPTH
+            {
+                let mut inherit = inherit.clone();
+                inherit.opacity = opacity;
+                inherit.text = text.clone();
+                inherit.direction = def.layout.direction;
+                inherit.depth += 1;
+                spawn_roots(entity.commands_mut(), assets, other, id, &inherit);
+            }
+        }
+    }
+    if wants_pointer {
+        entity.insert(Hovered::default());
+    } else if !seen || matches!(def.widget, UiWidgetDef::Text { .. }) {
+        // empty containers and text never block the world behind them
+        entity.insert(Pickable::IGNORE);
+    }
+    if children {
+        let mut inherit = inherit.clone();
+        inherit.opacity = opacity;
+        inherit.text = text;
+        inherit.direction = def.layout.direction;
+        for child in ui.def.children(Some(def.id)) {
+            spawn_node(commands, assets, handle, child, id, &inherit);
+        }
+    }
+    Some(id)
+}
+
+/// Spawns the roots of an interface below `parent`.
+pub(crate) fn spawn_roots(
+    commands: &mut Commands,
+    assets: &Assets<MgeUi>,
+    handle: &Handle<MgeUi>,
+    parent: Entity,
+    inherit: &Inherit,
+) {
+    let Some(ui) = assets.get(handle) else {
+        return;
+    };
+    for root in ui.def.children(None) {
+        spawn_node(commands, assets, handle, root, parent, inherit);
+    }
+}
+
+/// Whether an interface and everything it shows is there. What failed to
+/// load counts as there, the rest is shown without it.
+fn ready(
+    handle: &Handle<MgeUi>,
+    assets: &Assets<MgeUi>,
+    server: &AssetServer,
+    seen: &mut HashSet<AssetId<MgeUi>>,
+) -> bool {
+    if !seen.insert(handle.id()) {
+        return true;
+    }
+    let Some(ui) = assets.get(handle) else {
+        return matches!(server.get_load_state(handle), Some(LoadState::Failed(_)));
+    };
+    let mut others = ui.theme.iter().chain(ui.instances.values());
+    others.all(|other| ready(other, assets, server, seen))
+}
+
+/// Spawns the nodes of roots whose interface arrived.
+pub(crate) fn build(
+    roots: Query<(Entity, &UiRoot), Without<Built>>,
+    assets: Res<Assets<MgeUi>>,
+    server: Res<AssetServer>,
+    mut rebind: ResMut<Rebind>,
+    mut commands: Commands,
+) {
+    for (entity, root) in &roots {
+        if !assets.contains(&root.handle)
+            || !ready(&root.handle, &assets, &server, &mut HashSet::default())
+        {
+            continue;
+        }
+        let inherit = Inherit {
+            interface: entity,
+            opacity: 1.0,
+            text: UiTextLook::default(),
+            item: None,
+            direction: UiDirection::Column,
+            depth: 0,
+        };
+        spawn_roots(&mut commands, &assets, &root.handle, entity, &inherit);
+        commands.entity(entity).insert(Built);
+        rebind.wanted = true;
+    }
+}
+
+/// Takes the nodes of every interface away when a file changed, `build`
+/// brings them back.
+pub(crate) fn reload(
+    mut events: MessageReader<AssetEvent<MgeUi>>,
+    roots: Query<Entity, (With<UiRoot>, With<Built>)>,
+    mut commands: Commands,
+) {
+    let modified = |event: &AssetEvent<MgeUi>| matches!(event, AssetEvent::Modified { .. });
+    if events.read().filter(|event| modified(event)).count() == 0 {
+        return;
+    }
+    for root in &roots {
+        commands
+            .entity(root)
+            .despawn_related::<Children>()
+            .remove::<Built>();
+    }
+}

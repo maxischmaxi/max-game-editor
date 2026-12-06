@@ -15,7 +15,8 @@ use bevy::math::{IVec2, Vec3};
 use mge_format::{
     AnimClipDef, AnimatorDef, AssetRef, ColliderAssetDef, ComponentDef, CustomMaterialDef,
     Document, EntityDef, EntityId, LightDef, LightKind, LodAssetDef, LodMeshesDef, LodPartMesh, LodSource,
-    MapDef, MapKind, MaterialDef, NamedRef, PrefabDef, References, Rgba, RigDef, ShaderParam,
+    MapDef, MapKind, MaterialDef, NamedRef, PrefabDef, References, Rgba, RigDef, SchemaDef,
+    ShaderParam, ColumnDef, ColumnKind, TableDef, TableProblem, UiDef, UiLayoutDef, UiNodeDef, UiSize,
     TerrainDef, TerrainTile, TerrainTileRef, TransformDef, WorldDef,
 };
 use mge_runtime::{SKY_TEMPLATE_SHADER, TEMPLATE_SHADER, terrain::TerrainField};
@@ -45,6 +46,20 @@ pub const ANIMATOR_EXTENSION: &str = ".animator.ron";
 
 pub fn is_animator(file: &str) -> bool {
     file.ends_with(ANIMATOR_EXTENSION)
+}
+
+/// Ending of a data table.
+pub const TABLE_EXTENSION: &str = ".table.ron";
+
+pub fn is_table(file: &str) -> bool {
+    file.ends_with(TABLE_EXTENSION)
+}
+
+/// Ending of an interface.
+pub const UI_EXTENSION: &str = ".ui.ron";
+
+pub fn is_ui(file: &str) -> bool {
+    file.ends_with(UI_EXTENSION)
 }
 
 pub fn is_clip(file: &str) -> bool {
@@ -136,7 +151,12 @@ pub(crate) fn stamp_of(path: &Path) -> Option<FileStamp> {
 
 /// Name and extension of a file, "idle.anim.ron" -> ("idle", "anim.ron").
 pub fn split_file_name(base: &str) -> (&str, &str) {
-    for extension in [CLIP_EXTENSION, ANIMATOR_EXTENSION] {
+    for extension in [
+        CLIP_EXTENSION,
+        ANIMATOR_EXTENSION,
+        TABLE_EXTENSION,
+        UI_EXTENSION,
+    ] {
         if let Some(stem) = base.strip_suffix(extension) {
             return (stem, &extension[1..]);
         }
@@ -145,6 +165,161 @@ pub fn split_file_name(base: &str) -> (&str, &str) {
 }
 
 const ANIMATOR_UNDO: usize = 64;
+const TABLE_UNDO: usize = 64;
+const UI_UNDO: usize = 64;
+
+/// A data table of the world. Tables are small and read with the project.
+pub struct TableDoc {
+    pub name: String,
+    pub path: AssetRef,
+    pub def: TableDef,
+    pub dirty: bool,
+    /// Counts up with every change.
+    pub revision: u32,
+    undo: Vec<TableDef>,
+    redo: Vec<TableDef>,
+    edited: Option<Instant>,
+}
+
+impl TableDoc {
+    pub fn new(name: String, path: AssetRef, mut def: TableDef) -> Self {
+        def.repair();
+        Self {
+            name,
+            path,
+            def,
+            dirty: false,
+            revision: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            edited: None,
+        }
+    }
+
+    /// Remembers the state before a change. Changes in quick succession
+    /// form one undo step when `coalesce` is set.
+    pub fn checkpoint(&mut self, coalesce: bool) {
+        let now = Instant::now();
+        let joins = coalesce
+            && self
+                .edited
+                .is_some_and(|edited| now.duration_since(edited) < crate::history::COALESCE_WINDOW);
+        self.edited = Some(now);
+        if joins && !self.undo.is_empty() {
+            return;
+        }
+        self.undo.push(self.def.clone());
+        if self.undo.len() > TABLE_UNDO {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    pub fn touch(&mut self) {
+        self.dirty = true;
+        self.revision += 1;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(before) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.def, before));
+            self.edited = None;
+            self.touch();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(after) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.def, after));
+            self.edited = None;
+            self.touch();
+        }
+    }
+}
+
+/// An interface of the world, read with the project.
+pub struct UiDoc {
+    pub name: String,
+    pub path: AssetRef,
+    pub def: UiDef,
+    pub dirty: bool,
+    /// Counts up with every change.
+    pub revision: u32,
+    undo: Vec<UiDef>,
+    redo: Vec<UiDef>,
+    edited: Option<Instant>,
+}
+
+impl UiDoc {
+    pub fn new(name: String, path: AssetRef, def: UiDef) -> Self {
+        Self {
+            name,
+            path,
+            def,
+            dirty: false,
+            revision: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            edited: None,
+        }
+    }
+
+    /// Remembers the state before a change. Changes in quick succession
+    /// form one undo step when `coalesce` is set.
+    pub fn checkpoint(&mut self, coalesce: bool) {
+        let now = Instant::now();
+        let joins = coalesce
+            && self
+                .edited
+                .is_some_and(|edited| now.duration_since(edited) < crate::history::COALESCE_WINDOW);
+        self.edited = Some(now);
+        if joins && !self.undo.is_empty() {
+            return;
+        }
+        self.undo.push(self.def.clone());
+        if self.undo.len() > UI_UNDO {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    pub fn touch(&mut self) {
+        self.dirty = true;
+        self.revision += 1;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(before) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.def, before));
+            self.edited = None;
+            self.touch();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(after) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.def, after));
+            self.edited = None;
+            self.touch();
+        }
+    }
+}
 
 /// What the skeleton of a model means, a file next to it.
 pub struct RigDoc {
@@ -776,6 +951,10 @@ pub struct Project {
     pub colliders: Vec<ColliderDoc>,
     /// Detail level files found below `assets`.
     pub lods: Vec<LodDoc>,
+    /// The data tables the world lists.
+    pub tables: Vec<TableDoc>,
+    /// The interfaces the world lists.
+    pub interfaces: Vec<UiDoc>,
     /// Animation clips that were opened.
     pub clips: Vec<ClipDoc>,
     /// Animators that were opened.
@@ -786,6 +965,8 @@ pub struct Project {
     pub assets: Vec<String>,
     /// The same files by kind, the pickers read them every frame.
     pub kinds: AssetKinds,
+    /// The components of the game, as it wrote them. None until it did.
+    pub schema: Option<SchemaDef>,
     /// Size and time of the files as the last scan saw them.
     pub meta: HashMap<String, FileMeta>,
     /// A scan a thread is working on.
@@ -892,6 +1073,22 @@ impl Project {
                 edited: None,
             });
         }
+        let mut tables = Vec::new();
+        for table in &world.documents {
+            if !is_table(table.path.as_str()) {
+                continue;
+            }
+            let def = TableDef::decode(&fs::read(root.join(table.path.as_str()))?)?;
+            tables.push(TableDoc::new(table.name.clone(), table.path.clone(), def));
+        }
+        let mut interfaces = Vec::new();
+        for entry in &world.documents {
+            if !is_ui(entry.path.as_str()) {
+                continue;
+            }
+            let def = UiDef::decode(&fs::read(root.join(entry.path.as_str()))?)?;
+            interfaces.push(UiDoc::new(entry.name.clone(), entry.path.clone(), def));
+        }
         let mut project = Self {
             root,
             world_file,
@@ -901,11 +1098,14 @@ impl Project {
             materials,
             colliders: Vec::new(),
             lods: Vec::new(),
+            tables,
+            interfaces,
             clips: Vec::new(),
             animators: Vec::new(),
             rigs: Vec::new(),
             assets: Vec::new(),
             kinds: AssetKinds::default(),
+            schema: None,
             meta: HashMap::new(),
             texts: HashMap::new(),
             scan: None,
@@ -919,9 +1119,21 @@ impl Project {
         if project.maps.is_empty() {
             project.add_map(MapKind::D3);
         }
+        let _ = project.reload_schema();
         report(0.95, "Reading assets");
         project.scan_assets();
         Ok(project)
+    }
+
+    /// Reads the components the game wrote to the project folder.
+    /// Returns how many there are.
+    pub fn reload_schema(&mut self) -> std::result::Result<usize, String> {
+        let file = self.root.join(SchemaDef::FILE);
+        let text = fs::read_to_string(&file).map_err(|error| error.to_string())?;
+        let schema = SchemaDef::from_ron(&text).map_err(|error| error.to_string())?;
+        let count = schema.components.len();
+        self.schema = Some(schema);
+        Ok(count)
     }
 
     fn create(root: PathBuf) -> Result<Self> {
@@ -945,11 +1157,14 @@ impl Project {
             materials: Vec::new(),
             colliders: Vec::new(),
             lods: Vec::new(),
+            tables: Vec::new(),
+            interfaces: Vec::new(),
             clips: Vec::new(),
             animators: Vec::new(),
             rigs: Vec::new(),
             assets: Vec::new(),
             kinds: AssetKinds::default(),
+            schema: None,
             meta: HashMap::new(),
             texts: HashMap::new(),
             scan: None,
@@ -1165,6 +1380,202 @@ impl Project {
         });
         self.touch();
         Ok(self.materials.len() - 1)
+    }
+
+    /// Place of the table called `name`.
+    pub fn table(&self, name: &str) -> Option<usize> {
+        self.tables.iter().position(|table| table.name == name)
+    }
+
+    /// Adds a table with one text column, writes it and returns its index.
+    pub fn add_table(&mut self, name: &str) -> Result<usize> {
+        let def = TableDef {
+            columns: vec![ColumnDef {
+                name: "name".to_owned(),
+                kind: ColumnKind::String,
+                doc: String::new(),
+            }],
+            ..Default::default()
+        };
+        self.add_table_with(name, def)
+    }
+
+    /// A name no table has yet, `base` or `base` with a number.
+    pub fn free_table_name(&self, base: &str) -> String {
+        std::iter::once(base.to_owned())
+            .chain((2..).map(|n| format!("{base}_{n}")))
+            .find(|name| self.table(name).is_none())
+            .expect("a free table name always exists")
+    }
+
+    pub fn add_table_with(&mut self, name: &str, def: TableDef) -> Result<usize> {
+        self.settle_save();
+        check_name(name, "")?;
+        if self.table(name).is_some() {
+            return Err(format!("a table called {name} already exists").into());
+        }
+        let path = AssetRef::new(format!("tables/{name}{TABLE_EXTENSION}"));
+        let doc = TableDoc::new(name.to_owned(), path.clone(), def);
+        write(&self.root.join(path.as_str()), &doc.def.to_ron()?)?;
+        self.world.documents.push(NamedRef {
+            name: name.to_owned(),
+            path,
+        });
+        // the manifest has to know the file right away
+        write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
+        self.tables.push(doc);
+        self.touch();
+        Ok(self.tables.len() - 1)
+    }
+
+    /// Deletes a table. Columns of other tables that point at it stay and
+    /// show up as problems.
+    pub fn remove_table(&mut self, index: usize) -> Result<()> {
+        self.settle_save();
+        let table = self.tables.remove(index);
+        self.world.documents.retain(|entry| entry.path != table.path);
+        write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
+        self.touch();
+        self.remove_file(&table.path)
+    }
+
+    /// Renames a table and its file, the columns pointing at it follow.
+    pub fn rename_table(&mut self, index: usize, name: &str) -> Result<()> {
+        self.settle_save();
+        check_name(name, "")?;
+        let old_name = self.tables[index].name.clone();
+        if old_name == name {
+            return Ok(());
+        }
+        if self.table(name).is_some() {
+            return Err(format!("a table called {name} already exists").into());
+        }
+        let old = self.tables[index].path.clone();
+        let new = AssetRef::new(format!("tables/{name}{TABLE_EXTENSION}"));
+        self.move_file(&old, &new)?;
+        for entry in &mut self.world.documents {
+            if entry.path == old {
+                entry.name = name.to_owned();
+                entry.path = new.clone();
+            }
+        }
+        write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
+        self.tables[index].name = name.to_owned();
+        self.tables[index].path = new;
+        for doc in &mut self.tables {
+            let mut changed = false;
+            for column in &mut doc.def.columns {
+                changed |= column.kind.retarget(&old_name, name);
+            }
+            if changed {
+                doc.touch();
+            }
+        }
+        self.touch();
+        Ok(())
+    }
+
+    /// Place of the interface called `name`.
+    pub fn interface(&self, name: &str) -> Option<usize> {
+        self.interfaces.iter().position(|doc| doc.name == name)
+    }
+
+    /// A name no interface has yet, `base` or `base` with a number.
+    pub fn free_interface_name(&self, base: &str) -> String {
+        std::iter::once(base.to_owned())
+            .chain((2..).map(|n| format!("{base}_{n}")))
+            .find(|name| self.interface(name).is_none())
+            .expect("a free interface name always exists")
+    }
+
+    /// Adds an interface with one panel that fills the screen, writes it
+    /// and returns its index.
+    pub fn add_interface(&mut self, name: &str) -> Result<usize> {
+        self.settle_save();
+        check_name(name, "")?;
+        if self.interface(name).is_some() {
+            return Err(format!("an interface called {name} already exists").into());
+        }
+        let def = UiDef {
+            nodes: vec![UiNodeDef {
+                id: 1,
+                name: "root".to_owned(),
+                layout: UiLayoutDef {
+                    width: UiSize::Percent(100.0),
+                    height: UiSize::Percent(100.0),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let path = AssetRef::new(format!("ui/{name}{UI_EXTENSION}"));
+        let doc = UiDoc::new(name.to_owned(), path.clone(), def);
+        write(&self.root.join(path.as_str()), &doc.def.to_ron()?)?;
+        self.world.documents.push(NamedRef {
+            name: name.to_owned(),
+            path,
+        });
+        // the manifest has to know the file right away
+        write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
+        self.interfaces.push(doc);
+        self.touch();
+        Ok(self.interfaces.len() - 1)
+    }
+
+    /// Deletes an interface. Others that show it keep pointing at it and
+    /// show up as problems.
+    pub fn remove_interface(&mut self, index: usize) -> Result<()> {
+        self.settle_save();
+        let doc = self.interfaces.remove(index);
+        self.world.documents.retain(|entry| entry.path != doc.path);
+        write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
+        self.touch();
+        self.remove_file(&doc.path)
+    }
+
+    /// Renames an interface and its file, those that show it follow.
+    pub fn rename_interface(&mut self, index: usize, name: &str) -> Result<()> {
+        self.settle_save();
+        check_name(name, "")?;
+        if self.interfaces[index].name == name {
+            return Ok(());
+        }
+        if self.interface(name).is_some() {
+            return Err(format!("an interface called {name} already exists").into());
+        }
+        let old = self.interfaces[index].path.clone();
+        let new = AssetRef::new(format!("ui/{name}{UI_EXTENSION}"));
+        self.move_file(&old, &new)?;
+        for entry in &mut self.world.documents {
+            if entry.path == old {
+                entry.name = name.to_owned();
+                entry.path = new.clone();
+            }
+        }
+        write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
+        self.interfaces[index].name = name.to_owned();
+        self.interfaces[index].path = new.clone();
+        for doc in &mut self.interfaces {
+            let mut changed = false;
+            doc.def.visit_refs(&mut |reference| {
+                if *reference == old {
+                    *reference = new.clone();
+                    changed = true;
+                }
+            });
+            if changed {
+                doc.touch();
+            }
+        }
+        self.touch();
+        Ok(())
+    }
+
+    /// What is wrong with the table, checked against the others.
+    pub fn table_problems(&self, index: usize) -> Vec<TableProblem> {
+        let others = |name: &str| self.tables.iter().find(|doc| doc.name == name).map(|doc| &doc.def);
+        self.tables[index].def.problems(&others)
     }
 
     /// Adds a material together with a new shader made from the template.
@@ -1695,6 +2106,8 @@ impl Project {
             || self.colliders.iter().any(|doc| doc.dirty)
             || self.lods.iter().any(|doc| doc.dirty)
             || self.clips.iter().any(|doc| doc.dirty)
+            || self.tables.iter().any(|doc| doc.dirty)
+            || self.interfaces.iter().any(|doc| doc.dirty)
             || self.animators.iter().any(|doc| doc.dirty)
             || self.rigs.iter().any(|doc| doc.dirty)
     }
@@ -1817,6 +2230,18 @@ impl Project {
                 keys.push(Key::Clip(doc.path.clone()));
             }
         }
+        for doc in &mut self.tables {
+            if std::mem::take(&mut doc.dirty) {
+                units.push(Unit::Table(doc.path.clone(), doc.def.clone()));
+                keys.push(Key::Table(doc.path.clone()));
+            }
+        }
+        for doc in &mut self.interfaces {
+            if std::mem::take(&mut doc.dirty) {
+                units.push(Unit::Ui(doc.path.clone(), doc.def.clone()));
+                keys.push(Key::Ui(doc.path.clone()));
+            }
+        }
         for doc in &mut self.animators {
             if std::mem::take(&mut doc.dirty) {
                 units.push(Unit::Animator(doc.path.clone(), doc.def.clone()));
@@ -1881,6 +2306,8 @@ impl Project {
                 }
                 Key::Lod(path) => mark(&mut self.lods, &path, |d| (&d.path, &mut d.dirty)),
                 Key::Clip(path) => mark(&mut self.clips, &path, |d| (&d.path, &mut d.dirty)),
+                Key::Table(path) => mark(&mut self.tables, &path, |d| (&d.path, &mut d.dirty)),
+                Key::Ui(path) => mark(&mut self.interfaces, &path, |d| (&d.path, &mut d.dirty)),
                 Key::Animator(path) => {
                     mark(&mut self.animators, &path, |d| (&d.path, &mut d.dirty))
                 }
@@ -2238,6 +2665,58 @@ mod tests {
         assert_eq!(reopened.maps[1].def.kind, MapKind::D2);
         assert_eq!(reopened.world.default_map.as_deref(), Some("map_1"));
 
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_interface_is_listed_in_the_world() {
+        let dir = std::env::temp_dir().join(format!("mge_interface_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut project = Project::open(&dir).unwrap();
+        let index = project.add_interface("hud").unwrap();
+        assert!(project.add_interface("hud").is_err());
+        assert_eq!(project.world.documents.len(), 1);
+        assert_eq!(project.world.documents[0].name, "hud");
+        assert!(dir.join("ui/hud.ui.ron").is_file());
+        assert_eq!(project.interfaces[index].def.nodes.len(), 1);
+
+        let reopened = Project::open(&dir).unwrap();
+        assert_eq!(reopened.world.documents, project.world.documents);
+        assert_eq!(reopened.interfaces[0].def, project.interfaces[index].def);
+
+        project.rename_interface(index, "menu").unwrap();
+        assert_eq!(project.world.documents[0].name, "menu");
+        assert!(dir.join("ui/menu.ui.ron").is_file());
+        assert!(!dir.join("ui/hud.ui.ron").exists());
+        project.remove_interface(index).unwrap();
+        assert!(project.world.documents.is_empty());
+        assert!(!dir.join("ui/menu.ui.ron").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adding_a_table_lists_it_in_the_world() {
+        let dir = std::env::temp_dir().join(format!("mge_table_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut project = Project::open(&dir).unwrap();
+        let index = project.add_table("generators").unwrap();
+        assert!(project.add_table("generators").is_err());
+        assert_eq!(project.world.documents.len(), 1);
+        assert_eq!(project.world.documents[0].name, "generators");
+        assert!(dir.join("tables/generators.table.ron").is_file());
+
+        // listed on disk as well, a game that runs sees it at once
+        let reopened = Project::open(&dir).unwrap();
+        assert_eq!(reopened.world.documents, project.world.documents);
+        assert_eq!(reopened.tables[0].def, project.tables[index].def);
+
+        project.rename_table(index, "buildings").unwrap();
+        assert_eq!(project.world.documents[0].name, "buildings");
+        assert!(dir.join("tables/buildings.table.ron").is_file());
+        assert!(!dir.join("tables/generators.table.ron").exists());
+        project.remove_table(index).unwrap();
+        assert!(project.world.documents.is_empty());
+        assert!(!dir.join("tables/buildings.table.ron").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 

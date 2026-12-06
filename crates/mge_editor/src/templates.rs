@@ -210,6 +210,7 @@ impl Pack {
                 maps: Vec::new(),
                 prefabs: Vec::new(),
                 materials: Vec::new(),
+                documents: Vec::new(),
                 default_map: None,
                 collision_layers: vec!["default".into()],
             },

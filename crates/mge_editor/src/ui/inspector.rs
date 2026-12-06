@@ -7,12 +7,12 @@ use bevy::math::{EulerRot, Quat, UVec2, Vec2, Vec3};
 use bevy_egui::egui::{self, DragValue};
 use mge_format::{
     AssetRef, BodyKind, CameraDef, ColliderAssetDef, ColliderDef, ColliderShape, ComponentDef,
-    DepthOfFieldDef, DofMode, EMPTY_TILE, EntityDef, LightDef, LightKind, LodAssetDef, LodDef,
-    MassDef, MeshDef, MeshShape, ModelDef, OverridePatch, PrefabInstanceDef, PrefabOverride,
-    PropertyValue, Rgba, RigidBodyDef, SpriteDef, TilemapLayerDef, TransformDef,
+    DepthOfFieldDef, DofMode, EMPTY_TILE, EntityDef, EntityId, LightDef, LightKind, LodAssetDef, LodDef,
+    InteractCursor, InteractShape, InteractableDef, MarkerDef, MarkerShape, MassDef, MeshDef, MeshShape, ModelDef, OverridePatch, PrefabInstanceDef, PrefabOverride, TriggerDef,
+    PropertyValue, Rgba, RigidBodyDef, SchemaDef, SpriteDef, TilemapLayerDef, TransformDef,
 };
 
-use super::material;
+use super::{fields, material};
 use crate::{
     project::{MapDoc, Project},
     state::Editor,
@@ -32,6 +32,20 @@ pub(super) struct Catalog<'a> {
     pub prefabs: &'a [MapDoc],
     pub colliders: Vec<&'a str>,
     pub animators: Vec<&'a str>,
+    /// Every file below `assets`.
+    pub files: &'a [String],
+    /// What the game registered.
+    pub schema: Option<&'a SchemaDef>,
+    /// Entities of the inspected map, for fields that point at one.
+    pub entities: Vec<(EntityId, &'a str)>,
+    /// Kinds the markers of the inspected map have, sorted.
+    pub marker_kinds: Vec<&'a str>,
+    /// The selected entity shows something.
+    pub visible: bool,
+    /// The selected entity has a collider.
+    pub solid: bool,
+    /// The selected entity has a sensor collider.
+    pub sensor: bool,
     /// Model of the inspected entity.
     pub model: Option<(AssetRef, u32)>,
     /// File the detail levels of the inspected entity are made from, a model or a mesh.
@@ -62,6 +76,10 @@ pub(super) enum Wish {
     LodDistance(AssetRef, f32),
     /// Remove every tile of the layer.
     ClearTiles,
+    /// Select the entity a field points at.
+    Select(EntityId),
+    /// Give the entity a sensor collider.
+    AddSensor,
 }
 
 impl<'a> Catalog<'a> {
@@ -75,6 +93,13 @@ impl<'a> Catalog<'a> {
             prefabs: &project.prefabs,
             colliders: project.colliders.iter().map(|c| c.path.as_str()).collect(),
             animators: files(&project.kinds.animators),
+            files: &project.assets,
+            schema: project.schema.as_ref(),
+            entities: Vec::new(),
+            marker_kinds: Vec::new(),
+            visible: false,
+            solid: false,
+            sensor: false,
             model: None,
             lod_model: None,
             lod_prefab: None,
@@ -145,12 +170,32 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         (prefab, stand_in, baking, setup)
     });
     catalog.grabbed = editor.sub_selection;
+    let entities = &editor.map().def.entities;
+    catalog.entities = entities.iter().map(|e| (e.id, e.name.as_str())).collect();
+    catalog.marker_kinds = marker_kinds(entities);
+    catalog.visible = before.components.iter().any(|component| {
+        matches!(
+            component,
+            ComponentDef::Model(_) | ComponentDef::Mesh(_) | ComponentDef::Sprite(_)
+        )
+    });
+    catalog.solid = before
+        .components
+        .iter()
+        .any(|component| matches!(component, ComponentDef::Collider(_)));
+    catalog.sensor = before
+        .components
+        .iter()
+        .any(|component| matches!(component, ComponentDef::Collider(collider) if collider.sensor));
     catalog.tiles = editor.selected_layer().map_or(0, |layer| {
         let tiles = layer.chunks.iter().flat_map(|chunk| &chunk.tiles);
         tiles.filter(|tile| **tile != EMPTY_TILE).count()
     });
     entity(ui, &mut after, &catalog);
     let wish = catalog.wish.take();
+    if matches!(wish, Some(Wish::AddSensor)) {
+        after.components.push(ComponentDef::Collider(sensor_box()));
+    }
     let kinds = |entity: &EntityDef| -> Vec<_> {
         entity
             .components
@@ -220,7 +265,8 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         Some(Wish::LodDistance(lod, distance)) => {
             crate::impostor::set_distance(editor, &lod, distance)
         }
-        Some(Wish::ClearTiles) | None => {}
+        Some(Wish::Select(id)) => editor.select(Some(id)),
+        Some(Wish::ClearTiles | Wish::AddSensor) | None => {}
     }
     if lod_prefab.is_some()
         && let Some(error) = &editor.lod.impostor_error
@@ -422,7 +468,7 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
         "properties",
         "Properties",
         |_| {},
-        |ui| properties_ui(ui, &mut entity.properties),
+        |ui| properties_ui(ui, &mut entity.properties, catalog),
     );
 
     let mut remove = None;
@@ -431,11 +477,12 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
     let count = entity.components.len();
     for (index, component) in entity.components.iter_mut().enumerate() {
         ui.push_id(index, |ui| {
-            let name = theme::title(component_name(component));
+            let salt = component_name(component).to_owned();
+            let name = theme::title(&salt);
             let mut trashed = false;
             let header = theme::fold(
                 ui,
-                component_name(component),
+                salt,
                 &name,
                 |ui| {
                     trashed =
@@ -478,7 +525,7 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
     ui.menu_button(
         theme::with_icon(theme::icon::PLUS, "Add Component", theme::TEXT),
         |ui| {
-            let options: [(&str, fn() -> ComponentDef); 9] = [
+            let options: [(&str, fn() -> ComponentDef); 12] = [
                 ("mesh", || {
                     ComponentDef::Mesh(MeshDef {
                         shape: MeshShape::Cuboid { size: Vec3::ONE },
@@ -526,6 +573,11 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                         asset: AssetRef::new(""),
                     })
                 }),
+                ("marker", || ComponentDef::Marker(MarkerDef::default())),
+                ("interactable", || {
+                    ComponentDef::Interactable(InteractableDef::default())
+                }),
+                ("trigger", || ComponentDef::Trigger(TriggerDef::default())),
             ];
             let first_image = catalog.images.first().copied().unwrap_or_default();
             let flat = [
@@ -560,6 +612,28 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                     ui.close();
                 }
             }
+            // what the game registered, one of each
+            let game = catalog.schema.map_or(&[][..], |schema| &schema.components);
+            if !game.is_empty() {
+                ui.separator();
+            }
+            for component in game {
+                let taken = entity.components.iter().any(
+                    |c| matches!(c, ComponentDef::Game(game) if game.name == component.name),
+                );
+                let text =
+                    theme::with_icon(theme::icon::PUZZLE_PIECE, &component.name, theme::TEXT);
+                let mut button = ui.add_enabled(!taken, egui::Button::new(text));
+                if !component.doc.is_empty() {
+                    button = button.on_hover_text(&component.doc);
+                }
+                if button.clicked() {
+                    entity
+                        .components
+                        .push(ComponentDef::Game(fields::new_game(component)));
+                    ui.close();
+                }
+            }
         },
     );
 }
@@ -579,6 +653,10 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
         instance_ui(ui, instance, catalog);
         return;
     }
+    if let ComponentDef::Game(game) = component {
+        fields::game_ui(ui, game, catalog);
+        return;
+    }
     grid(ui, "component", |ui| match component {
         ComponentDef::Mesh(mesh) => mesh_ui(ui, mesh, catalog),
         ComponentDef::Model(model) => model_ui(ui, model, catalog),
@@ -589,6 +667,10 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
         ComponentDef::PrefabInstance(instance) => {
             row(ui, "prefab", |ui| readout(ui, instance.prefab.as_str()));
         }
+        ComponentDef::Game(_) => {}
+        ComponentDef::Marker(marker) => marker_ui(ui, marker, catalog),
+        ComponentDef::Interactable(interactable) => interactable_ui(ui, interactable, catalog),
+        ComponentDef::Trigger(trigger) => trigger_ui(ui, trigger, catalog),
         ComponentDef::Sprite(sprite) => sprite_ui(ui, sprite, catalog),
         ComponentDef::TilemapLayer(layer) => tilemap_ui(ui, layer, catalog),
         ComponentDef::Lod(lod) => lod_ui(ui, lod, catalog),
@@ -681,6 +763,10 @@ fn tilemap_ui(ui: &mut egui::Ui, layer: &mut TilemapLayerDef, catalog: &Catalog)
 }
 
 fn same_kind(a: &ComponentDef, b: &ComponentDef) -> bool {
+    // game components are told apart by their name
+    if let (ComponentDef::Game(a), ComponentDef::Game(b)) = (a, b) {
+        return a.name == b.name;
+    }
     std::mem::discriminant(a) == std::mem::discriminant(b)
 }
 
@@ -777,7 +863,7 @@ fn override_ui(
     }
 
     theme::section(ui, "Properties");
-    properties_ui(ui, &mut properties);
+    properties_ui(ui, &mut properties, catalog);
 
     if (&transform, &components, &properties) != (&before.0, &before.1, &before.2) {
         instance.overrides.retain(|o| o.target != target.id);
@@ -799,7 +885,7 @@ fn override_ui(
     }
 }
 
-const PROPERTY_TYPES: [(&str, fn() -> PropertyValue); 7] = [
+const PROPERTY_TYPES: [(&str, fn() -> PropertyValue); 10] = [
     ("bool", || PropertyValue::Bool(false)),
     ("int", || PropertyValue::Int(0)),
     ("float", || PropertyValue::Float(0.0)),
@@ -807,6 +893,9 @@ const PROPERTY_TYPES: [(&str, fn() -> PropertyValue); 7] = [
     ("vec3", || PropertyValue::Vec3(Vec3::ZERO)),
     ("color", || PropertyValue::Color(Rgba::WHITE)),
     ("asset", || PropertyValue::Asset(AssetRef(String::new()))),
+    ("vec2", || PropertyValue::Vec2(Vec2::ZERO)),
+    ("entity", || PropertyValue::Entity(None)),
+    ("list", || PropertyValue::List(Vec::new())),
 ];
 
 fn property_type(value: &PropertyValue) -> &'static str {
@@ -818,17 +907,28 @@ fn property_type(value: &PropertyValue) -> &'static str {
         PropertyValue::Vec3(_) => "vec3",
         PropertyValue::Color(_) => "color",
         PropertyValue::Asset(_) => "asset",
+        PropertyValue::Vec2(_) => "vec2",
+        PropertyValue::Entity(_) => "entity",
+        PropertyValue::List(_) => "list",
+        PropertyValue::Enum(_) => "enum",
+        PropertyValue::Struct(_) => "struct",
+        PropertyValue::Big(_) => "big",
+        PropertyValue::Growth(_) => "growth",
     }
 }
 
 /// Free form values a game reads from the spawned entity.
-fn properties_ui(ui: &mut egui::Ui, properties: &mut BTreeMap<String, PropertyValue>) {
+fn properties_ui(
+    ui: &mut egui::Ui,
+    properties: &mut BTreeMap<String, PropertyValue>,
+    catalog: &Catalog,
+) {
     let mut remove = None;
     for (index, (name, value)) in properties.iter_mut().enumerate() {
         ui.push_id(index, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(name);
-                property_value(ui, value);
+                property_value(ui, value, catalog);
                 if theme::icon_button(ui, theme::icon::X, "Remove").clicked() {
                     remove = Some(name.clone());
                 }
@@ -865,7 +965,7 @@ fn properties_ui(ui: &mut egui::Ui, properties: &mut BTreeMap<String, PropertyVa
     ui.data_mut(|data| data.insert_temp(id, name));
 }
 
-fn property_value(ui: &mut egui::Ui, value: &mut PropertyValue) {
+fn property_value(ui: &mut egui::Ui, value: &mut PropertyValue, catalog: &Catalog) {
     let current = property_type(value);
     egui::ComboBox::from_id_salt("type")
         .selected_text(current)
@@ -895,10 +995,50 @@ fn property_value(ui: &mut egui::Ui, value: &mut PropertyValue) {
         PropertyValue::Asset(value) => {
             ui.text_edit_singleline(&mut value.0);
         }
+        PropertyValue::Vec2(value) => vec2(ui, value, 0.05),
+        PropertyValue::Entity(value) => {
+            let size = egui::vec2(200.0, ui.spacing().interact_size.y);
+            ui.allocate_ui(size, |ui| fields::entity_field(ui, value, catalog));
+        }
+        PropertyValue::List(items) => {
+            let mut remove = None;
+            ui.vertical(|ui| {
+                for (index, item) in items.iter_mut().enumerate() {
+                    ui.push_id(index, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            property_value(ui, item, catalog);
+                            if theme::icon_button(ui, theme::icon::TRASH, "Remove item").clicked()
+                            {
+                                remove = Some(index);
+                            }
+                        });
+                    });
+                }
+                if theme::icon_button(ui, theme::icon::PLUS, "Add item").clicked() {
+                    // more of what the list holds already
+                    let new = items.last().map_or(PropertyValue::Float(0.0), |last| {
+                        let kind = property_type(last);
+                        let make = PROPERTY_TYPES.iter().find(|(label, _)| *label == kind);
+                        make.map_or_else(|| last.clone(), |(_, make)| make())
+                    });
+                    items.push(new);
+                }
+            });
+            if let Some(index) = remove {
+                items.remove(index);
+            }
+        }
+        // only game components make these
+        PropertyValue::Enum(_)
+        | PropertyValue::Struct(_)
+        | PropertyValue::Big(_)
+        | PropertyValue::Growth(_) => {
+            ui.label(fields::summary(value));
+        }
     }
 }
 
-fn component_name(component: &ComponentDef) -> &'static str {
+fn component_name(component: &ComponentDef) -> &str {
     match component {
         ComponentDef::Model(_) => "model",
         ComponentDef::Mesh(_) => "mesh",
@@ -912,7 +1052,212 @@ fn component_name(component: &ComponentDef) -> &'static str {
         ComponentDef::Lod(_) => "level of detail",
         ComponentDef::DepthOfField(_) => "depth of field",
         ComponentDef::Animator(_) => "animator",
+        ComponentDef::Game(game) => &game.name,
+        ComponentDef::Marker(_) => "marker",
+        ComponentDef::Interactable(_) => "interactable",
+        ComponentDef::Trigger(_) => "trigger",
     }
+}
+
+/// The kinds the markers of a map have, each once and sorted.
+fn marker_kinds(entities: &[EntityDef]) -> Vec<&str> {
+    let components = entities.iter().flat_map(|entity| &entity.components);
+    let mut kinds: Vec<&str> = components
+        .filter_map(|component| match component {
+            ComponentDef::Marker(marker) if !marker.kind.is_empty() => Some(marker.kind.as_str()),
+            _ => None,
+        })
+        .collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    kinds
+}
+
+/// The collider a new trigger zone reports through.
+pub(super) fn sensor_box() -> ColliderDef {
+    ColliderDef {
+        sensor: true,
+        ..ColliderDef::new(ColliderShape::Box {
+            size: Vec3::splat(2.0),
+        })
+    }
+}
+
+fn trigger_ui(ui: &mut egui::Ui, trigger: &mut TriggerDef, catalog: &Catalog) {
+    if !catalog.sensor {
+        ui.horizontal(|ui| {
+            ui.colored_label(theme::WARN, "needs a sensor collider");
+            if ui.button("Add").clicked() {
+                catalog.wish.set(Some(Wish::AddSensor));
+            }
+        });
+    }
+    grid(ui, "trigger", |ui| {
+        row_hint(ui, "name", "What the game tells zones apart by.", |ui| {
+            let width = ui.available_width();
+            theme::text_field(ui, &mut trigger.name, "", width);
+        });
+        row_hint(ui, "once", "Stops reporting after the first entity entered.", |ui| {
+            theme::switch(ui, &mut trigger.once);
+        });
+    });
+    let title = format!("Only tags ({})", trigger.tags.len());
+    let mut add = false;
+    let mut remove = None;
+    theme::fold(
+        ui,
+        "trigger tags",
+        &title,
+        |ui| add = theme::icon_button(ui, theme::icon::PLUS, "Add tag").clicked(),
+        |ui| {
+            for (index, tag) in trigger.tags.iter_mut().enumerate() {
+                ui.push_id(index, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::icon_button(ui, theme::icon::X, "Remove").clicked() {
+                            remove = Some(index);
+                        }
+                        ui.add(egui::TextEdit::singleline(tag).desired_width(f32::INFINITY));
+                    });
+                });
+            }
+            if trigger.tags.is_empty() {
+                ui.weak("Everything counts.");
+            }
+        },
+    );
+    if let Some(index) = remove {
+        trigger.tags.remove(index);
+    }
+    if add {
+        trigger.tags.push(String::new());
+    }
+}
+
+fn interactable_ui(ui: &mut egui::Ui, interactable: &mut InteractableDef, catalog: &Catalog) {
+    if !catalog.visible && !catalog.solid {
+        ui.colored_label(theme::WARN, "nothing to click, add a model, mesh or sprite");
+    }
+    grid(ui, "interactable", |ui| {
+        row(ui, "enabled", |ui| {
+            theme::switch(ui, &mut interactable.enabled);
+        });
+        row_hint(ui, "shape", "What the pointer has to hit.", |ui| {
+            let usable = catalog.solid || interactable.shape == InteractShape::Collider;
+            ui.add_enabled_ui(usable, |ui| {
+                let current = match interactable.shape {
+                    InteractShape::Visual => "visual",
+                    InteractShape::Collider => "collider",
+                };
+                choice(ui, current, &mut interactable.shape, || {
+                    vec![
+                        ("visual", InteractShape::Visual),
+                        ("collider", InteractShape::Collider),
+                    ]
+                });
+            })
+            .response
+            .on_disabled_hover_text("add a collider first");
+        });
+        row_hint(
+            ui,
+            "max distance",
+            "How far the camera may be away, 0 for any distance.",
+            |ui| {
+                let drag = DragValue::new(&mut interactable.max_distance)
+                    .speed(0.1)
+                    .range(0.0..=f32::MAX)
+                    .custom_formatter(|value, _| {
+                        if value <= 0.0 {
+                            "unlimited".to_owned()
+                        } else {
+                            format!("{value:.1}")
+                        }
+                    });
+                ui.add_sized(ui.available_size(), drag);
+            },
+        );
+        row_hint(ui, "highlight", "Glow while the pointer is over it.", |ui| {
+            let mut on = interactable.highlight.is_some();
+            if theme::switch(ui, &mut on).changed() {
+                interactable.highlight = on.then(|| Rgba::rgb(0.25, 0.25, 0.25));
+            }
+            if let Some(tint) = &mut interactable.highlight {
+                color_opaque(ui, tint);
+            }
+        });
+        row(ui, "cursor", |ui| {
+            let current = match interactable.cursor {
+                InteractCursor::Default => "default",
+                InteractCursor::Pointer => "pointer",
+                InteractCursor::Grab => "grab",
+            };
+            choice(ui, current, &mut interactable.cursor, || {
+                vec![
+                    ("default", InteractCursor::Default),
+                    ("pointer", InteractCursor::Pointer),
+                    ("grab", InteractCursor::Grab),
+                ]
+            });
+        });
+        row_hint(
+            ui,
+            "repeat",
+            "Clicks per second while the button is held, 0 for none.",
+            |ui| {
+                let drag = DragValue::new(&mut interactable.repeat)
+                    .speed(0.1)
+                    .range(0.0..=60.0)
+                    .suffix(" /s");
+                ui.add_sized(ui.available_size(), drag);
+            },
+        );
+        row_hint(ui, "hint", "Text the game may show while hovering.", |ui| {
+            let width = ui.available_width();
+            theme::text_field(ui, &mut interactable.hint, "", width);
+        });
+    });
+}
+
+fn marker_ui(ui: &mut egui::Ui, marker: &mut MarkerDef, catalog: &Catalog) {
+    row_hint(ui, "kind", "What the game looks this marker up by.", |ui| {
+        ui.horizontal(|ui| {
+            let gap = ui.spacing().item_spacing.x;
+            let width = (ui.available_width() - theme::CONTROL - gap).max(24.0);
+            theme::text_field(ui, &mut marker.kind, "player_start", width);
+            // the kinds already in the map, so they are not typed twice
+            let others = !catalog.marker_kinds.is_empty();
+            ui.add_enabled_ui(others, |ui| {
+                let list = theme::icon_button(ui, theme::icon::CARET_DOWN, "Kinds in this map");
+                egui::Popup::menu(&list).show(|ui| {
+                    for kind in &catalog.marker_kinds {
+                        if ui.selectable_label(*kind == marker.kind, *kind).clicked() {
+                            marker.kind = (*kind).to_owned();
+                        }
+                    }
+                });
+            });
+        });
+    });
+    let current = match marker.shape {
+        MarkerShape::Point => "point",
+        MarkerShape::Box { .. } => "box",
+        MarkerShape::Sphere { .. } => "sphere",
+    };
+    row(ui, "shape", |ui| {
+        choice(ui, current, &mut marker.shape, || {
+            vec![
+                ("point", MarkerShape::Point),
+                ("box", MarkerShape::Box { size: Vec3::ONE }),
+                ("sphere", MarkerShape::Sphere { radius: 0.5 }),
+            ]
+        });
+    });
+    match &mut marker.shape {
+        MarkerShape::Point => {}
+        MarkerShape::Box { size } => row(ui, "size", |ui| vec3(ui, size, 0.05)),
+        MarkerShape::Sphere { radius } => row(ui, "radius", |ui| drag(ui, radius, 0.05, 0.0)),
+    }
+    row(ui, "color", |ui| color_opaque(ui, &mut marker.color));
 }
 
 fn mesh_ui(ui: &mut egui::Ui, mesh: &mut MeshDef, catalog: &Catalog) {
@@ -1457,6 +1802,22 @@ pub(super) fn grid(ui: &mut egui::Ui, id: &str, content: impl FnOnce(&mut egui::
 
 /// One line of a [`grid`]: the label in a fixed column, the value fills the rest.
 pub(super) fn row(ui: &mut egui::Ui, label: &str, content: impl FnOnce(&mut egui::Ui)) {
+    row_hint(ui, label, "", content);
+}
+
+/// A [`row`] whose label explains itself when hovered.
+pub(super) fn row_hint(
+    ui: &mut egui::Ui,
+    label: &str,
+    hint: &str,
+    content: impl FnOnce(&mut egui::Ui),
+) {
+    let labelled = |ui: &mut egui::Ui, text: egui::RichText| {
+        let label = ui.add(egui::Label::new(text).truncate());
+        if !hint.is_empty() {
+            label.on_hover_text(hint);
+        }
+    };
     let width = ui.available_width();
     let height = ui.spacing().interact_size.y;
     let gap = ui.spacing().item_spacing.x;
@@ -1475,7 +1836,7 @@ pub(super) fn row(ui: &mut egui::Ui, label: &str, content: impl FnOnce(&mut egui
         });
     };
     if width < STACK_BELOW {
-        ui.add(egui::Label::new(text.small()).truncate());
+        labelled(ui, text.small());
         value(ui, width);
         ui.add_space(2.0);
         return;
@@ -1485,7 +1846,7 @@ pub(super) fn row(ui: &mut egui::Ui, label: &str, content: impl FnOnce(&mut egui
         let layout = egui::Layout::left_to_right(egui::Align::Center);
         ui.allocate_ui_with_layout(egui::vec2(label_width, height), layout, |ui| {
             ui.set_min_width(label_width);
-            ui.add(egui::Label::new(text).truncate());
+            labelled(ui, text);
         });
         value(ui, (width - label_width - gap).max(0.0));
     });
@@ -1562,7 +1923,7 @@ fn uvec2(ui: &mut egui::Ui, value: &mut UVec2) {
     });
 }
 
-fn vec2(ui: &mut egui::Ui, value: &mut Vec2, speed: f64) {
+pub(super) fn vec2(ui: &mut egui::Ui, value: &mut Vec2, speed: f64) {
     let mut parts = [&mut value.x, &mut value.y];
     fields::<2>(ui, |ui, index, size| {
         ui.add_sized(size, DragValue::new(&mut *parts[index]).speed(speed))

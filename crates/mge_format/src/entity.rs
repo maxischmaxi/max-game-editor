@@ -37,6 +37,20 @@ impl EntityDef {
             components: Vec::new(),
         }
     }
+
+    /// Calls `visit` for every reference to another entity, the parent is not one.
+    pub fn visit_entities(&mut self, visit: &mut dyn FnMut(&mut Option<EntityId>)) {
+        for value in self.properties.values_mut() {
+            value.visit_entities(visit);
+        }
+        for component in &mut self.components {
+            if let ComponentDef::Game(game) = component {
+                for value in game.fields.values_mut() {
+                    value.visit_entities(visit);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,6 +70,114 @@ pub enum ComponentDef {
     DepthOfField(DepthOfFieldDef),
     /// Animates the model on the same entity.
     Animator(crate::AnimatorRefDef),
+    /// A component of the game, see [`crate::SchemaDef`].
+    Game(GameComponentDef),
+    /// A named spot or area for game logic.
+    Marker(MarkerDef),
+    /// Lets the player point at and click the entity.
+    Interactable(InteractableDef),
+    /// Reports what enters and leaves the sensor colliders of the entity.
+    Trigger(TriggerDef),
+}
+
+/// Reports what enters and leaves the sensor colliders of the entity.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TriggerDef {
+    /// Free name the game tells zones apart by, like `shop`.
+    pub name: String,
+    /// Only entities with one of these tags count. Empty lets everything in.
+    pub tags: Vec<String>,
+    /// Stops reporting after the first entity entered.
+    pub once: bool,
+}
+
+/// Lets the player point at and click the entity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InteractableDef {
+    pub enabled: bool,
+    /// Farthest the camera may be away, 0 for any distance.
+    pub max_distance: f32,
+    pub shape: InteractShape,
+    /// Light added to the entity while it is pointed at.
+    pub highlight: Option<Rgba>,
+    pub cursor: InteractCursor,
+    /// Clicks per second while the button is held, 0 for none.
+    pub repeat: f32,
+    /// Text for the game to show, like a tooltip.
+    pub hint: String,
+}
+
+impl Default for InteractableDef {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_distance: 0.0,
+            shape: InteractShape::Visual,
+            highlight: Some(Rgba::rgb(0.25, 0.25, 0.25)),
+            cursor: InteractCursor::Pointer,
+            repeat: 0.0,
+            hint: String::new(),
+        }
+    }
+}
+
+/// What of the entity is pointed at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum InteractShape {
+    /// Its meshes and sprites.
+    #[default]
+    Visual,
+    /// Its colliders.
+    Collider,
+}
+
+/// The mouse cursor over the entity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum InteractCursor {
+    Default,
+    #[default]
+    Pointer,
+    Grab,
+}
+
+/// A named spot or area for game logic. Not visible in the game.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MarkerDef {
+    /// What the spot is for, like `player_start`. The game looks markers up by it.
+    pub kind: String,
+    pub shape: MarkerShape,
+    /// Colour in the editor.
+    pub color: Rgba,
+}
+
+impl Default for MarkerDef {
+    fn default() -> Self {
+        Self {
+            kind: String::new(),
+            shape: MarkerShape::Point,
+            color: Rgba::rgb(0.3, 0.9, 0.5),
+        }
+    }
+}
+
+/// The room a marker takes, in the space of its entity.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum MarkerShape {
+    Point,
+    Box { size: Vec3 },
+    Sphere { radius: f32 },
+}
+
+/// The values of a component the game registered, by field name.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameComponentDef {
+    /// Short type name, matches [`crate::ComponentSchema::name`].
+    pub name: String,
+    pub fields: BTreeMap<String, PropertyValue>,
 }
 
 /// A scene of a gltf file.

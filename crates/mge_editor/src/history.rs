@@ -146,7 +146,9 @@ impl Edit {
                 }
                 (ComponentDef::Camera(_), ComponentDef::Camera(_))
                 | (ComponentDef::DepthOfField(_), ComponentDef::DepthOfField(_))
-                | (ComponentDef::RigidBody(_), ComponentDef::RigidBody(_)) => true,
+                | (ComponentDef::RigidBody(_), ComponentDef::RigidBody(_))
+                | (ComponentDef::Marker(_), ComponentDef::Marker(_))
+                | (ComponentDef::Interactable(_), ComponentDef::Interactable(_)) => true,
                 // mesh and baked shapes load assets, those need a respawn
                 (ComponentDef::Collider(a), ComponentDef::Collider(b)) => {
                     a.shape == b.shape || (plain(&a.shape) && plain(&b.shape))
@@ -525,6 +527,33 @@ mod tests {
 
     fn entity(id: u64) -> EntityDef {
         EntityDef::new(EntityId(id), format!("e{id}"))
+    }
+
+    #[test]
+    fn changing_a_marker_patches_instead_of_rebuilding() {
+        use mge_format::{MarkerDef, MarkerShape};
+        let mut before = entity(1);
+        before
+            .components
+            .push(ComponentDef::Marker(MarkerDef::default()));
+        let mut after = before.clone();
+        after.components[0] = ComponentDef::Marker(MarkerDef {
+            kind: "player_start".into(),
+            shape: MarkerShape::Sphere { radius: 3.0 },
+            ..Default::default()
+        });
+        let edit = Edit::Entity {
+            before: Box::new(before.clone()),
+            after: Box::new(after),
+        };
+        assert_eq!(edit.patchable(), Some(EntityId(1)));
+
+        // a marker that appears needs the entity spawned again
+        let added = Edit::Entity {
+            before: Box::new(entity(1)),
+            after: Box::new(before),
+        };
+        assert_eq!(added.patchable(), None);
     }
 
     #[test]

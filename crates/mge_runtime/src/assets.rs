@@ -272,6 +272,8 @@ impl Deps {
                         });
                 }
             }
+            // files of game components are loaded by the game itself
+            ComponentDef::Game(_) => {}
             ComponentDef::Lod(lod) if lod.asset.as_str().is_empty() => {}
             ComponentDef::Lod(lod) => {
                 self.lods
@@ -287,7 +289,10 @@ impl Deps {
             ComponentDef::Light(_)
             | ComponentDef::Camera(_)
             | ComponentDef::RigidBody(_)
-            | ComponentDef::DepthOfField(_) => {}
+            | ComponentDef::DepthOfField(_)
+            | ComponentDef::Marker(_)
+            | ComponentDef::Interactable(_)
+            | ComponentDef::Trigger(_) => {}
         }
     }
 

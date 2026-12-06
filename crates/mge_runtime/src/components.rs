@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 
+use bevy::ecs::system::SystemParam;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use mge_format::{
-    AssetRef, CameraDef, ColliderDef, EntityId, MapKind, MapSettings, PropertyValue, RigidBodyDef,
-    TilemapLayerDef,
+    AssetRef, CameraDef, ColliderDef, EntityId, MapKind, MapSettings, MarkerDef, MarkerShape,
+    PropertyValue, RigidBodyDef, TilemapLayerDef,
 };
 
 use crate::assets::{MgeCollider, MgeMap, MgePrefab};
@@ -93,6 +94,70 @@ impl Properties {
 #[derive(Component, Debug, Clone)]
 pub struct MgeCamera(pub CameraDef);
 
+/// A named spot or area placed in the editor, like a spawn point. It draws nothing.
+#[derive(Component, Debug, Clone, PartialEq)]
+pub struct Marker {
+    pub kind: String,
+    pub shape: MarkerShape,
+}
+
+impl From<&MarkerDef> for Marker {
+    fn from(def: &MarkerDef) -> Self {
+        Self {
+            kind: def.kind.clone(),
+            shape: def.shape,
+        }
+    }
+}
+
+/// Looks markers up by their kind.
+///
+/// The positions are right one frame after the map was spawned, [`MapReady`]
+/// fires early enough for `Transform` but not for `GlobalTransform` of nested
+/// entities. Markers right below the map root are fine.
+#[derive(SystemParam)]
+pub struct Markers<'w, 's> {
+    markers: Query<'w, 's, (Entity, &'static Marker, &'static GlobalTransform)>,
+}
+
+impl Markers<'_, '_> {
+    /// Every marker of a kind.
+    pub fn all(&self, kind: &str) -> impl Iterator<Item = (Entity, &GlobalTransform)> {
+        self.markers
+            .iter()
+            .filter(move |(_, marker, _)| marker.kind == kind)
+            .map(|(entity, _, transform)| (entity, transform))
+    }
+
+    /// Any marker of a kind.
+    pub fn first(&self, kind: &str) -> Option<(Entity, &GlobalTransform)> {
+        self.all(kind).next()
+    }
+
+    /// Whether a point in the world lies inside the area of a marker.
+    /// Markers that are only a point contain nothing.
+    pub fn contains(&self, entity: Entity, point: Vec3) -> bool {
+        let Ok((_, marker, transform)) = self.markers.get(entity) else {
+            return false;
+        };
+        marker_contains(marker.shape, transform, point)
+    }
+}
+
+fn marker_contains(shape: MarkerShape, transform: &GlobalTransform, point: Vec3) -> bool {
+    match shape {
+        MarkerShape::Point => false,
+        MarkerShape::Box { size } => {
+            let local = transform.affine().inverse().transform_point3(point);
+            local.abs().cmple(size.abs() * 0.5).all()
+        }
+        MarkerShape::Sphere { radius } => {
+            let scale = transform.compute_transform().scale.abs().max_element();
+            transform.translation().distance(point) <= radius.abs() * scale
+        }
+    }
+}
+
 /// Physics-engine independent colliders of an entity.
 #[derive(Component, Debug, Clone)]
 pub struct MgeColliders(pub Vec<ColliderDef>);
@@ -124,3 +189,32 @@ pub struct ColliderAssets(pub HashMap<AssetRef, Handle<MgeCollider>>);
 /// Physics-engine independent rigid body of an entity.
 #[derive(Component, Debug, Clone)]
 pub struct MgeRigidBody(pub RigidBodyDef);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_box_marker_contains_points_in_its_own_space() {
+        let transform = GlobalTransform::from(
+            Transform::from_xyz(10.0, 0.0, 0.0)
+                .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2))
+                .with_scale(Vec3::splat(2.0)),
+        );
+        let shape = MarkerShape::Box {
+            size: Vec3::new(4.0, 1.0, 1.0),
+        };
+        // the long side points along z after the turn
+        assert!(marker_contains(shape, &transform, Vec3::new(10.0, 0.0, 3.5)));
+        assert!(!marker_contains(shape, &transform, Vec3::new(13.5, 0.0, 0.0)));
+    }
+
+    #[test]
+    fn a_sphere_marker_grows_with_its_scale() {
+        let transform = GlobalTransform::from(Transform::from_scale(Vec3::splat(3.0)));
+        let shape = MarkerShape::Sphere { radius: 1.0 };
+        assert!(marker_contains(shape, &transform, Vec3::new(2.5, 0.0, 0.0)));
+        assert!(!marker_contains(shape, &transform, Vec3::new(3.5, 0.0, 0.0)));
+        assert!(!marker_contains(MarkerShape::Point, &transform, Vec3::ZERO));
+    }
+}

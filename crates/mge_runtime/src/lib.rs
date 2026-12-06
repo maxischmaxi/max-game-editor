@@ -17,6 +17,11 @@
 //! Moving bodies get avian's `TransformInterpolation`, so they are drawn
 //! smoothly between physics steps; `NoTransformEasing` turns that off.
 //!
+//! Enable Bevy's `file_watcher` feature in development builds to reload maps,
+//! prefabs and materials when the editor saves. A reloaded map is spawned again
+//! and reports [`MapReady`] once more. [`Launch`] tells which project and map the
+//! process was asked to show.
+//!
 //! # Level of detail
 //!
 //! A model with detail levels made in the editor is drawn with fewer triangles
@@ -232,6 +237,8 @@
 //! that writes `MorphWeights` itself keeps working.
 
 pub use mge_format as format;
+/// Numbers beyond `f64` with their formatting and growth curves.
+pub use mge_num as num;
 
 mod anim;
 pub mod assets;
@@ -242,8 +249,15 @@ pub mod components;
 mod dof;
 #[cfg(feature = "avian3d")]
 mod feet;
+pub mod game;
+pub mod interact;
+pub mod tables;
+pub mod trigger;
+#[cfg(feature = "ui")]
+pub mod ui;
 mod graphics;
 mod ik;
+pub mod launch;
 mod lod;
 pub mod mipmaps;
 pub mod paths;
@@ -311,6 +325,19 @@ pub mod prelude {
         ShadowFiltering, Vsync,
     };
     pub use crate::ik::{IkGoal, IkTarget, MgePose, MgeRig};
+    pub use crate::game::{FileRef, GameComponents, GameComponentsExt, MgeIndex};
+    #[cfg(feature = "picking")]
+    pub use crate::interact::{Clicked, HoverEnded, HoverStarted};
+    pub use crate::interact::{Hover, Hovered3d, Interactable, InteractionEnabled};
+    pub use crate::tables::{MgeTable, Row, TableChanged, TableHandles, Tables};
+    pub use crate::trigger::{Entered, Left, Occupants, Trigger};
+    #[cfg(feature = "ui")]
+    pub use crate::ui::{
+        MgeUi, Ui, UiAction, UiBlocksGame, UiFollow, UiItem, UiNode, UiNumberFormat, UiRoot,
+        UiSlot, UiValue, UiValues, UiValuesOverride, UiWorldCamera,
+    };
+    pub use crate::launch::Launch;
+    pub use crate::num::{Big, Growth};
     pub use crate::lod::{
         LodBias, LodCopyOf, LodCrossfade, LodLevel, LodOf, LodOverride, LodSettings, ModelLod,
     };
@@ -364,6 +391,9 @@ pub struct MgePlugin {
     pub graphics: GraphicsSettings,
     /// Which of the graphics options the runtime carries out.
     pub graphics_config: GraphicsConfig,
+    /// Pointing at and clicking [`Interactable`] entities, with the `picking`
+    /// feature. An editor turns it off.
+    pub interaction: bool,
 }
 
 static ANISOTROPY: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(16);
@@ -411,6 +441,7 @@ impl Default for MgePlugin {
             render: RenderSettings::default(),
             graphics: GraphicsSettings::default(),
             graphics_config: GraphicsConfig::default(),
+            interaction: true,
         }
     }
 }
@@ -431,6 +462,10 @@ impl Plugin for MgePlugin {
                 textures.terrain_size,
                 textures.fast_materials,
             );
+        }
+        interact::plugin(app, self.interaction);
+        if !app.world().contains_resource::<launch::Launch>() {
+            app.insert_resource(launch::Launch::from_env());
         }
         // needs the renderer, headless apps only get the asset type
         bevy::asset::embedded_asset!(app, "surface.wesl");
@@ -457,6 +492,7 @@ impl Plugin for MgePlugin {
             .init_asset_loader::<assets::MgeColliderLoader>()
             .init_asset_loader::<texture::MgeTextureLoader>()
             .init_resource::<MeshCache>()
+            .init_resource::<game::GameComponents>()
             .insert_resource(MgeSettings {
                 apply_map_settings: self.apply_map_settings,
             })
@@ -488,12 +524,29 @@ impl Plugin for MgePlugin {
             terrain::material::plugin(app);
             sky::material::plugin(app);
         }
+        app.add_plugins((tables::TablePlugin, trigger::TriggerPlugin));
+        #[cfg(feature = "ui")]
+        app.add_plugins(ui::InterfacePlugin);
         #[cfg(feature = "avian2d")]
         physics2d::plugin(app);
         #[cfg(feature = "avian3d")]
         physics3d::plugin(app);
         #[cfg(feature = "avian3d")]
         feet::plugin(app);
+    }
+
+    /// Every plugin has registered its components by now and no window is open yet.
+    fn finish(&self, app: &mut App) {
+        let Some(file) = app.world().resource::<launch::Launch>().schema.clone() else {
+            return;
+        };
+        match game::write_schema(app.world(), &file) {
+            Ok(()) => std::process::exit(0),
+            Err(error) => {
+                eprintln!("could not write the schema to {}: {error}", file.display());
+                std::process::exit(1);
+            }
+        }
     }
 }
 

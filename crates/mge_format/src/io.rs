@@ -20,6 +20,8 @@ pub enum DocumentKind {
     Anim = 9,
     Animator = 10,
     Rig = 11,
+    Table = 12,
+    Ui = 13,
 }
 
 #[derive(Debug, thiserror::Error)]

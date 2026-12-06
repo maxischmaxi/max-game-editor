@@ -96,6 +96,8 @@ fn confirm(mut canvases: Query<(&mut Canvas, &mut EguiContext)>, mut editor: Res
     let detail = match doomed {
         Doomed::Material(_) => "Meshes and sprites using it fall back to the default material.",
         Doomed::Prefab(_) => "Its file is removed from the project.",
+        Doomed::Table(_) => "Its file is removed, games that read it find nothing.",
+        Doomed::Interface(_) => "Its file is removed, games that show it show nothing.",
         Doomed::File(_) => "The file is removed from the project folder.",
         Doomed::Paths(_) => "Their files are removed from the project folder.",
     };

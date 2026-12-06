@@ -3,13 +3,14 @@
 use crate::{
     AnimClipDef, AnimatorDef, AssetRef, ColliderAssetDef, ColliderShape, ComponentDef, EntityDef,
     LodAssetDef, LodMeshesDef, LodSource, MapDef, MaterialDef, MeshShape, OverridePatch, PrefabDef,
-    PropertyValue, StandardMaterialDef, TerrainDef, TerrainTile, WorldDef,
+    PropertyValue, StandardMaterialDef, TableDef, TerrainDef, TerrainTile, UiDef, UiFill, UiLookDef,
+    UiStateLook, UiWidgetDef, WorldDef,
 };
 
 /// Suffixes of the document files, text and binary.
-pub const DOCUMENT_KINDS: [&str; 11] = [
+pub const DOCUMENT_KINDS: [&str; 13] = [
     "world", "map", "prefab", "mat", "tile", "collider", "lod", "lodmesh", "anim", "animator",
-    "rig",
+    "rig", "table", "ui",
 ];
 
 pub trait References: Clone {
@@ -38,6 +39,13 @@ impl AssetRef {
         }
     }
 
+    /// The kind of document this points at: `"table"` for `tables/a.table.ron`.
+    pub fn document_kind(&self) -> Option<&'static str> {
+        let stem = self.document_stem()?;
+        (DOCUMENT_KINDS.iter().copied())
+            .find(|kind| stem.strip_suffix(kind).is_some_and(|rest| rest.ends_with('.')))
+    }
+
     // "maps/a.map.ron" -> "maps/a.map"
     fn document_stem(&self) -> Option<&str> {
         let stem = self
@@ -55,8 +63,15 @@ impl AssetRef {
 }
 
 fn visit_property(value: &mut PropertyValue, visit: &mut dyn FnMut(&mut AssetRef)) {
-    if let PropertyValue::Asset(reference) = value {
-        visit(reference);
+    match value {
+        PropertyValue::Asset(reference) => visit(reference),
+        PropertyValue::List(items) => {
+            items.iter_mut().for_each(|item| visit_property(item, visit));
+        }
+        PropertyValue::Struct(fields) => {
+            fields.values_mut().for_each(|field| visit_property(field, visit));
+        }
+        _ => {}
     }
 }
 
@@ -95,10 +110,18 @@ impl References for ComponentDef {
             }
             ComponentDef::Lod(lod) => visit(&mut lod.asset),
             ComponentDef::Animator(animator) => visit(&mut animator.asset),
+            ComponentDef::Game(game) => {
+                for value in game.fields.values_mut() {
+                    visit_property(value, visit);
+                }
+            }
             ComponentDef::Light(_)
             | ComponentDef::Camera(_)
             | ComponentDef::RigidBody(_)
-            | ComponentDef::DepthOfField(_) => {}
+            | ComponentDef::DepthOfField(_)
+            | ComponentDef::Marker(_)
+            | ComponentDef::Interactable(_)
+            | ComponentDef::Trigger(_) => {}
         }
     }
 }
@@ -233,9 +256,67 @@ impl References for MaterialDef {
 
 impl References for WorldDef {
     fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
-        let lists = [&mut self.maps, &mut self.prefabs, &mut self.materials];
+        let lists = [
+            &mut self.maps,
+            &mut self.prefabs,
+            &mut self.materials,
+            &mut self.documents,
+        ];
         for named in lists.into_iter().flatten() {
             visit(&mut named.path);
+        }
+    }
+}
+
+impl References for TableDef {
+    fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
+        for cell in self.rows.iter_mut().flat_map(|row| &mut row.cells) {
+            visit_property(cell, visit);
+        }
+    }
+}
+
+fn visit_fill(fill: &mut Option<UiFill>, visit: &mut dyn FnMut(&mut AssetRef)) {
+    if let Some(UiFill::Image { image, .. }) = fill {
+        visit(image);
+    }
+}
+
+fn visit_state(state: &mut Option<Box<UiStateLook>>, visit: &mut dyn FnMut(&mut AssetRef)) {
+    if let Some(state) = state {
+        visit_fill(&mut state.background, visit);
+    }
+}
+
+fn visit_look(look: &mut UiLookDef, visit: &mut dyn FnMut(&mut AssetRef)) {
+    visit_fill(&mut look.background, visit);
+    if let Some(font) = look.text.as_mut().and_then(|text| text.font.as_mut()) {
+        visit(font);
+    }
+    visit_state(&mut look.hovered, visit);
+    visit_state(&mut look.pressed, visit);
+    visit_state(&mut look.disabled, visit);
+}
+
+impl References for UiDef {
+    fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
+        if let Some(theme) = &mut self.theme {
+            visit(theme);
+        }
+        for style in &mut self.styles {
+            visit_look(&mut style.look, visit);
+        }
+        for node in &mut self.nodes {
+            visit_look(&mut node.look, visit);
+            match &mut node.widget {
+                UiWidgetDef::Image { image, .. } => visit(image),
+                UiWidgetDef::Bar {
+                    fill: UiFill::Image { image, .. },
+                    ..
+                } => visit(image),
+                UiWidgetDef::Instance { ui } => visit(ui),
+                _ => {}
+            }
         }
     }
 }

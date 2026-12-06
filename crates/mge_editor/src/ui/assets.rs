@@ -33,6 +33,7 @@ enum Action {
     NewMaterial,
     NewShaderMaterial,
     NewPrefab,
+    NewInterface,
     /// What a double click does.
     Open(String),
     Place(String),
@@ -336,6 +337,9 @@ fn create_items(ui: &mut egui::Ui, pass: &mut Pass) {
     if theme::menu_item(ui, icon::PACKAGE, "Prefab") {
         pass.action = Some(Action::NewPrefab);
     }
+    if theme::menu_item(ui, icon::LAYOUT, "Interface") {
+        pass.action = Some(Action::NewInterface);
+    }
 }
 
 fn import_items(ui: &mut egui::Ui, pass: &mut Pass) {
@@ -363,6 +367,7 @@ fn kind_icon(kind: Kind) -> &'static str {
     match kind {
         Kind::Material => icon::PALETTE,
         Kind::Prefab => icon::PACKAGE,
+        Kind::Interface => icon::LAYOUT,
         Kind::Model => icon::CUBE,
         Kind::Animation => icon::PERSON_SIMPLE_WALK,
         Kind::Texture => icon::FILE_IMAGE,
@@ -705,8 +710,10 @@ fn names(target: &RenameTarget, item: &Item) -> bool {
     match target {
         RenameTarget::Material(index) => item.kind == Kind::Material && item.index == *index,
         RenameTarget::Prefab(index) => item.kind == Kind::Prefab && item.index == *index,
+        RenameTarget::Interface(index) => item.kind == Kind::Interface && item.index == *index,
         RenameTarget::File(file) => {
-            !matches!(item.kind, Kind::Material | Kind::Prefab) && *file == item.path
+            !matches!(item.kind, Kind::Material | Kind::Prefab | Kind::Interface)
+                && *file == item.path
         }
         _ => false,
     }
@@ -917,7 +924,7 @@ fn item_menu(ui: &mut egui::Ui, editor: &Editor, pass: &mut Pass, item: &Item) {
                 pass.action = Some(Action::Place(path()));
             }
         }
-        Kind::Animation => {
+        Kind::Animation | Kind::Interface => {
             if theme::menu_item(ui, icon::PENCIL_SIMPLE, "Edit") {
                 pass.action = Some(Action::Open(path()));
             }
@@ -1009,6 +1016,13 @@ fn run(editor: &mut Editor, action: Action) {
             Ok(index) => editor.open_prefab(index),
             Err(error) => editor.status = format!("could not create prefab: {error}"),
         },
+        Action::NewInterface => {
+            let name = editor.project.free_interface_name("interface");
+            match editor.project.add_interface(&name) {
+                Ok(index) => editor.open_interface(index),
+                Err(error) => editor.status = format!("could not create interface: {error}"),
+            }
+        }
         Action::Open(path) => {
             let Some(item) = item(editor, &path) else {
                 return;
@@ -1016,6 +1030,7 @@ fn run(editor: &mut Editor, action: Action) {
             match item.kind {
                 Kind::Material => editor.selected_material = Some(item.index),
                 Kind::Prefab => editor.open_prefab(item.index),
+                Kind::Interface => editor.open_interface(item.index),
                 Kind::Model => run(editor, Action::Place(path)),
                 Kind::Animation if crate::project::is_animator(&path) => {
                     editor.open_animator(&AssetRef::new(path));
@@ -1067,6 +1082,7 @@ fn run(editor: &mut Editor, action: Action) {
             editor.start_rename(match item.kind {
                 Kind::Material => RenameTarget::Material(item.index),
                 Kind::Prefab => RenameTarget::Prefab(item.index),
+                Kind::Interface => RenameTarget::Interface(item.index),
                 _ => RenameTarget::File(path),
             });
         }

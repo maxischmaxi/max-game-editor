@@ -13,10 +13,12 @@ mod camera;
 mod collider;
 mod export;
 mod fbx;
+mod game_config;
 mod glb_write;
 mod handoff;
 mod gltf_anim;
 mod history;
+mod hit;
 mod import;
 mod import_plan;
 mod jobs;
@@ -32,11 +34,14 @@ mod quiet;
 mod recent;
 mod settings;
 mod state;
+mod table_edit;
 mod templates;
 mod terraform;
 mod theme;
 mod thumbnails;
 mod ui;
+mod ui_edit;
+mod ui_stage;
 mod undo_tree;
 mod workspace;
 
@@ -242,6 +247,8 @@ fn main() {
         InfiniteGridPlugin,
         EguiPlugin::default(),
         MgePlugin {
+            // clicks in the viewport select, they do not play
+            interaction: false,
             graphics: editor.settings.graphics.clone(),
             // the window is the editor's, and only the viewport is drawn
             // with the settings, not the cameras that bake or draw overlays
@@ -296,8 +303,10 @@ fn main() {
         anim::plugin,
         impostor::plugin,
         export::plugin,
+        game_config::plugin,
         settings::plugin,
         thumbnails::plugin,
+        ui_stage::plugin,
         ui::plugin,
     ));
     if let Some(config) = bench {

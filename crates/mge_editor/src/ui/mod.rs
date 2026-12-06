@@ -9,16 +9,25 @@ mod collider;
 mod color;
 mod curves;
 mod dialogs;
+mod fields;
+mod game;
 mod hierarchy;
 mod import;
 mod inspector;
 mod lod;
+mod data;
 mod material;
+mod numbers;
 pub mod settings;
 mod sky;
 mod terraform;
 mod timeline;
 mod tree;
+mod ui_canvas;
+mod ui_inspector;
+mod ui_nodes;
+mod ui_preview;
+mod ui_styles;
 mod viewport;
 pub mod windows;
 
@@ -61,6 +70,15 @@ pub enum Tab {
     AnimInspector,
     AnimTimeline,
     AnimGraph,
+    DataTables,
+    DataGrid,
+    DataCurve,
+    DataRow,
+    UiNodes,
+    UiCanvas,
+    UiInspector,
+    UiStyles,
+    UiPreview,
 }
 
 /// One layout of panels for every workspace.
@@ -71,6 +89,8 @@ struct Dock {
     collider: DockState<Tab>,
     lod: DockState<Tab>,
     animation: DockState<Tab>,
+    data: DockState<Tab>,
+    interface: DockState<Tab>,
 }
 
 impl Default for Dock {
@@ -102,12 +122,26 @@ impl Default for Dock {
         let [center, _] = surface.split_right(NodeIndex::root(), 0.78, vec![Tab::AnimInspector]);
         let [center, _] = surface.split_left(center, 0.22, vec![Tab::AnimBones, Tab::AnimClips]);
         surface.split_below(center, 0.68, vec![Tab::AnimTimeline, Tab::AnimGraph]);
+        // no viewport here, the tables fill the window
+        let mut data = DockState::new(vec![Tab::DataGrid]);
+        let surface = data.main_surface_mut();
+        let [center, _] = surface.split_right(NodeIndex::root(), 0.75, vec![Tab::DataRow]);
+        let [center, _] = surface.split_left(center, 0.24, vec![Tab::DataTables]);
+        surface.split_below(center, 0.7, vec![Tab::DataCurve]);
+        // the canvas draws the interface itself, there is no viewport either
+        let mut interface = DockState::new(vec![Tab::UiCanvas]);
+        let surface = interface.main_surface_mut();
+        let [center, _] = surface.split_right(NodeIndex::root(), 0.75, vec![Tab::UiInspector]);
+        let [_, nodes] = surface.split_left(center, 0.26, vec![Tab::UiNodes]);
+        surface.split_below(nodes, 0.6, vec![Tab::UiStyles, Tab::UiPreview]);
         Self {
             scene: state,
             terraform,
             collider,
             lod,
             animation,
+            data,
+            interface,
         }
     }
 }
@@ -123,7 +157,7 @@ pub fn plugin(app: &mut App) {
                 .run_if(crate::bench::ui_shown),
         )
         .add_systems(windows::Pass(windows::Kind::Import), import::window)
-        .add_plugins((windows::plugin, settings::plugin, dialogs::plugin));
+        .add_plugins((windows::plugin, settings::plugin, dialogs::plugin, game::plugin));
 }
 
 fn ui(
@@ -135,6 +169,7 @@ fn ui(
     letters: Res<ButtonInput<Key>>,
     extra: Query<&Window, With<windows::Extra>>,
     primary: Query<&Window, With<PrimaryWindow>>,
+    labels: Res<crate::preview::MarkerLabels>,
     mut themed: Local<bool>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
@@ -194,13 +229,21 @@ fn ui(
         Workspace::Collider => &mut dock.collider,
         Workspace::Lod => &mut dock.lod,
         Workspace::Animation => &mut dock.animation,
+        Workspace::Data => &mut dock.data,
+        Workspace::Ui => &mut dock.interface,
     };
     DockArea::new(state)
         .style(theme::dock_style(root.style()))
         .show_close_buttons(false)
         .show_leaf_close_all_buttons(false)
         .show_leaf_collapse_buttons(false)
-        .show_inside(&mut root, &mut Tabs { editor });
+        .show_inside(
+            &mut root,
+            &mut Tabs {
+                editor,
+                labels: &labels.0,
+            },
+        );
     // wheel and clicks over or into another window stay out of the view
     let away = blocked
         || typing_elsewhere
@@ -339,11 +382,23 @@ fn status_bar(ui: &mut egui::Ui, editor: &mut Editor) {
                     .sense(egui::Sense::click());
             ui.add(label)
                 .context_menu(|ui| theme::copy_item(ui, "Copy Path", &root));
+            if editor.settings.live_save {
+                let icon = egui::RichText::new(theme::icon::LIGHTNING)
+                    .font(theme::icon_font(14.0))
+                    .color(theme::WARN);
+                let label = egui::Label::new(icon).sense(egui::Sense::click());
+                let hint = "Live save is on, click to turn it off";
+                if ui.add(label).on_hover_text(hint).clicked() {
+                    editor.settings.live_save = false;
+                }
+            }
         });
     });
 }
 
 struct Tabs<'a> {
+    /// Marker names with their place in physical pixels.
+    labels: &'a [(Vec2, String)],
     editor: &'a mut Editor,
 }
 
@@ -368,6 +423,15 @@ impl TabViewer for Tabs<'_> {
             Tab::AnimInspector => "Animation",
             Tab::AnimTimeline => "Timeline",
             Tab::AnimGraph => "Animator",
+            Tab::DataTables => "Tables",
+            Tab::DataGrid => "Rows",
+            Tab::DataCurve => "Curve",
+            Tab::DataRow => "Row",
+            Tab::UiNodes => "Nodes",
+            Tab::UiCanvas => "Canvas",
+            Tab::UiInspector => "Node",
+            Tab::UiStyles => "Styles",
+            Tab::UiPreview => "Preview",
         }
         .into()
     }
@@ -390,6 +454,17 @@ impl TabViewer for Tabs<'_> {
                 if let Some(path) = response.dnd_release_payload::<assets::Dragged>() {
                     self.editor.browser.dropped = Some(path.0.clone());
                 }
+                let painter = ui.painter_at(rect);
+                let scale = ui.ctx().pixels_per_point();
+                for (place, text) in self.labels {
+                    painter.text(
+                        egui::pos2(place.x / scale, place.y / scale),
+                        egui::Align2::CENTER_BOTTOM,
+                        text,
+                        egui::FontId::proportional(11.0),
+                        theme::TEXT_WEAK,
+                    );
+                }
             }
             Tab::Hierarchy => hierarchy::ui(ui, self.editor),
             Tab::Inspector => inspector::ui(ui, self.editor),
@@ -406,6 +481,15 @@ impl TabViewer for Tabs<'_> {
             Tab::AnimInspector => anim::inspector(ui, self.editor),
             Tab::AnimTimeline => timeline::timeline(ui, self.editor),
             Tab::AnimGraph => anim_graph::graph(ui, self.editor),
+            Tab::DataTables => data::tables(ui, self.editor),
+            Tab::DataGrid => data::grid(ui, self.editor),
+            Tab::DataCurve => data::curve(ui, self.editor),
+            Tab::DataRow => data::row(ui, self.editor),
+            Tab::UiNodes => ui_nodes::ui(ui, self.editor),
+            Tab::UiCanvas => ui_canvas::ui(ui, self.editor),
+            Tab::UiInspector => ui_inspector::ui(ui, self.editor),
+            Tab::UiStyles => ui_styles::ui(ui, self.editor),
+            Tab::UiPreview => ui_preview::ui(ui, self.editor),
         }
     }
 
@@ -438,6 +522,10 @@ impl TabViewer for Tabs<'_> {
                 | Tab::AnimClips
                 | Tab::AnimTimeline
                 | Tab::AnimGraph
+                | Tab::DataGrid
+                | Tab::DataCurve
+                | Tab::UiNodes
+                | Tab::UiCanvas
         ); 2]
     }
 
@@ -517,6 +605,10 @@ fn shortcuts(
             (Some('c'), Some(_)) => editor.copy_all(&editor.chosen()),
             _ => {}
         }
+        return;
+    }
+    // the grid of the tables has its own keys, so has the tree of an interface
+    if matches!(editor.workspace, Workspace::Data | Workspace::Ui) {
         return;
     }
     if editor.terraforming() {
@@ -694,6 +786,7 @@ fn menu_bar(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoSe
         bar.menu(ui, "Edit", |ui| edit_menu(ui, editor));
         bar.menu(ui, "View", |ui| view_menu(ui, editor, gizmo));
         bar.menu(ui, "Map", |ui| map_menu(ui, editor));
+        bar.menu(ui, "Game", |ui| game_menu(ui, editor));
         bar.menu(ui, "Add", |ui| add_menu(ui, editor, None));
         bar.finish(ui);
 
@@ -837,6 +930,23 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoS
     if item(ui, editor.selection.is_some(), "Focus Selection", "F") {
         editor.focus_requested = true;
     }
+}
+
+fn game_menu(ui: &mut egui::Ui, editor: &mut Editor) {
+    ui.set_min_width(200.0);
+    if item(ui, true, "Game Settings…", "") {
+        editor.show_game_settings = true;
+    }
+    if item(ui, true, "Run Build Command", "") {
+        editor.build_requested = true;
+    }
+    if item(ui, true, "Refresh Components", "") {
+        editor.refresh_requested = true;
+    }
+    ui.separator();
+    ui.checkbox(&mut editor.show_output, "Output");
+    ui.checkbox(&mut editor.settings.live_save, "Live Save")
+        .on_hover_text("Saves shortly after every change, so a running game shows it at once.");
 }
 
 fn map_menu(ui: &mut egui::Ui, editor: &mut Editor) {
@@ -1059,6 +1169,10 @@ fn toolbar(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoSet
             lod::toolbar(ui, editor);
         } else if editor.workspace == Workspace::Animation {
             anim::toolbar(ui, editor, gizmo);
+        } else if editor.workspace == Workspace::Data {
+            // the tables bring their own tools
+        } else if editor.workspace == Workspace::Ui {
+            ui_canvas::toolbar(ui, editor);
         } else {
             scene_tools(ui, editor, gizmo);
         }
@@ -1139,7 +1253,8 @@ pub fn add_menu(ui: &mut egui::Ui, editor: &mut Editor, parent: Option<mge_forma
             shadows: true,
         })]
     };
-    let entries: [(&str, Vec<ComponentDef>); 10] = [
+    let marker = || vec![ComponentDef::Marker(mge_format::MarkerDef::default())];
+    let entries: [(&str, Vec<ComponentDef>); 12] = [
         ("empty", vec![]),
         ("cube", mesh(MeshShape::Cuboid { size: Vec3::ONE })),
         ("sphere", mesh(MeshShape::Sphere { radius: 0.5 })),
@@ -1191,6 +1306,14 @@ pub fn add_menu(ui: &mut egui::Ui, editor: &mut Editor, parent: Option<mge_forma
                 fov_y: std::f32::consts::FRAC_PI_4,
             })],
         ),
+        ("marker", marker()),
+        (
+            "trigger",
+            vec![
+                ComponentDef::Collider(inspector::sensor_box()),
+                ComponentDef::Trigger(mge_format::TriggerDef::default()),
+            ],
+        ),
     ];
     let image = inspector::Catalog::new(&editor.project)
         .images
@@ -1213,6 +1336,7 @@ pub fn add_menu(ui: &mut egui::Ui, editor: &mut Editor, parent: Option<mge_forma
                 height: 10.0,
             })],
         ),
+        ("marker", marker()),
     ];
     let entries: Vec<_> = match editor.view_kind() {
         MapKind::D2 => flat.into_iter().collect(),
@@ -1311,6 +1435,29 @@ mod tests {
     }
 
     #[test]
+    fn the_game_windows_use_no_id_twice() {
+        use crate::game_config::{GameConfig, Line, Output};
+        let ctx = context();
+        let mut draft = GameConfig::default();
+        let found = clashes(&ctx, |ui| {
+            game::settings_body(ui, &mut draft, false);
+        });
+        assert!(found.is_empty(), "{}", found.join("\n"));
+
+        let mut output = Output::default();
+        for index in 0..40 {
+            output.push(Line {
+                // the same text twice must not clash either
+                text: format!("line {}", index / 2),
+                error: index % 3 == 0,
+            });
+        }
+        let mut filter = String::new();
+        let found = clashes(&ctx, |ui| game::output_body(ui, &mut output, &mut filter));
+        assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+
+    #[test]
     fn the_import_dialog_uses_no_id_twice() {
         let root =
             std::env::temp_dir().join(format!("mge_editor_import_ids_{}", std::process::id()));
@@ -1352,6 +1499,145 @@ mod tests {
         // without latin letters the position of the key counts
         assert_eq!(press(KeyCode::KeyZ, "я"), Some('z'));
         assert_eq!(press(KeyCode::Digit1, "1"), None);
+    }
+
+    #[test]
+    fn the_data_panels_use_no_id_twice() {
+        use mge_format::{ColumnDef, ColumnKind};
+
+        use crate::table_edit as edit;
+
+        let root = std::env::temp_dir().join(format!("mge_editor_data_ids_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        editor.project.add_table("upgrades").unwrap();
+        let index = editor.project.add_table("generators").unwrap();
+        let kinds = [
+            ColumnKind::Bool,
+            ColumnKind::Int,
+            ColumnKind::Float,
+            ColumnKind::Big,
+            ColumnKind::Color,
+            ColumnKind::Asset,
+            ColumnKind::Growth,
+            ColumnKind::Enum(vec!["a".into(), "b".into()]),
+            ColumnKind::Row { table: "upgrades".into() },
+            ColumnKind::Row { table: String::new() },
+            ColumnKind::List(Box::new(ColumnKind::Int)),
+            ColumnKind::List(Box::new(ColumnKind::Growth)),
+        ];
+        let doc = &mut editor.project.tables[index];
+        edit::change(doc, false, |def| {
+            for (at, kind) in kinds.into_iter().enumerate() {
+                def.columns.push(ColumnDef {
+                    name: format!("column_{at}"),
+                    kind,
+                    doc: String::new(),
+                });
+            }
+        });
+        // the last two share an id, as a table in the making does
+        for _ in 0..4 {
+            edit::add_row(doc, None);
+        }
+        let last = doc.def.rows.len() - 1;
+        doc.def.rows[last].id = doc.def.rows[last - 1].id.clone();
+        let columns = doc.def.columns.len();
+        let lists = [columns - 2, columns - 1];
+        for row in &mut doc.def.rows {
+            for (column, kind) in lists.iter().zip([ColumnKind::Int, ColumnKind::Growth]) {
+                row.cells[*column] = mge_format::PropertyValue::List(vec![
+                    kind.default_value(),
+                    kind.default_value(),
+                ]);
+            }
+        }
+        editor.workspace = Workspace::Data;
+        editor.data.table = Some("generators".into());
+
+        let ctx = context();
+        let mut report = Vec::new();
+        for (row, column) in [(None, None), (Some(0), Some(6)), (Some(3), Some(3))] {
+            editor.data.row = row;
+            editor.data.column = column;
+            let found = clashes(&ctx, |ui| {
+                ui.columns(4, |columns| {
+                    columns[0].push_id("tables", |ui| data::tables(ui, &mut editor));
+                    columns[1].push_id("grid", |ui| data::grid(ui, &mut editor));
+                    columns[2].push_id("curve", |ui| data::curve(ui, &mut editor));
+                    columns[3].push_id("row", |ui| data::row(ui, &mut editor));
+                });
+            });
+            report.extend(found.into_iter().map(|clash| format!("{row:?} {column:?}: {clash}")));
+        }
+        assert!(report.is_empty(), "{}", report.join("\n"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_interface_panels_use_no_id_twice() {
+        use mge_format::{UiLookDef, UiStyleDef, UiWidgetDef};
+
+        use crate::ui_edit;
+
+        let root = std::env::temp_dir().join(format!("mge_editor_ui_ids_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        editor.project.add_interface("theme").unwrap();
+        let index = editor.project.add_interface("hud").unwrap();
+        let doc = &mut editor.project.interfaces[index];
+        let top = doc.def.nodes[0].id;
+        let mut nodes = Vec::new();
+        for kind in 0..ui_edit::KINDS.len() {
+            nodes.push(ui_edit::add_node(doc, Some(top), ui_edit::widget_of(kind)).unwrap());
+        }
+        let text = |text: &str| UiWidgetDef::Text { text: text.into() };
+        let list = doc.def.nodes.iter().position(|node| matches!(node.widget, UiWidgetDef::List { .. }));
+        let list = doc.def.nodes[list.unwrap()].id;
+        let UiWidgetDef::List { items } = &mut doc.def.nodes.iter_mut().find(|node| node.id == list).unwrap().widget
+        else {
+            unreachable!();
+        };
+        *items = "generators".into();
+        let entry = ui_edit::add_node(doc, Some(list), text("{name} {cost:short}")).unwrap();
+        for node in &mut doc.def.nodes {
+            if matches!(node.widget, UiWidgetDef::Text { .. }) && node.id != entry {
+                node.widget = text("{money:short} {rate:0.1} {name}");
+                node.visible_if = "open".into();
+            }
+        }
+        for name in ["plain", "loud"] {
+            doc.def.styles.push(UiStyleDef {
+                name: name.into(),
+                look: UiLookDef::default(),
+            });
+        }
+        doc.def.styles[1].look.style = "plain".into();
+        doc.def.preview.values.insert("gone".into(), mge_format::PropertyValue::Bool(true));
+        editor.open_interface(index);
+        assert_eq!(editor.workspace, Workspace::Ui);
+
+        let ctx = context();
+        let mut report = Vec::new();
+        let mut picks: Vec<(Option<u32>, Option<String>)> = vec![(None, None), (None, Some("loud".into()))];
+        picks.extend(nodes.iter().map(|id| (Some(*id), None)));
+        for (node, style) in picks {
+            editor.ui_edit.node = node;
+            editor.ui_edit.style = style.clone();
+            let found = clashes(&ctx, |ui| {
+                ui.horizontal(|ui| ui_canvas::toolbar(ui, &mut editor));
+                ui.columns(5, |columns| {
+                    columns[0].push_id("nodes", |ui| ui_nodes::ui(ui, &mut editor));
+                    columns[1].push_id("styles", |ui| ui_styles::ui(ui, &mut editor));
+                    columns[2].push_id("preview", |ui| ui_preview::ui(ui, &mut editor));
+                    columns[3].push_id("canvas", |ui| ui_canvas::ui(ui, &mut editor));
+                    columns[4].push_id("inspector", |ui| ui_inspector::ui(ui, &mut editor));
+                });
+            });
+            report.extend(found.into_iter().map(|clash| format!("{node:?} {style:?}: {clash}")));
+        }
+        assert!(report.is_empty(), "{}", report.join("\n"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

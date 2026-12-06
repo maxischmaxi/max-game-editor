@@ -8,12 +8,25 @@ license.workspace = true
 default = []
 avian3d = ["dep:avian3d"]
 avian2d = ["dep:avian2d"]
+# pointing at and clicking entities, see the `interact` module
+picking = ["bevy/bevy_picking", "bevy/mesh_picking", "bevy/sprite_picking"]
+# interfaces made in the editor, see the `ui` module
+ui = [
+    "bevy/bevy_ui",
+    "bevy/bevy_ui_render",
+    "bevy/bevy_ui_widgets",
+    "bevy/bevy_text",
+    "bevy/default_font",
+    "bevy/bevy_picking",
+    "bevy/ui_picking",
+]
 # frame time measurements driven from the command line
 bench = []
 
 [dependencies]
 mge_format.workspace = true
 mge_anim.workspace = true
+mge_num = { workspace = true, features = ["reflect"] }
 thiserror.workspace = true
 serde.workspace = true
 ron.workspace = true
@@ -30,6 +43,8 @@ bevy = { workspace = true, features = [
     "bevy_gltf",
     "bevy_sprite_render",
     "bevy_world_serialization",
+    # doc comments of game components reach the editor
+    "reflect_documentation",
     # image formats models and textures usually come in
     "png",
     "jpeg",
@@ -55,6 +70,26 @@ required-features = ["bench"]
 [[example]]
 name = "basic_2d"
 required-features = ["avian2d"]
+
+[[example]]
+name = "interact"
+required-features = ["picking"]
+
+[[example]]
+name = "trigger"
+required-features = ["avian3d"]
+
+[[example]]
+name = "ui"
+required-features = ["ui"]
+
+[[test]]
+name = "interact"
+required-features = ["picking"]
+
+[[test]]
+name = "ui"
+required-features = ["ui"]
 
 [lints]
 workspace = true

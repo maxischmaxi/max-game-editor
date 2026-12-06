@@ -232,6 +232,14 @@ const ENTRIES: &[Entry] = &[
     ),
     entry!(
         Viewport,
+        marker_labels,
+        "Marker labels",
+        "Writes the kind of each marker next to it.",
+        "names text spawn point",
+        |ui, s| toggle(ui, &mut s.marker_labels)
+    ),
+    entry!(
+        Viewport,
         vsync,
         "VSync",
         "Waits for the display: no tearing and less power, a little more latency.",
@@ -620,6 +628,14 @@ const ENTRIES: &[Entry] = &[
                 );
             }
         }
+    ),
+    entry!(
+        Saving,
+        live_save,
+        "Live save",
+        "Saves shortly after every change, so a running game shows it at once.",
+        "hot reload game",
+        |ui, s| toggle(ui, &mut s.live_save)
     ),
     entry!(
         Assets,

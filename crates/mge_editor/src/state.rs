@@ -88,6 +88,9 @@ pub struct Editor {
     pub heightmap: Option<crate::terraform::HeightmapWork>,
     pub collider: ColliderState,
     pub anim: AnimState,
+    pub data: crate::table_edit::DataState,
+    pub ui_edit: crate::ui_edit::UiEdit,
+    pub ui_stage: crate::ui_stage::Shown,
     pub lod: LodState,
     /// Collider component of the selection that the gizmo moves instead of the entity.
     pub sub_selection: Option<usize>,
@@ -136,6 +139,13 @@ pub struct Editor {
     /// Models of an import that a thread is still converting.
     pub conversion: Option<crate::import::Conversion>,
     pub export_requested: bool,
+    pub show_game_settings: bool,
+    /// Window with the lines of the last command of the game.
+    pub show_output: bool,
+    /// Runs the build command of the game.
+    pub build_requested: bool,
+    /// Builds the game and asks it for its components.
+    pub refresh_requested: bool,
     /// Export a thread is still writing.
     pub export: Option<crate::export::Running>,
     /// Way out of the project the user asked for.
@@ -144,6 +154,8 @@ pub struct Editor {
     pub leave_confirmed: bool,
     /// The save that is running was started by the timer.
     pub autosaved: bool,
+    /// The save that is running only reports when it fails.
+    pub quiet_save: bool,
     /// Folder dialog for another project the user asked for.
     pub project_requested: Option<crate::recent::Pick>,
     /// Respawn the map once the edited material is loaded again.
@@ -178,6 +190,7 @@ pub enum RenameTarget {
     Map(usize),
     Material(usize),
     Prefab(usize),
+    Interface(usize),
     File(String),
     Layer(usize),
     Scatter(usize),
@@ -197,6 +210,8 @@ pub struct Rename {
 pub enum Doomed {
     Material(usize),
     Prefab(usize),
+    Table(usize),
+    Interface(usize),
     File(String),
     /// Several things at once, named by their path in the project.
     Paths(Vec<String>),
@@ -225,6 +240,10 @@ impl Editor {
         match doomed {
             Doomed::Material(index) => self.project.materials.get(*index).map(|m| m.name.clone()),
             Doomed::Prefab(index) => self.project.prefabs.get(*index).map(|p| p.name.clone()),
+            Doomed::Table(index) => self.project.tables.get(*index).map(|t| t.name.clone()),
+            Doomed::Interface(index) => {
+                (self.project.interfaces.get(*index)).map(|doc| doc.name.clone())
+            }
             Doomed::File(file) => Some(file.clone()),
             Doomed::Paths(paths) => Some(format!("{} items", paths.len())),
         }
@@ -275,6 +294,9 @@ impl Editor {
         if let Some(index) = project.prefabs.iter().position(|p| p.path.as_str() == path) {
             return Some(Doomed::Prefab(index));
         }
+        if let Some(index) = (project.interfaces.iter()).position(|doc| doc.path.as_str() == path) {
+            return Some(Doomed::Interface(index));
+        }
         project
             .assets
             .iter()
@@ -304,6 +326,24 @@ impl Editor {
                     && *active > *index
                 {
                     *active -= 1;
+                }
+                result
+            }
+            Doomed::Table(index) => {
+                let name = self.project.tables.get(*index).map(|doc| doc.name.clone());
+                let open = name.is_some() && self.data.table == name;
+                let result = self.project.remove_table(*index);
+                if result.is_ok() && open {
+                    self.data = Default::default();
+                }
+                result
+            }
+            Doomed::Interface(index) => {
+                let name = (self.project.interfaces.get(*index)).map(|doc| doc.name.clone());
+                let open = name.is_some() && self.ui_edit.doc == name;
+                let result = self.project.remove_interface(*index);
+                if result.is_ok() && open {
+                    self.ui_edit.close();
                 }
                 result
             }
@@ -376,6 +416,7 @@ impl Editor {
                     root = Some(copy.id);
                 }
             }
+            point_at_copies(copy, &ids);
         }
         self.apply(Edit::Add(copies), false);
         self.selected_material = None;
@@ -431,10 +472,15 @@ impl Editor {
             import_reading: None,
             conversion: None,
             export_requested: false,
+            show_game_settings: false,
+            show_output: false,
+            build_requested: false,
+            refresh_requested: false,
             export: None,
             leave: None,
             leave_confirmed: false,
             autosaved: false,
+            quiet_save: false,
             project_requested: None,
             rebuild_after_reload: false,
             workspace: Workspace::default(),
@@ -443,6 +489,9 @@ impl Editor {
             heightmap: None,
             collider: ColliderState::default(),
             anim: AnimState::default(),
+            data: Default::default(),
+            ui_edit: Default::default(),
+            ui_stage: Default::default(),
             lod: LodState::default(),
             sub_selection: None,
         }
@@ -564,6 +613,9 @@ impl Editor {
             RenameTarget::Map(index) => project.maps.get(*index).map(|map| map.name.clone()),
             RenameTarget::Material(index) => project.materials.get(*index).map(|m| m.name.clone()),
             RenameTarget::Prefab(index) => project.prefabs.get(*index).map(|p| p.name.clone()),
+            RenameTarget::Interface(index) => {
+                (project.interfaces.get(*index)).map(|doc| doc.name.clone())
+            }
             RenameTarget::File(file) => {
                 let base = file
                     .rsplit_once('/')
@@ -639,6 +691,17 @@ impl Editor {
                 let old = self.project.prefabs[index].path.clone();
                 let result = self.project.rename_prefab(index, name);
                 let new = self.project.prefabs[index].path.clone();
+                self.renamed_file(&old, &new, result);
+            }
+            RenameTarget::Interface(index) => {
+                let old = self.project.interfaces[index].path.clone();
+                let before = self.project.interfaces[index].name.clone();
+                let result = self.project.rename_interface(index, name);
+                let doc = &self.project.interfaces[index];
+                if self.ui_edit.doc.as_deref() == Some(before.as_str()) {
+                    self.ui_edit.doc = Some(doc.name.clone());
+                }
+                let new = doc.path.clone();
                 self.renamed_file(&old, &new, result);
             }
             RenameTarget::File(file) => {
@@ -809,7 +872,47 @@ impl Editor {
         self.map_mut().history.push(edit, coalesce);
     }
 
+    /// The table the data workspace shows.
+    fn table_doc(&self) -> Option<&crate::project::TableDoc> {
+        let name = self.data.table.as_deref()?;
+        self.project.tables.iter().find(|doc| doc.name == name)
+    }
+
+    /// The interface the ui workspace shows.
+    pub fn ui_doc(&self) -> Option<&crate::project::UiDoc> {
+        let name = self.ui_edit.doc.as_deref()?;
+        self.project.interfaces.iter().find(|doc| doc.name == name)
+    }
+
+    pub fn ui_doc_mut(&mut self) -> Option<&mut crate::project::UiDoc> {
+        let name = self.ui_edit.doc.as_deref()?;
+        (self.project.interfaces.iter_mut()).find(|doc| doc.name == name)
+    }
+
+    /// Shows an interface in the ui workspace.
+    pub fn open_interface(&mut self, index: usize) {
+        let Some(doc) = self.project.interfaces.get(index) else {
+            return;
+        };
+        if self.ui_edit.doc.as_deref() != Some(doc.name.as_str()) {
+            self.ui_edit.close();
+            self.ui_edit.doc = Some(doc.name.clone());
+        }
+        self.workspace = Workspace::Ui;
+    }
+
+    fn table_doc_mut(&mut self) -> Option<&mut crate::project::TableDoc> {
+        let name = self.data.table.as_deref()?;
+        self.project.tables.iter_mut().find(|doc| doc.name == name)
+    }
+
     pub fn can_undo(&self) -> bool {
+        if self.workspace == Workspace::Ui {
+            return self.ui_doc().is_some_and(|doc| doc.can_undo());
+        }
+        if self.workspace == Workspace::Data {
+            return self.table_doc().is_some_and(|doc| doc.can_undo());
+        }
         if self.workspace == Workspace::Collider {
             return self.collider_doc().is_some_and(|doc| doc.can_undo());
         }
@@ -829,6 +932,12 @@ impl Editor {
     }
 
     pub fn can_redo(&self) -> bool {
+        if self.workspace == Workspace::Ui {
+            return self.ui_doc().is_some_and(|doc| doc.can_redo());
+        }
+        if self.workspace == Workspace::Data {
+            return self.table_doc().is_some_and(|doc| doc.can_redo());
+        }
         if self.workspace == Workspace::Collider {
             return self.collider_doc().is_some_and(|doc| doc.can_redo());
         }
@@ -849,6 +958,18 @@ impl Editor {
 
     /// Takes back the newest step, of the open document or of the project.
     pub fn undo(&mut self) {
+        if self.workspace == Workspace::Ui {
+            if let Some(doc) = self.ui_doc_mut() {
+                doc.undo();
+            }
+            return;
+        }
+        if self.workspace == Workspace::Data {
+            if let Some(doc) = self.table_doc_mut() {
+                doc.undo();
+            }
+            return;
+        }
         // the collider workspace keeps its own steps per file
         if self.workspace == Workspace::Collider {
             if let Some(doc) = self.collider_doc_mut() {
@@ -901,6 +1022,18 @@ impl Editor {
     }
 
     pub fn redo(&mut self) {
+        if self.workspace == Workspace::Ui {
+            if let Some(doc) = self.ui_doc_mut() {
+                doc.redo();
+            }
+            return;
+        }
+        if self.workspace == Workspace::Data {
+            if let Some(doc) = self.table_doc_mut() {
+                doc.redo();
+            }
+            return;
+        }
         if self.workspace == Workspace::Collider {
             if let Some(doc) = self.collider_doc_mut() {
                 doc.redo();
@@ -1196,7 +1329,11 @@ impl Editor {
     pub fn staging(&self) -> bool {
         matches!(
             self.workspace,
-            Workspace::Collider | Workspace::Lod | Workspace::Animation
+            Workspace::Collider
+                | Workspace::Lod
+                | Workspace::Animation
+                | Workspace::Data
+                | Workspace::Ui
         )
     }
 
@@ -1364,6 +1501,7 @@ impl Editor {
                 } else {
                     copy.parent = source.parent.map(|parent| new[&parent]);
                 }
+                point_at_copies(&mut copy, &new);
                 copy
             })
             .collect();
@@ -1521,6 +1659,7 @@ impl Editor {
             return self.save_now();
         }
         self.autosaved = false;
+        self.quiet_save = false;
         self.project.start_save();
         if self.project.saving() {
             self.status = "saving…".to_owned();
@@ -1529,9 +1668,21 @@ impl Editor {
         }
     }
 
+    /// Saves on a thread and only reports what went wrong. For saves that
+    /// follow every change, their lines would bury the message log.
+    pub fn save_quietly(&mut self) {
+        if cfg!(test) {
+            return self.save_now();
+        }
+        self.autosaved = false;
+        self.project.start_save();
+        self.quiet_save = self.project.saving();
+    }
+
     /// Saves and waits until everything is written.
     pub fn save_now(&mut self) {
         self.autosaved = false;
+        self.quiet_save = false;
         let result = self.project.save();
         self.saved(result);
     }
@@ -1547,7 +1698,9 @@ impl Editor {
     }
 
     fn saved(&mut self, result: crate::project::Result<()>) {
+        let quiet = std::mem::take(&mut self.quiet_save);
         self.status = match result {
+            Ok(()) if quiet => std::mem::take(&mut self.status),
             Ok(()) if std::mem::take(&mut self.autosaved) => "saved automatically".to_owned(),
             Ok(()) => "saved".to_owned(),
             Err(error) => format!("save failed: {error}"),
@@ -1663,9 +1816,92 @@ fn arrange(
     ]))
 }
 
+/// References to copied entities follow to their copies, the others stay.
+fn point_at_copies(copy: &mut EntityDef, ids: &HashMap<EntityId, EntityId>) {
+    copy.visit_entities(&mut |reference| {
+        if let Some(new) = reference.and_then(|old| ids.get(&old)) {
+            *reference = Some(*new);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mge_format::{GameComponentDef, PropertyValue};
+
+    /// An editor with a lamp and a switch that points at the lamp, twice.
+    fn wired(name: &str) -> (Editor, std::path::PathBuf, EntityId, EntityId) {
+        let root = std::env::temp_dir().join(format!("mge_editor_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        let lamp = editor.add_entity("lamp", None, Vec::new());
+        let switch = editor.add_entity("switch", None, Vec::new());
+        let mut def = editor.entity(switch).unwrap().clone();
+        let target = PropertyValue::Entity(Some(lamp));
+        def.properties
+            .insert("others".into(), PropertyValue::List(vec![target.clone()]));
+        def.components.push(ComponentDef::Game(GameComponentDef {
+            name: "Switch".into(),
+            fields: [("target".to_owned(), target)].into(),
+        }));
+        editor.set_entity(def, false);
+        (editor, root, lamp, switch)
+    }
+
+    /// What the copies of the switch point at.
+    fn targets(editor: &Editor, originals: &[EntityId]) -> Vec<Vec<Option<EntityId>>> {
+        let entities = editor.map().def.entities.iter();
+        let copies = entities.filter(|entity| {
+            entity.name.starts_with("switch") && !originals.contains(&entity.id)
+        });
+        copies
+            .map(|entity| {
+                let mut entity = entity.clone();
+                let mut seen = Vec::new();
+                entity.visit_entities(&mut |id| seen.push(*id));
+                seen
+            })
+            .collect()
+    }
+
+    #[test]
+    fn paste_keeps_references_inside_the_copy() {
+        let (mut editor, root, lamp, switch) = wired("refs_inside");
+        editor.copy_all(&[lamp, switch]);
+        editor.paste();
+        let entities = &editor.map().def.entities;
+        let new_lamp = entities
+            .iter()
+            .find(|entity| entity.name.starts_with("lamp") && entity.id != lamp)
+            .unwrap()
+            .id;
+        // the copied switch switches the copied lamp
+        assert_eq!(targets(&editor, &[switch]), [vec![Some(new_lamp); 2]]);
+        // and so does a duplicate
+        let before: Vec<EntityId> = editor.map().def.entities.iter().map(|e| e.id).collect();
+        editor.duplicate_all(&[lamp, switch]);
+        let entities = &editor.map().def.entities;
+        let newest = entities
+            .iter()
+            .find(|entity| entity.name.starts_with("lamp") && !before.contains(&entity.id))
+            .unwrap()
+            .id;
+        assert_eq!(targets(&editor, &before), [vec![Some(newest); 2]]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn paste_keeps_references_to_the_outside() {
+        let (mut editor, root, lamp, switch) = wired("refs_outside");
+        editor.copy(switch);
+        editor.paste();
+        assert_eq!(targets(&editor, &[switch]), [vec![Some(lamp); 2]]);
+        let before: Vec<EntityId> = editor.map().def.entities.iter().map(|e| e.id).collect();
+        editor.duplicate(switch);
+        assert_eq!(targets(&editor, &before), [vec![Some(lamp); 2]]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn every_edit_gives_the_document_a_new_revision() {

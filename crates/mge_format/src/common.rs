@@ -1,4 +1,6 @@
-use bevy_math::{Quat, Vec3};
+use std::collections::BTreeMap;
+
+use bevy_math::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// Path of a file relative to the world root, always with forward slashes.
@@ -102,4 +104,29 @@ pub enum PropertyValue {
     Vec3(Vec3),
     Color(Rgba),
     Asset(AssetRef),
+    Vec2(Vec2),
+    /// Another entity of the same map or prefab, `None` when not set.
+    Entity(Option<EntityId>),
+    /// Name of an enum variant.
+    Enum(String),
+    List(Vec<PropertyValue>),
+    Struct(BTreeMap<String, PropertyValue>),
+    Big(mge_num::Big),
+    Growth(mge_num::Growth),
+}
+
+impl PropertyValue {
+    /// Calls `visit` for every entity reference inside the value.
+    pub fn visit_entities(&mut self, visit: &mut dyn FnMut(&mut Option<EntityId>)) {
+        match self {
+            PropertyValue::Entity(entity) => visit(entity),
+            PropertyValue::List(items) => {
+                items.iter_mut().for_each(|item| item.visit_entities(visit));
+            }
+            PropertyValue::Struct(fields) => {
+                fields.values_mut().for_each(|field| field.visit_entities(visit));
+            }
+            _ => {}
+        }
+    }
 }

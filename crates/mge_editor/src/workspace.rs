@@ -16,15 +16,21 @@ pub enum Workspace {
     Collider,
     Lod,
     Animation,
+    /// The tables of the game, without a viewport.
+    Data,
+    /// The interfaces of the game, shown the way the game shows them.
+    Ui,
 }
 
 impl Workspace {
-    pub const ALL: [Workspace; 5] = [
+    pub const ALL: [Workspace; 7] = [
         Workspace::Scene,
         Workspace::Terraform,
         Workspace::Collider,
         Workspace::Lod,
         Workspace::Animation,
+        Workspace::Data,
+        Workspace::Ui,
     ];
 
     pub fn label(self) -> &'static str {
@@ -34,6 +40,8 @@ impl Workspace {
             Workspace::Collider => "Collider",
             Workspace::Lod => "LOD",
             Workspace::Animation => "Animation",
+            Workspace::Data => "Data",
+            Workspace::Ui => "UI",
         }
     }
 
@@ -44,6 +52,8 @@ impl Workspace {
             Workspace::Collider => "collider",
             Workspace::Lod => "lod",
             Workspace::Animation => "animation",
+            Workspace::Data => "data",
+            Workspace::Ui => "ui",
         }
     }
 

@@ -1,9 +1,10 @@
 use std::borrow::Cow;
 
 use bevy::asset::{LoadState, RecursiveDependencyLoadState, UntypedAssetId};
+use bevy::ecs::reflect::{AppTypeRegistry, ReflectCommandExt};
 use bevy::ecs::system::SystemParam;
 use bevy::light::NotShadowCaster;
-use bevy::platform::collections::HashMap;
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::world_serialization::WorldAssetRoot;
 use mge_format::{
@@ -16,6 +17,7 @@ use crate::ik::MgeRig;
 use crate::assets::{Deps, MgeMap, MgeMaterial, MgePrefab, MgeWorld, color_of};
 use crate::components::*;
 use crate::dof::MgeDepthOfField;
+use crate::game::{GameComponents, MgeIndex};
 use crate::lod::ModelLod;
 use crate::sky::{MapSky, MapSkyShader, SkyChild};
 use crate::terrain::{MgeTerrain, TerrainTileEntity};
@@ -49,6 +51,10 @@ pub(crate) struct Spawner<'w, 's> {
     meshes: ResMut<'w, Assets<Mesh>>,
     standard_materials: ResMut<'w, Assets<StandardMaterial>>,
     cache: ResMut<'w, MeshCache>,
+    game: Res<'w, GameComponents>,
+    registry: Res<'w, AppTypeRegistry>,
+    /// Components that were warned about already.
+    unknown: Local<'s, HashSet<String>>,
 }
 
 enum Readiness {
@@ -164,7 +170,7 @@ impl Spawner<'_, '_> {
                 commands.insert(MgeColliders(colliders));
             }
             for component in &def.components {
-                self.insert_component(entity, component, deps, depth);
+                self.insert_component(entity, component, deps, depth, &ids);
             }
             // what the editor set up for the skeleton goes with the animator
             let rig = def.components.iter().find_map(|component| match component {
@@ -175,6 +181,7 @@ impl Spawner<'_, '_> {
                 self.commands.entity(entity).insert(MgeRig(rig.clone()));
             }
         }
+        self.commands.entity(parent).insert(MgeIndex(ids));
     }
 
     fn insert_component(
@@ -183,6 +190,7 @@ impl Spawner<'_, '_> {
         component: &ComponentDef,
         deps: &Deps,
         depth: u8,
+        ids: &HashMap<EntityId, Entity>,
     ) {
         match component {
             ComponentDef::Model(model) => {
@@ -222,6 +230,19 @@ impl Spawner<'_, '_> {
             }
             ComponentDef::DepthOfField(dof) => {
                 self.commands.entity(entity).insert(MgeDepthOfField(*dof));
+            }
+            ComponentDef::Marker(marker) => {
+                self.commands.entity(entity).insert(Marker::from(marker));
+            }
+            ComponentDef::Interactable(interactable) => {
+                self.commands
+                    .entity(entity)
+                    .insert(crate::interact::Interactable::from(interactable));
+            }
+            ComponentDef::Trigger(trigger) => {
+                self.commands
+                    .entity(entity)
+                    .insert(crate::trigger::Trigger::from(trigger));
             }
             ComponentDef::RigidBody(body) => {
                 self.commands.entity(entity).insert(MgeRigidBody(*body));
@@ -270,6 +291,23 @@ impl Spawner<'_, '_> {
                     self.commands
                         .entity(entity)
                         .insert(MgeAnimator::new(handle.clone()));
+                }
+            }
+            ComponentDef::Game(game) => {
+                let Some(type_id) = self.game.get(&game.name) else {
+                    if self.unknown.insert(game.name.clone()) {
+                        warn!(
+                            "map uses the component {} the game does not register",
+                            game.name
+                        );
+                    }
+                    return;
+                };
+                let registry = self.registry.read();
+                if let Some(value) = crate::game::instance(type_id, &game.fields, &registry, ids) {
+                    self.commands
+                        .entity(entity)
+                        .insert_reflect(value.into_partial_reflect());
                 }
             }
         }
@@ -416,7 +454,7 @@ fn insert_light(commands: &mut EntityCommands, light: &LightDef) {
 /// Brings a spawned entity in line with its definition without spawning it again.
 ///
 /// Covers name, transform, tags, properties, lights of the same kind, cameras,
-/// depth of field, rigid bodies and the values of colliders. Anything that loads assets or
+/// depth of field, rigid bodies, markers and the values of colliders. Anything that loads assets or
 /// spawns children needs a respawn, physics bridges do not follow either.
 pub fn patch_entity(commands: &mut EntityCommands, def: &EntityDef) {
     commands.insert((Name::new(def.name.clone()), transform_of(&def.transform)));
@@ -442,6 +480,12 @@ pub fn patch_entity(commands: &mut EntityCommands, def: &EntityDef) {
             }
             ComponentDef::RigidBody(body) => {
                 commands.insert(MgeRigidBody(*body));
+            }
+            ComponentDef::Marker(marker) => {
+                commands.insert(Marker::from(marker));
+            }
+            ComponentDef::Interactable(interactable) => {
+                commands.insert(crate::interact::Interactable::from(interactable));
             }
             ComponentDef::Collider(collider) => colliders.push(collider.clone()),
             _ => {}
@@ -481,11 +525,12 @@ pub fn with_overrides<'a>(
             // replaces the first component of the same kind
             OverridePatch::Component(component) => {
                 let kind = std::mem::discriminant(component);
-                match entity
-                    .components
-                    .iter_mut()
-                    .find(|own| std::mem::discriminant(*own) == kind)
-                {
+                // game components share a variant, their name tells them apart
+                let same = |own: &ComponentDef| match (own, component) {
+                    (ComponentDef::Game(own), ComponentDef::Game(new)) => own.name == new.name,
+                    _ => std::mem::discriminant(own) == kind,
+                };
+                match entity.components.iter_mut().find(|own| same(own)) {
                     Some(own) => *own = component.clone(),
                     None => entity.components.push(component.clone()),
                 }

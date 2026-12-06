@@ -6,10 +6,14 @@ license.workspace = true
 
 [dependencies]
 bevy_math.workspace = true
+mge_num.workspace = true
 serde.workspace = true
 ron.workspace = true
 postcard.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+mge_num.workspace = true
 
 [lints]
 workspace = true

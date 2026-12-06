@@ -19,7 +19,7 @@ use bevy::{
 use bevy_egui::{EguiContexts, EguiTextureHandle};
 use mge_format::{
     AssetRef, BakedGeometry, BakedShape, ColliderDef, ColliderShape, ComponentDef, EntityDef, EntityId,
-    LightDef, LightKind, Rgba, ShapeOrigin, SkyDef, TerrainDef, TransformDef,
+    LightDef, LightKind, MarkerShape, Rgba, ShapeOrigin, SkyDef, TerrainDef, TransformDef,
 };
 use mge_runtime::{
     MapReady, MapRoot, MapSky, MapSkyShader, MgeColliders, MgeEntity, MgeMap, MgeSystems,
@@ -43,6 +43,7 @@ const CAPSULE_ARC: usize = 12;
 
 const COLLIDER_COLOR: Color = Color::srgb(0.2, 0.9, 0.4);
 const SENSOR_COLOR: Color = Color::srgb(0.3, 0.7, 1.0);
+const TRIGGER_COLOR: Color = Color::srgb(1.0, 0.6, 0.2);
 const SELECTED_COLLIDER_COLOR: Color = Color::srgb(1.0, 0.6, 0.1);
 
 /// The map asset and root entity the preview is spawned from.
@@ -62,6 +63,7 @@ pub struct LiveIndex(pub HashMap<EntityId, Entity>);
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<LiveIndex>()
+        .init_resource::<MarkerLabels>()
         .init_resource::<TerrainPreview>()
         .add_systems(Startup, setup)
         .add_systems(PreUpdate, sync_preview.before(MgeSystems::Spawn))
@@ -602,55 +604,123 @@ fn pick(
             let inside = local.x.abs() <= size.x / 2.0 && local.y.abs() <= size.y / 2.0;
             inside.then_some((entity, distance))
         })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(entity, _)| entity);
+        .min_by(|a, b| a.1.total_cmp(&b.1));
     let hit = sprite.or_else(|| {
         ray_cast
             .cast_ray(ray, &MeshRayCastSettings::default())
             .first()
-            .map(|(entity, _)| *entity)
+            .map(|(entity, hit)| (*entity, hit.distance))
     });
     // walk up to the document entity the hit mesh belongs to
-    let picked = hit.and_then(|hit| {
+    let picked = hit.and_then(|(hit, distance)| {
         std::iter::once(hit)
             .chain(parents.iter_ancestors(hit))
             .find_map(|entity| {
                 let id = entities.get(entity).ok()?.id;
-                (index.0.get(&id) == Some(&entity)).then_some(id)
+                (index.0.get(&id) == Some(&entity)).then_some((id, distance))
             })
     });
-    editor.select(picked);
+    // lights, cameras and markers have no mesh, their marks are clicked
+    let marks = editor.map().def.entities.iter().filter_map(|entity| {
+        let (mark, _) = mark_of(entity)?;
+        let transform = globals.get(*index.0.get(&entity.id)?).ok()?;
+        Some((entity.id, mark_hit(ray, mark, transform)?))
+    });
+    let mark = marks.min_by(|a, b| a.1.total_cmp(&b.1));
+    let nearest = match (picked, mark) {
+        (Some(picked), Some(mark)) if mark.1 < picked.1 => Some(mark),
+        (None, mark) => mark,
+        (picked, _) => picked,
+    };
+    editor.select(nearest.map(|(id, _)| id));
 }
+
+/// What stands in the viewport for an entity without anything to see.
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    Light,
+    Camera,
+    Marker(MarkerShape),
+}
+
+/// Radius within which a click takes the mark of a point.
+const MARK_GRIP: f32 = 0.25;
+/// Marker labels are drawn up to this distance from the camera.
+const LABEL_RANGE: f32 = 40.0;
+const LABEL_LIMIT: usize = 64;
+
+/// The mark an entity gets, with its colour.
+fn mark_of(entity: &EntityDef) -> Option<(Mark, Color)> {
+    entity.components.iter().find_map(|component| match component {
+        ComponentDef::Light(_) => Some((Mark::Light, Color::srgb(1.0, 0.85, 0.3))),
+        ComponentDef::Camera(_) => Some((Mark::Camera, Color::srgb(0.4, 0.7, 1.0))),
+        ComponentDef::Marker(marker) => {
+            let [r, g, b, _] = marker.color.0;
+            Some((Mark::Marker(marker.shape), Color::srgb(r, g, b)))
+        }
+        _ => None,
+    })
+}
+
+/// Distance at which the ray meets a mark.
+fn mark_hit(ray: Ray3d, mark: Mark, transform: &GlobalTransform) -> Option<f32> {
+    match mark {
+        Mark::Marker(MarkerShape::Box { size }) => crate::hit::ray_box(ray, transform, size / 2.0),
+        Mark::Marker(MarkerShape::Sphere { radius }) => {
+            let scale = transform.scale().abs().max_element();
+            crate::hit::ray_sphere(ray, transform.translation(), radius.abs() * scale)
+        }
+        _ => crate::hit::ray_sphere(ray, transform.translation(), MARK_GRIP),
+    }
+}
+
+/// Names of the markers in view, where the viewport writes them. The places
+/// are physical pixels of the window.
+#[derive(Resource, Default)]
+pub struct MarkerLabels(pub Vec<(Vec2, String)>);
 
 /// Draws markers for entities that have nothing visible on their own.
 fn draw_markers(
     editor: Res<Editor>,
     index: Res<LiveIndex>,
     transforms: Query<&GlobalTransform>,
-    mut marked: Local<(u64, Vec<(usize, Color)>)>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    camera: Single<(&Camera, &GlobalTransform), With<ViewportCamera>>,
+    mut labels: ResMut<MarkerLabels>,
+    mut marked: Local<(u64, Vec<(usize, Mark, Color)>)>,
+    mut zones: Local<Vec<(usize, String)>>,
     mut gizmos: Gizmos,
 ) {
+    labels.0.clear();
     if editor.staging() {
         return;
     }
     let map = editor.map();
-    // the lights and cameras are looked up again only after an edit
+    // the marks are looked up again only after an edit
     if marked.0 != map.revision() {
-        let found = map.def.entities.iter().enumerate().filter_map(|(at, entity)| {
-            let color = entity
-                .components
-                .iter()
-                .find_map(|component| match component {
-                    ComponentDef::Light(_) => Some(Color::srgb(1.0, 0.85, 0.3)),
-                    ComponentDef::Camera(_) => Some(Color::srgb(0.4, 0.7, 1.0)),
-                    _ => None,
-                })?;
-            Some((at, color))
+        let entities = map.def.entities.iter().enumerate();
+        let found = entities.filter_map(|(at, entity)| {
+            let (mark, color) = mark_of(entity)?;
+            Some((at, mark, color))
         });
         *marked = (map.revision(), found.collect());
+        let entities = map.def.entities.iter().enumerate();
+        *zones = (entities)
+            .filter_map(|(at, entity)| {
+                let name = entity.components.iter().find_map(|component| match component {
+                    ComponentDef::Trigger(trigger) if !trigger.name.is_empty() => Some(&trigger.name),
+                    _ => None,
+                })?;
+                Some((at, name.clone()))
+            })
+            .collect();
     }
-    for (at, color) in &marked.1 {
-        let (entity, color) = (&map.def.entities[*at], *color);
+    let [r, g, b, _] = crate::theme::ACCENT.to_array();
+    let accent = Color::srgb_u8(r, g, b);
+    let (camera, camera_transform) = *camera;
+    let eye = camera_transform.translation();
+    for (at, mark, color) in &marked.1 {
+        let (entity, mark, mut color) = (&map.def.entities[*at], *mark, *color);
         let Some(transform) = index
             .0
             .get(&entity.id)
@@ -659,8 +729,43 @@ fn draw_markers(
             continue;
         };
         let position = transform.translation();
-        gizmos.sphere(Isometry3d::from_translation(position), 0.15, color);
-        gizmos.arrow(position, position + transform.forward() * 0.6, color);
+        if let Mark::Marker(shape) = mark {
+            if editor.selection == Some(entity.id) {
+                color = accent;
+            }
+            let (scale, rotation, _) = transform.to_scale_rotation_translation();
+            let pose = Isometry3d::new(position, rotation);
+            match shape {
+                MarkerShape::Point => {}
+                MarkerShape::Box { size } => {
+                    gizmos.primitive_3d(&Cuboid::from_size((size * scale).abs()), pose, color);
+                }
+                MarkerShape::Sphere { radius } => {
+                    let radius = radius.abs() * scale.abs().max_element();
+                    gizmos.primitive_3d(&Sphere::new(radius), pose, color);
+                }
+            }
+            let kind = entity.components.iter().find_map(|component| match component {
+                ComponentDef::Marker(marker) if !marker.kind.is_empty() => Some(&marker.kind),
+                _ => None,
+            });
+            // the name stands above the spot, not behind the camera
+            let near = position.distance(eye) < LABEL_RANGE;
+            let ahead = camera_transform.forward().dot(position - eye) > 0.0;
+            if let Some(kind) = kind
+                && editor.settings.marker_labels
+                && labels.0.len() < LABEL_LIMIT
+                && near
+                && ahead
+                && let Ok(place) = camera.world_to_viewport(camera_transform, position + Vec3::Y * 0.25)
+            {
+                labels.0.push((place * window.scale_factor(), kind.clone()));
+            }
+        }
+        if !matches!(mark, Mark::Marker(MarkerShape::Box { .. } | MarkerShape::Sphere { .. })) {
+            gizmos.sphere(Isometry3d::from_translation(position), 0.15, color);
+            gizmos.arrow(position, position + transform.forward() * 0.6, color);
+        }
         // where the lens of the selected camera is sharp
         if editor.selection == Some(entity.id)
             && let Some((fov, dof)) = editor.selected_lens()
@@ -676,6 +781,53 @@ fn draw_markers(
             gizmos.line(position, centre, color);
         }
     }
+    // trigger zones are named where their colliders are drawn
+    if editor.show_colliders && editor.settings.marker_labels {
+        for (at, name) in zones.iter() {
+            let entity = &map.def.entities[*at];
+            let Some(position) = (index.0.get(&entity.id))
+                .and_then(|e| transforms.get(*e).ok())
+                .map(GlobalTransform::translation)
+            else {
+                continue;
+            };
+            if labels.0.len() < LABEL_LIMIT
+                && position.distance(eye) < LABEL_RANGE
+                && camera_transform.forward().dot(position - eye) > 0.0
+                && let Ok(place) = camera.world_to_viewport(camera_transform, position)
+            {
+                labels.0.push((place * window.scale_factor(), name.clone()));
+            }
+        }
+    }
+    // what the selected entity points at
+    let selected = editor.selection.and_then(|id| editor.entity(id));
+    let place = |id: EntityId| Some(transforms.get(*index.0.get(&id)?).ok()?.translation());
+    if let Some(entity) = selected
+        && let Some(from) = place(entity.id)
+    {
+        let color = accent;
+        for target in references(entity) {
+            if let Some(to) = place(target).filter(|to| to.distance_squared(from) > 1e-4) {
+                gizmos.arrow(from, to, color);
+            }
+        }
+    }
+}
+
+/// The entities the properties and game components of `entity` name.
+fn references(entity: &EntityDef) -> Vec<EntityId> {
+    let mut found = Vec::new();
+    // the visit may write, so it gets a copy of the few values that can hold one
+    let mut copy = EntityDef::new(entity.id, "");
+    copy.properties = entity.properties.clone();
+    let games = entity.components.iter();
+    copy.components = games
+        .filter(|component| matches!(component, ComponentDef::Game(_)))
+        .cloned()
+        .collect();
+    copy.visit_entities(&mut |id| found.extend(*id));
+    found
 }
 
 fn preview_light() -> EntityDef {
@@ -705,7 +857,12 @@ const TRIMESH_WIRE_LIMIT: usize = 30_000;
 fn draw_colliders(
     editor: Res<Editor>,
     index: Res<LiveIndex>,
-    colliders: Query<(Entity, &GlobalTransform, &MgeColliders)>,
+    colliders: Query<(
+        Entity,
+        &GlobalTransform,
+        &MgeColliders,
+        Has<mge_runtime::trigger::Trigger>,
+    )>,
     parents: Query<&ChildOf>,
     children: Query<&Children>,
     nodes: Query<(&Transform, Option<&Mesh3d>)>,
@@ -726,7 +883,7 @@ fn draw_colliders(
         .collect();
     let selected = editor.selection.and_then(|id| index.0.get(&id)).copied();
     let grabbed = editor.selected_slot();
-    for (entity, transform, colliders) in &colliders {
+    for (entity, transform, colliders, zone) in &colliders {
         let is_selected = selected.is_some_and(|selected| {
             entity == selected
                 || parents
@@ -741,6 +898,8 @@ fn draw_colliders(
             };
             let color = if marked {
                 SELECTED_COLLIDER_COLOR
+            } else if collider.sensor && zone {
+                TRIGGER_COLOR
             } else if collider.sensor {
                 SENSOR_COLOR
             } else {

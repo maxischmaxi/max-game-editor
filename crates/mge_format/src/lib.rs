@@ -16,8 +16,11 @@ mod material;
 mod physics;
 mod refs;
 mod rig;
+mod schema;
 mod sky;
+mod table;
 mod terrain;
+mod ui;
 mod world;
 
 pub use anim_clip::*;
@@ -32,12 +35,18 @@ pub use material::*;
 pub use physics::*;
 pub use refs::*;
 pub use rig::*;
+pub use schema::*;
 pub use sky::*;
+pub use table::*;
 pub use terrain::*;
+pub use ui::*;
 pub use world::*;
 
+/// The numbers of tables and game components.
+pub use mge_num as num;
+
 /// Bumped on every breaking change of the format.
-pub const FORMAT_VERSION: u32 = 6;
+pub const FORMAT_VERSION: u32 = 7;
 
 /// Oldest version whose RON files still load, their new fields take defaults.
 pub const OLDEST_RON_VERSION: u32 = 1;

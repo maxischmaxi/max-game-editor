@@ -4380,6 +4380,7 @@ name = "mge_format"
 version = "0.1.0"
 dependencies = [
  "bevy_math",
+ "mge_num",
  "postcard",
  "ron",
  "serde",
@@ -4396,6 +4397,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mge_num"
+version = "0.1.0"
+dependencies = [
+ "bevy_reflect",
+ "postcard",
+ "ron",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mge_runtime"
 version = "0.1.0"
 dependencies = [
@@ -4404,6 +4416,7 @@ dependencies = [
  "bevy",
  "mge_anim",
  "mge_format",
+ "mge_num",
  "miniz_oxide 0.8.9",
  "png",
  "ron",

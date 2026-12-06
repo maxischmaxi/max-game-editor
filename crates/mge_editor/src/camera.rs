@@ -307,6 +307,8 @@ fn fit_viewport(
     window: Single<&Window, With<PrimaryWindow>>,
     mut camera: Single<&mut Camera, With<ViewportCamera>>,
 ) {
+    // a workspace without a viewport tab draws no map
+    camera.is_active = editor.viewport.is_some();
     let Some(rect) = editor.viewport else {
         return;
     };

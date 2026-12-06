@@ -20,6 +20,7 @@ const MATCH_LIMIT: usize = 160;
 pub enum Kind {
     Material,
     Prefab,
+    Interface,
     Model,
     Animation,
     Texture,
@@ -28,9 +29,10 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 7] = [
+    pub const ALL: [Kind; 8] = [
         Kind::Material,
         Kind::Prefab,
+        Kind::Interface,
         Kind::Model,
         Kind::Animation,
         Kind::Texture,
@@ -42,6 +44,7 @@ impl Kind {
         match self {
             Kind::Material => "Materials",
             Kind::Prefab => "Prefabs",
+            Kind::Interface => "Interfaces",
             Kind::Model => "Models",
             Kind::Animation => "Animations",
             Kind::Texture => "Textures",
@@ -242,6 +245,10 @@ impl Browser {
         }
         for (index, prefab) in project.prefabs.iter().enumerate() {
             let item = Item::new(Kind::Prefab, &prefab.name, prefab.path.as_str(), index);
+            self.items.push(item);
+        }
+        for (index, doc) in project.interfaces.iter().enumerate() {
+            let item = Item::new(Kind::Interface, &doc.name, doc.path.as_str(), index);
             self.items.push(item);
         }
         for file in &project.assets {

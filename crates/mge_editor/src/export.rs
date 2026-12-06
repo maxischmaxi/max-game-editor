@@ -79,7 +79,7 @@ impl Exporter<'_> {
         def.visit_refs(&mut |reference| {
             if reference.is_document() {
                 *reference = reference.to_binary();
-            } else if !self.baked.contains(&reference.0) {
+            } else if !reference.0.is_empty() && !self.baked.contains(&reference.0) {
                 self.raw.insert(reference.0.clone());
             }
         });
@@ -221,6 +221,10 @@ pub struct Snapshot {
     animators: Vec<(AssetRef, AnimatorDef)>,
     clips: Vec<(AssetRef, AnimClipDef)>,
     rigs: Vec<(AssetRef, RigDef)>,
+    /// Every table, a game asks for them by name.
+    tables: Vec<(AssetRef, mge_format::TableDef)>,
+    /// Every interface the world lists, read from disk when the export runs.
+    interfaces: Vec<AssetRef>,
 }
 
 impl Snapshot {
@@ -296,6 +300,15 @@ impl Snapshot {
                 .iter()
                 .map(|doc| (doc.path.clone(), doc.def.clone()))
                 .collect(),
+            tables: project
+                .tables
+                .iter()
+                .map(|doc| (doc.path.clone(), doc.def.clone()))
+                .collect(),
+            interfaces: (project.world.documents.iter())
+                .filter(|entry| entry.path.document_kind() == Some("ui"))
+                .map(|entry| entry.path.clone())
+                .collect(),
         }
     }
 
@@ -320,7 +333,8 @@ impl Snapshot {
                 + self.materials.len()
                 + textures
                 + self.colliders.len()
-                + self.lods.len(),
+                + self.lods.len()
+                + self.tables.len(),
         );
         let mut exporter = Exporter {
             root: &self.root,
@@ -362,6 +376,26 @@ impl Snapshot {
             exporter.document(&path, def)?;
         }
         for (path, def) in self.colliders {
+            exporter.document(&path, def)?;
+        }
+        for (path, def) in self.tables {
+            exporter.document(&path, def)?;
+        }
+        // interfaces bring their theme and the interfaces they show
+        let mut interfaces = self.interfaces;
+        let mut seen: BTreeSet<AssetRef> = interfaces.iter().cloned().collect();
+        while let Some(path) = interfaces.pop() {
+            let Some(mut def) = exporter.stored::<mge_format::UiDef>(None, &path) else {
+                continue;
+            };
+            def.visit_refs(&mut |reference| {
+                if reference.document_kind() == Some("ui") && seen.insert(reference.clone()) {
+                    interfaces.push(reference.clone());
+                }
+            });
+            // the samples are only for the editor
+            def.preview = Default::default();
+            progress.add(1);
             exporter.document(&path, def)?;
         }
         for (path, def, meshes) in self.lods {
@@ -580,6 +614,88 @@ mod tests {
         let map = MapDef::from_bytes(&fs::read(target.join(map.as_str())).unwrap()).unwrap();
         assert_eq!(map, editor.map().def);
         assert!(target.join(material.to_binary().as_str()).exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn tables_are_exported_without_a_map_using_them() {
+        use mge_format::TableDef;
+
+        let base = std::env::temp_dir().join(format!("mge_export_table_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (root, target) = (base.join("project"), base.join("out"));
+        let mut project = Project::open(&root).unwrap();
+        let index = project.add_table("generators").unwrap();
+        crate::table_edit::add_row(&mut project.tables[index], None);
+
+        let report = export(&project, &target).unwrap();
+        assert!(report.missing.is_empty(), "{:?}", report.missing);
+        let world_file = AssetRef::new(&project.world_file).to_binary();
+        let world = WorldDef::from_bytes(&fs::read(target.join(world_file.as_str())).unwrap());
+        let listed = &world.unwrap().documents[0];
+        assert_eq!(listed.name, "generators");
+        assert!(listed.path.as_str().ends_with(".table.bin"));
+        let table = TableDef::from_bytes(&fs::read(target.join(listed.path.as_str())).unwrap());
+        assert_eq!(table.unwrap(), project.tables[index].def);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn interfaces_are_exported_with_what_they_show() {
+        use mge_format::{NamedRef, UiDef, UiNodeDef, UiWidgetDef};
+
+        let base = std::env::temp_dir().join(format!("mge_export_ui_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (root, target) = (base.join("project"), base.join("out"));
+        let mut project = Project::open(&root).unwrap();
+        let hud = UiDef {
+            nodes: vec![UiNodeDef {
+                widget: UiWidgetDef::Instance {
+                    ui: "ui/row.ui.ron".into(),
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        fs::create_dir_all(root.join("ui")).unwrap();
+        fs::write(root.join("ui/hud.ui.ron"), hud.to_ron().unwrap()).unwrap();
+        fs::write(root.join("ui/row.ui.ron"), UiDef::default().to_ron().unwrap()).unwrap();
+        project.world.documents.push(NamedRef {
+            name: "hud".into(),
+            path: "ui/hud.ui.ron".into(),
+        });
+
+        let report = export(&project, &target).unwrap();
+        assert!(report.missing.is_empty(), "{:?}", report.missing);
+        let hud = UiDef::from_bytes(&fs::read(target.join("ui/hud.ui.bin")).unwrap()).unwrap();
+        let UiWidgetDef::Instance { ui } = &hud.nodes[0].widget else {
+            panic!("the instance is gone");
+        };
+        assert_eq!(ui.as_str(), "ui/row.ui.bin");
+        assert!(target.join("ui/row.ui.bin").exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_export_drops_preview_values() {
+        use mge_format::{NamedRef, PropertyValue, UiDef};
+
+        let base = std::env::temp_dir().join(format!("mge_export_preview_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (root, target) = (base.join("project"), base.join("out"));
+        let mut project = Project::open(&root).unwrap();
+        let mut hud = UiDef::default();
+        hud.preview.values.insert("money".into(), PropertyValue::Float(5.0));
+        fs::create_dir_all(root.join("ui")).unwrap();
+        fs::write(root.join("ui/hud.ui.ron"), hud.to_ron().unwrap()).unwrap();
+        project.world.documents.push(NamedRef {
+            name: "hud".into(),
+            path: "ui/hud.ui.ron".into(),
+        });
+
+        export(&project, &target).unwrap();
+        let hud = UiDef::from_bytes(&fs::read(target.join("ui/hud.ui.bin")).unwrap()).unwrap();
+        assert!(hud.preview.values.is_empty());
         let _ = fs::remove_dir_all(&base);
     }
 

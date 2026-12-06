@@ -32,6 +32,8 @@ pub struct Settings {
     pub field_of_view: f32,
     pub show_coordinates: bool,
     pub show_grid: bool,
+    /// Kind of each marker written next to it.
+    pub marker_labels: bool,
     pub vsync: bool,
     /// What the viewport is drawn with. The window is left to the editor.
     pub graphics: GraphicsSettings,
@@ -41,6 +43,8 @@ pub struct Settings {
     pub snap_scale: f32,
     /// Minutes between automatic saves, zero turns them off.
     pub autosave_minutes: u32,
+    /// Saves shortly after every change, so a running game follows.
+    pub live_save: bool,
     /// The asset browser shows tiles instead of rows.
     pub assets_grid: bool,
     /// Edge of a tile in the asset browser.
@@ -65,12 +69,14 @@ impl Default for Settings {
             field_of_view: 45.0,
             show_coordinates: true,
             show_grid: true,
+            marker_labels: true,
             vsync: true,
             graphics: Self::default_graphics(),
             snap_translate: 0.5,
             snap_rotate: 15.0,
             snap_scale: 0.1,
             autosave_minutes: 0,
+            live_save: false,
             assets_grid: false,
             assets_tile: 96.0,
             assets_sort: crate::browse::Sort::Name,
@@ -204,7 +210,7 @@ impl Flat {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (persist, present_mode, graphics, autosave));
+    app.add_systems(Update, (persist, present_mode, graphics, autosave, live_save));
 }
 
 /// Graphics settings apply while the editor runs.
@@ -276,9 +282,64 @@ fn autosave(mut editor: ResMut<Editor>, time: Res<Time>, mut waited: Local<f32>)
     }
 }
 
+/// Saves shortly after a change, so a running game shows it at once.
+fn live_save(
+    mut editor: ResMut<Editor>,
+    time: Res<Time>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut waited: Local<f32>,
+    mut acted: Local<bool>,
+) {
+    const PAUSE: f32 = 0.4;
+    let held = mouse.get_pressed().next().is_some() || keys.get_pressed().next().is_some();
+    *acted |= held;
+    // never in the middle of a stroke, a drag or a word
+    let busy = held || !editor.keyboard_free || editor.project.saving();
+    if !editor.settings.live_save || busy || !editor.project.is_dirty() {
+        *waited = 0.0;
+        return;
+    }
+    *waited += time.delta_secs();
+    // what a save could not write is only tried again after the user did something
+    if *waited >= PAUSE && *acted {
+        *waited = 0.0;
+        *acted = false;
+        editor.save_quietly();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marker_labels_are_on_by_default() {
+        assert!(Settings::default().marker_labels);
+    }
+
+    #[test]
+    fn live_save_is_off_by_default() {
+        assert!(!Settings::default().live_save);
+    }
+
+    #[test]
+    fn old_settings_load_without_live_save() {
+        let dir = std::env::temp_dir().join(format!("mge_live_save_{}", std::process::id()));
+        let file = dir.join("settings.ron");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&file, "(autosave_minutes: 5)").unwrap();
+        let read = Settings::read(&file);
+        assert_eq!(read.autosave_minutes, 5);
+        assert!(!read.live_save);
+        let on = Settings {
+            live_save: true,
+            ..Default::default()
+        };
+        on.write(&file).unwrap();
+        assert!(Settings::read(&file).live_save);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn settings_survive_a_round_trip_and_bad_files() {

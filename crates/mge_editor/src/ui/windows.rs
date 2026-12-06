@@ -22,15 +22,21 @@ pub enum Kind {
     Confirm,
     /// Asks what to do with unsaved changes before the project is left.
     Leave,
+    /// Where the game of the project lives.
+    GameSettings,
+    /// What the last command of the game printed.
+    Output,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [
+    pub const ALL: [Kind; 7] = [
         Kind::Settings,
         Kind::Messages,
         Kind::Import,
         Kind::Confirm,
         Kind::Leave,
+        Kind::GameSettings,
+        Kind::Output,
     ];
 
     fn title(self) -> &'static str {
@@ -40,6 +46,8 @@ impl Kind {
             Kind::Import => "Import",
             Kind::Confirm => "Delete",
             Kind::Leave => "Unsaved Changes",
+            Kind::GameSettings => "Game Settings",
+            Kind::Output => "Output",
         }
     }
 
@@ -50,6 +58,8 @@ impl Kind {
             Kind::Messages => "mge-messages",
             Kind::Import => "mge-import",
             Kind::Confirm | Kind::Leave => "mge-dialog",
+            Kind::GameSettings => "mge-game-settings",
+            Kind::Output => "mge-output",
         }
     }
 
@@ -58,12 +68,14 @@ impl Kind {
             Kind::Settings | Kind::Import => (900, 600),
             Kind::Messages => (640, 380),
             Kind::Confirm | Kind::Leave => (420, 150),
+            Kind::GameSettings => (520, 260),
+            Kind::Output => (760, 420),
         }
     }
 
     /// A short question, shown at a fixed size.
     fn dialog(self) -> bool {
-        matches!(self, Kind::Confirm | Kind::Leave)
+        matches!(self, Kind::Confirm | Kind::Leave | Kind::GameSettings)
     }
 
     /// The editor waits for an answer while the window is open.
@@ -77,6 +89,8 @@ impl Kind {
             Kind::Messages => editor.show_messages,
             Kind::Import => editor.import_plan.is_some(),
             Kind::Confirm => editor.confirm.is_some(),
+            Kind::GameSettings => editor.show_game_settings,
+            Kind::Output => editor.show_output,
             Kind::Leave => {
                 editor.leave.is_some() && !editor.leave_confirmed && editor.project.is_dirty()
             }
@@ -91,6 +105,8 @@ impl Kind {
             Kind::Import => editor.import_plan = None,
             Kind::Confirm => editor.confirm = None,
             Kind::Leave => editor.leave = None,
+            Kind::GameSettings => editor.show_game_settings = false,
+            Kind::Output => editor.show_output = false,
         }
     }
 }

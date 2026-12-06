@@ -122,6 +122,7 @@ fn write_world(name: &str) -> PathBuf {
         }],
         prefabs: Vec::new(),
         materials: Vec::new(),
+        documents: Vec::new(),
         default_map: Some("level".into()),
         collision_layers: vec!["default".into()],
     };

@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// Entities dragged inside the tree.
-struct Moved(Vec<EntityId>);
+pub(super) struct Moved(pub(super) Vec<EntityId>);
 
 /// Near the edges a drag scrolls the tree.
 const EDGE: f32 = 24.0;
@@ -105,6 +105,8 @@ struct Row {
     parent: Option<EntityId>,
     name: String,
     icon: &'static str,
+    /// The player can click it.
+    clickable: bool,
     children: bool,
     /// It has colliders, they are rows below it.
     colliders: bool,
@@ -307,6 +309,10 @@ fn lines(editor: &Editor, fuzzy: &mut Fuzzy) -> Vec<Line> {
         parent: entity.parent.filter(|parent| known.contains_key(parent)),
         name: entity.name.clone(),
         icon: entity_icon(entity),
+        clickable: entity
+            .components
+            .iter()
+            .any(|c| matches!(c, ComponentDef::Interactable(_))),
         children: children.contains_key(&Some(entity.id)),
         colliders: has_collider(entity),
         open: open(entity),
@@ -690,6 +696,15 @@ fn entry(ui: &mut egui::Ui, editor: &mut Editor, pass: &mut Pass, row: &Row, rec
     };
     let hit = tree::row(ui, rect, row.id.0, &look, Sense::click_and_drag());
     let response = hit.row;
+    if row.clickable {
+        ui.painter().text(
+            rect.right_center() - egui::vec2(6.0, 0.0),
+            egui::Align2::RIGHT_CENTER,
+            icon::CURSOR_CLICK,
+            theme::icon_font(12.0),
+            theme::TEXT_WEAK,
+        );
+    }
     if hit.fold {
         // with alt everything below folds along
         let below: Vec<EntityId> = if ui.input(|input| input.modifiers.alt) {
@@ -915,7 +930,9 @@ fn entity_icon(entity: &EntityDef) -> &'static str {
         icon::IMAGE
     } else if has(|c| matches!(c, ComponentDef::Mesh { .. } | ComponentDef::Model { .. })) {
         icon::CUBE
-    } else if has(|c| matches!(c, ComponentDef::Collider { .. })) {
+    } else if has(|c| matches!(c, ComponentDef::Marker { .. })) {
+        icon::MAP_PIN
+    } else if has(|c| matches!(c, ComponentDef::Trigger { .. } | ComponentDef::Collider { .. })) {
         icon::BOUNDING_BOX
     } else {
         icon::CIRCLE
@@ -933,6 +950,7 @@ mod tests {
             parent: parent.map(EntityId),
             name: String::new(),
             icon: icon::CIRCLE,
+            clickable: false,
             children,
             colliders: false,
             open: true,

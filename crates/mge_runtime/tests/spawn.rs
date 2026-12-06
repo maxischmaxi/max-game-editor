@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use bevy::ecs::system::RunSystemOnce;
 use bevy::math::{Vec2, Vec3};
 use bevy::prelude::*;
 use mge_runtime::format::*;
@@ -16,6 +17,26 @@ fn write(root: &Path, file: &str, text: String) {
     let path = root.join(file);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
+}
+
+/// Put on entities by the map, the tests that need it register it.
+#[derive(Component, Reflect, Debug, Default)]
+#[reflect(Component, Default)]
+struct Pointer {
+    target: Option<Entity>,
+    strength: f32,
+    label: String,
+}
+
+fn pointer(target: EntityId, strength: f64) -> ComponentDef {
+    ComponentDef::Game(GameComponentDef {
+        name: "Pointer".into(),
+        fields: [
+            ("target".to_owned(), PropertyValue::Entity(Some(target))),
+            ("strength".to_owned(), PropertyValue::Float(strength)),
+        ]
+        .into(),
+    })
 }
 
 fn crate_prefab() -> PrefabDef {
@@ -35,6 +56,8 @@ fn crate_prefab() -> PrefabDef {
     let mut label = EntityDef::new(EntityId(2), "label");
     label.parent = Some(EntityId(1));
     label.transform = TransformDef::from_translation(Vec3::Y);
+    // ids of a prefab are its own, 1 is the body here and the ground in the map
+    label.components = vec![pointer(EntityId(1), 1.0)];
     PrefabDef {
         entities: vec![body, label],
     }
@@ -85,6 +108,18 @@ fn level() -> MapDef {
     sign.parent = Some(GROUND);
     sign.properties
         .insert("text".into(), PropertyValue::String("hello".into()));
+    sign.components = vec![
+        pointer(LAMP, 2.5),
+        ComponentDef::Game(GameComponentDef {
+            name: "Ghost".into(),
+            fields: Default::default(),
+        }),
+        ComponentDef::Marker(MarkerDef {
+            kind: "info".into(),
+            shape: MarkerShape::Sphere { radius: 2.0 },
+            ..Default::default()
+        }),
+    ];
     MapDef {
         kind: MapKind::D3,
         settings: MapSettings::default(),
@@ -106,6 +141,7 @@ fn write_world(name: &str) -> PathBuf {
         maps: vec![named("level", "maps/level.map.ron")],
         prefabs: vec![named("crate", "prefabs/crate.prefab.ron")],
         materials: vec![named("wood", "materials/wood.mat.ron")],
+        documents: Vec::new(),
         default_map: Some("level".into()),
         collision_layers: vec!["default".into()],
     };
@@ -221,6 +257,122 @@ fn spawns_map_by_name() {
     // despawning the root unloads the map
     app.world_mut().entity_mut(root).despawn();
     assert_eq!(entities.iter(app.world()).count(), 0);
+}
+
+#[test]
+fn a_reloaded_map_reports_ready_again() {
+    let mut app = app(write_world("a_reloaded_map_reports_ready_again"));
+    let world = app.world().resource::<AssetServer>().load("test.world.ron");
+    app.insert_resource(ActiveWorld(world));
+    let root = app.world_mut().commands().spawn_map("level").id();
+    run_until(&mut app, |ready| ready.maps == 1);
+
+    // a change of the asset is what the file watcher causes after a save
+    let handle = app.world().get::<MapRoot>(root).unwrap().0.clone();
+    {
+        let mut maps = app.world_mut().resource_mut::<Assets<MgeMap>>();
+        let mut map = maps.get_mut(&handle).unwrap();
+        let lamp = map.def.entities.iter_mut().find(|entity| entity.name == "lamp");
+        lamp.unwrap().name = "lantern".to_owned();
+    }
+    run_until(&mut app, |ready| ready.maps == 2);
+
+    assert!(find(&mut app, "lamp").is_empty());
+    assert_eq!(find(&mut app, "lantern").len(), 1);
+    // nothing of the first spawn is left behind
+    let mut entities = app.world_mut().query::<&MgeEntity>();
+    assert_eq!(entities.iter(app.world()).count(), 9);
+}
+
+fn spawn_level(name: &str) -> (App, Entity) {
+    let mut app = app(write_world(name));
+    app.register_game_component::<Pointer>();
+    let world = app.world().resource::<AssetServer>().load("test.world.ron");
+    app.insert_resource(ActiveWorld(world));
+    let root = app.world_mut().commands().spawn_map("level").id();
+    run_until(&mut app, |ready| ready.maps == 1);
+    (app, root)
+}
+
+#[test]
+fn a_marker_is_spawned_without_a_mesh() {
+    let (mut app, _) = spawn_level("a_marker_is_spawned_without_a_mesh");
+    let sign = find(&mut app, "sign")[0];
+    let marker = app.world().get::<Marker>(sign).unwrap();
+    assert_eq!(marker.kind, "info");
+    assert_eq!(marker.shape, MarkerShape::Sphere { radius: 2.0 });
+    assert!(app.world().get::<Mesh3d>(sign).is_none());
+    assert!(app.world().get::<Children>(sign).is_none());
+
+    // one more frame so the transforms reached the marker
+    app.update();
+    let found = app
+        .world_mut()
+        .run_system_once(|markers: Markers| {
+            let (entity, transform) = markers.first("info")?;
+            let inside = markers.contains(entity, transform.translation() + Vec3::X);
+            let outside = markers.contains(entity, transform.translation() + Vec3::X * 3.0);
+            Some((entity, inside, outside, markers.all("nothing").count()))
+        })
+        .unwrap();
+    assert_eq!(found, Some((sign, true, false, 0)));
+}
+
+#[test]
+fn a_game_component_is_inserted() {
+    let (mut app, _) = spawn_level("a_game_component_is_inserted");
+    let sign = find(&mut app, "sign")[0];
+    let pointer = app.world().get::<Pointer>(sign).unwrap();
+    assert_eq!(pointer.strength, 2.5);
+    // not in the map, so the default stays
+    assert_eq!(pointer.label, "");
+}
+
+#[test]
+fn an_entity_reference_points_at_the_spawned_entity() {
+    let (mut app, _) = spawn_level("an_entity_reference_points_at_the_spawned_entity");
+    let sign = find(&mut app, "sign")[0];
+    let lamp = find(&mut app, "lamp")[0];
+    assert_eq!(app.world().get::<Pointer>(sign).unwrap().target, Some(lamp));
+
+    // inside a prefab the ids mean the entities of that instance
+    let labels = find(&mut app, "label");
+    assert_eq!(labels.len(), 2);
+    for label in labels {
+        let body = app.world().get::<ChildOf>(label).unwrap().parent();
+        assert_eq!(app.world().get::<Name>(body).unwrap().as_str(), "body");
+        assert_eq!(app.world().get::<Pointer>(label).unwrap().target, Some(body));
+    }
+}
+
+#[test]
+fn the_root_indexes_its_entities() {
+    let (mut app, root) = spawn_level("the_root_indexes_its_entities");
+    let lamp = find(&mut app, "lamp")[0];
+    let index = app.world().get::<MgeIndex>(root).unwrap();
+    assert_eq!(index.0.len(), 5);
+    assert_eq!(index.get(LAMP), Some(lamp));
+    assert_eq!(index.get(EntityId(99)), None);
+
+    // an instance has an index of its own
+    let crate_a = index.get(CRATE_A).unwrap();
+    let inner = app.world().get::<MgeIndex>(crate_a).unwrap();
+    assert_eq!(inner.0.len(), 2);
+    let body = inner.get(EntityId(1)).unwrap();
+    assert_eq!(app.world().get::<Name>(body).unwrap().as_str(), "body");
+}
+
+#[test]
+fn an_unregistered_component_is_skipped() {
+    // nothing is registered here, the map still spawns whole
+    let mut app = app(write_world("an_unregistered_component_is_skipped"));
+    let world = app.world().resource::<AssetServer>().load("test.world.ron");
+    app.insert_resource(ActiveWorld(world));
+    app.world_mut().commands().spawn_map("level");
+    run_until(&mut app, |ready| ready.maps == 1);
+    let sign = find(&mut app, "sign")[0];
+    assert!(app.world().get::<Pointer>(sign).is_none());
+    assert_eq!(find(&mut app, "label").len(), 2);
 }
 
 #[test]

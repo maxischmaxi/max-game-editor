@@ -646,6 +646,7 @@ fn main() {
             named("stripes", STRIPES),
             named("rock", ROCK),
         ],
+        documents: Vec::new(),
         default_map: Some("level".into()),
         collision_layers: vec!["default".into()],
     };

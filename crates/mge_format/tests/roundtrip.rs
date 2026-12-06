@@ -122,6 +122,10 @@ fn sample_world() -> WorldDef {
         materials: vec![],
         default_map: Some("main".into()),
         collision_layers: vec!["default".into(), "player".into()],
+        documents: vec![NamedRef {
+            name: "generators".into(),
+            path: "tables/generators.table.ron".into(),
+        }],
     }
 }
 
@@ -250,10 +254,11 @@ fn older_binaries_load_while_their_layout_is_unchanged() {
         MapDef::from_bytes(&old),
         Err(FormatError::Version { found: 3, .. })
     ));
-    let old = with_version(sample_world().to_bytes().unwrap(), 1);
+    // Worlds grew the list of documents.
+    let old = with_version(sample_world().to_bytes().unwrap(), 6);
     assert!(matches!(
         WorldDef::from_bytes(&old),
-        Err(FormatError::Version { found: 1, .. })
+        Err(FormatError::Version { found: 6, .. })
     ));
 }
 

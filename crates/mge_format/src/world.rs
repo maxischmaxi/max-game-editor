@@ -24,6 +24,8 @@ pub struct WorldDef {
     pub default_map: Option<String>,
     /// Names of the collision layers, the index is the bit of the layer.
     pub collision_layers: Vec<String>,
+    /// Tables and other documents no map refers to.
+    pub documents: Vec<NamedRef>,
 }
 
 impl WorldDef {
@@ -38,6 +40,13 @@ impl WorldDef {
     pub fn material(&self, name: &str) -> Option<&AssetRef> {
         find(&self.materials, name)
     }
+
+    /// A loose document by name and kind: `document("prices", "table")`.
+    pub fn document(&self, name: &str, kind: &str) -> Option<&AssetRef> {
+        (self.documents.iter())
+            .find(|document| document.name == name && document.path.document_kind() == Some(kind))
+            .map(|document| &document.path)
+    }
 }
 
 fn find<'a>(refs: &'a [NamedRef], name: &str) -> Option<&'a AssetRef> {
@@ -46,5 +55,5 @@ fn find<'a>(refs: &'a [NamedRef], name: &str) -> Option<&'a AssetRef> {
 
 impl Document for WorldDef {
     const KIND: DocumentKind = DocumentKind::World;
-    const OLDEST_BINARY: u32 = 2;
+    const OLDEST_BINARY: u32 = 7;
 }
