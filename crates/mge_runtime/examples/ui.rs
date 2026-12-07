@@ -1,5 +1,7 @@
 //! A tiny clicker: the hud and the menu come from `.ui` documents, the
-//! game only sets values and reads actions.
+//! game only sets values and reads actions. Escape or start opens the
+//! menu, tab or select the screen that rebinds, a gamepad moves through
+//! both.
 //!
 //! ```text
 //! cargo run -p mge_runtime --example ui --features ui
@@ -14,6 +16,9 @@ const GENERATORS: [(&str, f64, f64); 3] = [
     ("Drill", 150.0, 12.0),
     ("Excavator", 4000.0, 180.0),
 ];
+
+const MENU: &str = "menu";
+const CONTROLS: &str = "controls";
 
 #[derive(Resource)]
 struct Game {
@@ -40,8 +45,27 @@ fn main() {
             speed: 1.0,
             progress: 0.0,
         })
+        .add_action(ActionDef::button(
+            MENU,
+            "Menu",
+            mge_runtime::input::GAME,
+            vec![
+                Binding::key(KeyCode::Escape),
+                Binding::pad(GamepadButton::Start),
+            ],
+        ))
+        .add_action(ActionDef::button(
+            CONTROLS,
+            "Controls",
+            mge_runtime::input::ALWAYS,
+            vec![
+                Binding::key(KeyCode::Tab),
+                Binding::pad(GamepadButton::Select),
+            ],
+        ))
         .add_systems(Startup, setup)
         .add_systems(Update, (act, earn, menu, show).chain())
+        .add_systems(Update, (publish_bindings, handle_rebind_actions))
         .run();
 }
 
@@ -115,14 +139,13 @@ fn earn(mut game: ResMut<Game>, time: Res<Time>, blocked: Res<UiBlocksGame>) {
     }
 }
 
-fn menu(keys: Res<ButtonInput<KeyCode>>, mut ui: Ui) {
-    if !keys.just_pressed(KeyCode::Escape) {
-        return;
-    }
-    if ui.top().is_some() {
-        ui.pop();
-    } else {
+/// Opens the screens. Back closes them, the runtime does that.
+fn menu(actions: Res<Actions>, mut ui: Ui) {
+    if actions.just_pressed(MENU) {
         ui.push("menu.ui.ron");
+    }
+    if actions.just_pressed(CONTROLS) && ui.top() != Some("bindings.ui.ron") {
+        ui.push("bindings.ui.ron");
     }
 }
 

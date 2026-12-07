@@ -65,7 +65,8 @@ fn note(node: &UiNodeDef) -> String {
         UiWidgetDef::Text { text } => mge_format::parse_template(text)
             .into_iter()
             .find_map(|part| match part {
-                mge_format::TemplatePart::Value { name, .. } => Some(named(&name)),
+                mge_format::TemplatePart::Value { name, .. }
+                | mge_format::TemplatePart::Plural { name, .. } => Some(named(&name)),
                 mge_format::TemplatePart::Literal(_) => None,
             })
             .unwrap_or_default(),

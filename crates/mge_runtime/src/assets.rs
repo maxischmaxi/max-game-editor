@@ -47,6 +47,8 @@ pub struct MgeMap {
     pub deps: Deps,
     /// The shader of the sky, if the map has one of its own.
     pub sky_shader: Option<MapSkyShader>,
+    /// The baked navigation mesh, if the map has one.
+    pub nav: Option<Handle<crate::nav::MgeNavMesh>>,
 }
 
 /// A loaded prefab document.
@@ -97,22 +99,83 @@ pub struct Deps {
     pub rigs: HashMap<AssetRef, Arc<RigDef>>,
     /// Terrain tiles by their coordinate.
     pub tiles: HashMap<IVec2, Handle<MgeTerrainTile>>,
+    /// Where placed sounds are. They are loaded when they play.
+    pub sounds: HashMap<AssetRef, AssetPath<'static>>,
+    pub effects: HashMap<AssetRef, Handle<crate::particles::MgeEffect>>,
+    /// Normal maps of water, read as plain numbers.
+    pub normals: HashMap<AssetRef, Handle<Image>>,
+    /// Images of decals, they end at their edges.
+    pub decals: HashMap<AssetRef, Handle<Image>>,
+    pub sheets: HashMap<AssetRef, Handle<crate::sprite_anim::MgeSpriteSheet>>,
 }
 
 /// Something that can hand out asset handles, used to fill [`Deps`].
 pub trait DepLoader {
     fn load_dep<A: Asset>(&mut self, path: AssetPath<'static>) -> Handle<A>;
+    /// An image that holds no colours and repeats.
+    fn load_linear(&mut self, path: AssetPath<'static>) -> Handle<Image>;
+    /// A coloured image that ends at its edges.
+    fn load_clamped(&mut self, path: AssetPath<'static>) -> Handle<Image>;
+}
+
+/// How an image that does not repeat is read.
+fn clamped(settings: &mut ImageLoaderSettings) {
+    settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
+}
+
+/// How an image that repeats and holds no colours is read.
+fn linear(settings: &mut ImageLoaderSettings) {
+    settings.is_srgb = false;
+    settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::linear()
+    });
+}
+
+/// Baked textures carry all of that themselves.
+fn is_baked(path: &AssetPath<'static>) -> bool {
+    let baked = format!(".{}", crate::texture::TEXTURE_EXTENSION);
+    path.path().to_string_lossy().ends_with(&baked)
 }
 
 impl DepLoader for LoadContext<'_> {
     fn load_dep<A: Asset>(&mut self, path: AssetPath<'static>) -> Handle<A> {
         self.load(path)
     }
+
+    fn load_linear(&mut self, path: AssetPath<'static>) -> Handle<Image> {
+        if is_baked(&path) {
+            return self.load(path);
+        }
+        self.load_builder().with_settings(linear).load(path)
+    }
+
+    fn load_clamped(&mut self, path: AssetPath<'static>) -> Handle<Image> {
+        if is_baked(&path) {
+            return self.load(path);
+        }
+        self.load_builder().with_settings(clamped).load(path)
+    }
 }
 
 impl DepLoader for &AssetServer {
     fn load_dep<A: Asset>(&mut self, path: AssetPath<'static>) -> Handle<A> {
         self.load(path)
+    }
+
+    fn load_linear(&mut self, path: AssetPath<'static>) -> Handle<Image> {
+        if is_baked(&path) {
+            return self.load(path);
+        }
+        self.load_builder().with_settings(linear).load(path)
+    }
+
+    fn load_clamped(&mut self, path: AssetPath<'static>) -> Handle<Image> {
+        if is_baked(&path) {
+            return self.load(path);
+        }
+        self.load_builder().with_settings(clamped).load(path)
     }
 }
 
@@ -128,6 +191,7 @@ impl Deps {
         let colliders = self.colliders.values().map(|handle| handle.id().untyped());
         let lods = self.lods.values().map(|handle| handle.id().untyped());
         let animators = self.animators.values().map(|handle| handle.id().untyped());
+        let effects = self.effects.values().map(|handle| handle.id().untyped());
         scenes
             .chain(meshes)
             .chain(materials)
@@ -137,6 +201,24 @@ impl Deps {
             .chain(colliders)
             .chain(lods)
             .chain(animators)
+            .chain(effects)
+            .chain(self.normals.values().map(|handle| handle.id().untyped()))
+            .chain(self.decals.values().map(|handle| handle.id().untyped()))
+            .chain(self.sheets.values().map(|handle| handle.id().untyped()))
+    }
+
+    /// Loads what the look of water uses.
+    pub fn add_water(
+        &mut self,
+        look: &mge_format::WaterLook,
+        root: &AssetPath<'static>,
+        ctx: &mut impl DepLoader,
+    ) {
+        if let Some(map) = &look.normal_map {
+            (self.normals)
+                .entry(map.clone())
+                .or_insert_with(|| ctx.load_linear(resolve(root, map)));
+        }
     }
 
     /// Loads the tiles of a terrain and everything its layers and scatter kinds use.
@@ -236,7 +318,16 @@ impl Deps {
                 self.add_material(mesh.material.as_ref(), root, ctx);
             }
             ComponentDef::Sprite(sprite) => {
-                self.add_image(&sprite.image, root, ctx);
+                match &sprite.sheet {
+                    // the sheet brings its image
+                    Some(sheet) => {
+                        if !self.sheets.contains_key(sheet) {
+                            let handle = ctx.load_dep(resolve(root, sheet));
+                            self.sheets.insert(sheet.clone(), handle);
+                        }
+                    }
+                    None => self.add_image(&sprite.image, root, ctx),
+                }
                 self.add_material(sprite.material.as_ref(), root, ctx);
             }
             ComponentDef::TilemapLayer(layer) => self.add_image(&layer.tileset, root, ctx),
@@ -286,7 +377,35 @@ impl Deps {
                     .entry(animator.asset.clone())
                     .or_insert_with(|| ctx.load_dep(resolve(root, &animator.asset)));
             }
-            ComponentDef::Light(_)
+            ComponentDef::AudioSource(source) => {
+                if let Some(sound) = &source.sound {
+                    (self.sounds).insert(sound.clone(), resolve(root, sound));
+                }
+            }
+            ComponentDef::ParticleEmitter(emitter) => {
+                if let Some(effect) = &emitter.effect {
+                    (self.effects)
+                        .entry(effect.clone())
+                        .or_insert_with(|| ctx.load_dep(resolve(root, effect)));
+                }
+            }
+            ComponentDef::Water(water) => self.add_water(&water.look, root, ctx),
+            ComponentDef::Decal(decal) => {
+                if let Some(image) = &decal.image {
+                    (self.decals)
+                        .entry(image.clone())
+                        .or_insert_with(|| ctx.load_clamped(resolve(root, image)));
+                }
+            }
+            ComponentDef::AudioListener
+            | ComponentDef::SpriteAnimator(_)
+            | ComponentDef::NavModifier(_)
+            | ComponentDef::Path(_)
+            | ComponentDef::PathFollower(_)
+            | ComponentDef::NavAgent(_)
+            | ComponentDef::CharacterController(_)
+            | ComponentDef::FollowCamera(_)
+            | ComponentDef::Light(_)
             | ComponentDef::Camera(_)
             | ComponentDef::RigidBody(_)
             | ComponentDef::DepthOfField(_)
@@ -400,6 +519,9 @@ impl AssetLoader for MgeMapLoader {
         if let Some(terrain) = &def.terrain {
             deps.add_terrain(terrain, &root, ctx);
         }
+        if let Some(sea) = &def.sea {
+            deps.add_water(&sea.look, &root, ctx);
+        }
         let sky_shader = def
             .sky
             .as_ref()
@@ -412,10 +534,14 @@ impl AssetLoader for MgeMapLoader {
                     .map(|slot| ctx.load(resolve(&root, &slot.texture)))
                     .collect(),
             });
+        let nav = (def.nav.mesh.as_ref())
+            .filter(|_| def.nav.enabled)
+            .map(|mesh| ctx.load(resolve(&root, mesh)));
         Ok(MgeMap {
             def,
             deps,
             sky_shader,
+            nav,
         })
     }
 

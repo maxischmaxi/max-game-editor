@@ -1,5 +1,6 @@
 //! What the interface workspace shows and has selected.
 
+use mge_runtime::input::Device;
 use std::collections::{BTreeMap, HashSet};
 
 use bevy::math::{Rect, UVec2, Vec2};
@@ -29,6 +30,8 @@ pub enum Forced {
     Hovered,
     Pressed,
     Disabled,
+    /// As a gamepad points at it.
+    Focused,
 }
 
 #[derive(Debug)]
@@ -42,6 +45,8 @@ pub struct UiEdit {
     pub zoom: Zoom,
     pub show_bounds: bool,
     pub forced: Forced,
+    /// The device whose bindings the texts show.
+    pub device: Device,
     /// Style that is renamed, its text and whether the field just opened.
     pub renaming_style: Option<(String, String, bool)>,
     /// Nodes of the tree that are closed.
@@ -67,6 +72,7 @@ impl Default for UiEdit {
             zoom: Zoom::Fit,
             show_bounds: true,
             forced: Forced::Normal,
+            device: Device::KeyboardMouse,
             renaming_style: None,
             collapsed: HashSet::new(),
             search: String::new(),
@@ -136,11 +142,15 @@ pub fn widget_of(kind: usize) -> UiWidgetDef {
             image: AssetRef::new(""),
             tint: Rgba::WHITE,
             keep_aspect: true,
+            action: String::new(),
+            sheet: None,
+            frame: String::new(),
         },
         3 => UiWidgetDef::Button {
             action: String::new(),
             argument: String::new(),
             repeat: 0.0,
+            shortcut: String::new(),
         },
         4 => UiWidgetDef::Bar {
             value: String::new(),

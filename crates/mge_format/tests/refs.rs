@@ -228,3 +228,63 @@ fn interactables_round_trip() {
     assert!(short.enabled);
     assert!(short.highlight.is_some());
 }
+
+#[test]
+fn follow_cameras_remap_their_target() {
+    let mut entity = EntityDef::new(EntityId(1), "camera");
+    entity.components.push(ComponentDef::FollowCamera(FollowCameraDef {
+        target: Some(EntityId(4)),
+        ..Default::default()
+    }));
+    entity.visit_entities(&mut |id| {
+        if let Some(id) = id {
+            id.0 += 10;
+        }
+    });
+    let ComponentDef::FollowCamera(camera) = &entity.components[0] else {
+        unreachable!();
+    };
+    assert_eq!(camera.target, Some(EntityId(14)));
+}
+
+#[test]
+fn followers_remap_their_path() {
+    let mut entity = EntityDef::new(EntityId(1), "cart");
+    entity.components.push(ComponentDef::PathFollower(PathFollowerDef {
+        path: Some(EntityId(4)),
+        ..Default::default()
+    }));
+    entity.visit_entities(&mut |id| {
+        if let Some(id) = id {
+            id.0 += 10;
+        }
+    });
+    let ComponentDef::PathFollower(follower) = &entity.components[0] else {
+        unreachable!();
+    };
+    assert_eq!(follower.path, Some(EntityId(14)));
+}
+
+#[test]
+fn maps_report_their_navmesh() {
+    let mut map = MapDef::default();
+    map.nav.mesh = Some(AssetRef::new("maps/level.nav"));
+    let mut found = Vec::new();
+    map.visit_refs(&mut |asset| found.push(asset.as_str().to_owned()));
+    assert_eq!(found, ["maps/level.nav"]);
+    // the mesh is binary as it is, an export leaves its name alone
+    assert_eq!(AssetRef::new("maps/level.nav").to_binary().as_str(), "maps/level.nav");
+}
+
+#[test]
+fn decals_report_their_image() {
+    let mut map = MapDef::default();
+    let mut stain = EntityDef::new(EntityId(1), "stain");
+    let image = Some(AssetRef::new("textures/stain.png"));
+    stain.components.push(ComponentDef::Decal(DecalDef { image, ..Default::default() }));
+    stain.components.push(ComponentDef::Decal(DecalDef::default()));
+    map.entities.push(stain);
+    let mut found = Vec::new();
+    map.visit_refs(&mut |asset| found.push(asset.as_str().to_owned()));
+    assert_eq!(found, ["textures/stain.png"]);
+}

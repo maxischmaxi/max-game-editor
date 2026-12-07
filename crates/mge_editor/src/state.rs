@@ -52,6 +52,12 @@ pub struct Editor {
     /// Prefab that is edited instead of the active map.
     pub active_prefab: Option<usize>,
     pub show_colliders: bool,
+    /// Whether placed particle emitters play in the viewport.
+    pub show_effects: bool,
+    /// Whether path followers move in the viewport.
+    pub animate_paths: bool,
+    /// The path whose points are edited in the viewport.
+    pub path_edit: Option<crate::path_edit::PathEdit>,
     /// Tints every model in the viewport by the detail level it is drawn with.
     pub show_lod: bool,
     /// Looks through the selected camera's lens: its depth of field and field of view.
@@ -74,6 +80,8 @@ pub struct Editor {
     pub terrain_changed: bool,
     /// The sky of the preview has to follow the document.
     pub sky_changed: bool,
+    /// The sea of the preview has to follow the document.
+    pub sea_changed: bool,
     /// Hour the viewport shows the sky at, not part of the document.
     pub sky_hour: f32,
     /// Day the viewport shows the sky at, moves the moons and their phases.
@@ -90,7 +98,10 @@ pub struct Editor {
     pub anim: AnimState,
     pub data: crate::table_edit::DataState,
     pub ui_edit: crate::ui_edit::UiEdit,
+    pub vfx: crate::vfx_edit::VfxEdit,
+    pub sheet: crate::sheet_edit::SheetEdit,
     pub ui_stage: crate::ui_stage::Shown,
+    pub nav: crate::nav::NavState,
     pub lod: LodState,
     /// Collider component of the selection that the gizmo moves instead of the entity.
     pub sub_selection: Option<usize>,
@@ -127,11 +138,18 @@ pub struct Editor {
     pub project_history: ProjectHistory,
     /// Material shown in the inspector instead of the selected entity.
     pub selected_material: Option<usize>,
+    /// Name of the sound cue the inspector shows.
+    pub selected_cue: Option<String>,
+    pub sound: crate::sound::Sounds,
     /// Set by the ui to open the file or folder picker of the import.
     pub import_requested: Option<ImportPick>,
     pub browser: crate::browse::Browser,
     /// Pictures of image files, loaded as the panels ask for them.
     pub thumbnails: crate::thumbnails::Thumbnails,
+    /// Image that was dropped onto the viewport, to become a decal.
+    pub decal_drop: Option<String>,
+    /// Decal the inspector wants moved onto the surface below it.
+    pub decal_settle: Option<EntityId>,
     /// Import waiting for the user to confirm it.
     pub import_plan: Option<Plan>,
     /// The picked files of an import a thread is looking at.
@@ -144,6 +162,8 @@ pub struct Editor {
     pub show_output: bool,
     /// Runs the build command of the game.
     pub build_requested: bool,
+    /// Window that builds the game to give it away.
+    pub show_build: bool,
     /// Builds the game and asks it for its components.
     pub refresh_requested: bool,
     /// Export a thread is still writing.
@@ -191,6 +211,9 @@ pub enum RenameTarget {
     Material(usize),
     Prefab(usize),
     Interface(usize),
+    Cue(usize),
+    Effect(usize),
+    Sheet(usize),
     File(String),
     Layer(usize),
     Scatter(usize),
@@ -212,6 +235,10 @@ pub enum Doomed {
     Prefab(usize),
     Table(usize),
     Interface(usize),
+    Cue(usize),
+    Effect(usize),
+    Sheet(usize),
+    Text(usize),
     File(String),
     /// Several things at once, named by their path in the project.
     Paths(Vec<String>),
@@ -244,6 +271,10 @@ impl Editor {
             Doomed::Interface(index) => {
                 (self.project.interfaces.get(*index)).map(|doc| doc.name.clone())
             }
+            Doomed::Cue(index) => self.project.cues.get(*index).map(|doc| doc.name.clone()),
+            Doomed::Effect(index) => self.project.effects.get(*index).map(|doc| doc.name.clone()),
+            Doomed::Sheet(index) => self.project.sheets.get(*index).map(|doc| doc.name.clone()),
+            Doomed::Text(index) => self.project.texts.get(*index).map(|doc| doc.name.clone()),
             Doomed::File(file) => Some(file.clone()),
             Doomed::Paths(paths) => Some(format!("{} items", paths.len())),
         }
@@ -297,6 +328,15 @@ impl Editor {
         if let Some(index) = (project.interfaces.iter()).position(|doc| doc.path.as_str() == path) {
             return Some(Doomed::Interface(index));
         }
+        if let Some(index) = (project.cues.iter()).position(|doc| doc.path.as_str() == path) {
+            return Some(Doomed::Cue(index));
+        }
+        if let Some(index) = (project.effects.iter()).position(|doc| doc.path.as_str() == path) {
+            return Some(Doomed::Effect(index));
+        }
+        if let Some(index) = (project.sheets.iter()).position(|doc| doc.path.as_str() == path) {
+            return Some(Doomed::Sheet(index));
+        }
         project
             .assets
             .iter()
@@ -344,6 +384,41 @@ impl Editor {
                 let result = self.project.remove_interface(*index);
                 if result.is_ok() && open {
                     self.ui_edit.close();
+                }
+                result
+            }
+            Doomed::Cue(index) => {
+                let name = (self.project.cues.get(*index)).map(|doc| doc.name.clone());
+                let result = self.project.remove_cue(*index);
+                if result.is_ok() && name.is_some() && self.selected_cue == name {
+                    self.selected_cue = None;
+                }
+                result
+            }
+            Doomed::Text(index) => {
+                let name = self.project.texts.get(*index).map(|doc| doc.name.clone());
+                let open = name.is_some() && self.data.text == name;
+                let result = self.project.remove_text(*index);
+                if result.is_ok() && open {
+                    self.data = Default::default();
+                }
+                result
+            }
+            Doomed::Sheet(index) => {
+                let name = (self.project.sheets.get(*index)).map(|doc| doc.name.clone());
+                let open = name.is_some() && self.sheet.doc == name;
+                let result = self.project.remove_sheet(*index);
+                if result.is_ok() && open {
+                    self.sheet.close();
+                }
+                result
+            }
+            Doomed::Effect(index) => {
+                let name = (self.project.effects.get(*index)).map(|doc| doc.name.clone());
+                let open = name.is_some() && self.vfx.doc == name;
+                let result = self.project.remove_effect(*index);
+                if result.is_ok() && open {
+                    self.vfx.close();
                 }
                 result
             }
@@ -420,6 +495,7 @@ impl Editor {
         }
         self.apply(Edit::Add(copies), false);
         self.selected_material = None;
+        self.selected_cue = None;
         self.selection = root;
     }
 
@@ -428,7 +504,11 @@ impl Editor {
             project,
             active_map: 0,
             active_prefab: None,
+            nav: Default::default(),
             show_colliders: true,
+            show_effects: true,
+            animate_paths: true,
+            path_edit: None,
             show_lod: false,
             preview_dof: false,
             sky_effects: true,
@@ -442,6 +522,7 @@ impl Editor {
             tile_cells: Vec::new(),
             terrain_changed: false,
             sky_changed: false,
+            sea_changed: false,
             sky_hour: 12.0,
             sky_day: 0,
             sky_playing: false,
@@ -465,9 +546,13 @@ impl Editor {
             hud: None,
             project_history: ProjectHistory::default(),
             selected_material: None,
+            selected_cue: None,
+            sound: Default::default(),
             import_requested: None,
             browser: Default::default(),
             thumbnails: Default::default(),
+            decal_drop: None,
+            decal_settle: None,
             import_plan: None,
             import_reading: None,
             conversion: None,
@@ -475,6 +560,7 @@ impl Editor {
             show_game_settings: false,
             show_output: false,
             build_requested: false,
+            show_build: false,
             refresh_requested: false,
             export: None,
             leave: None,
@@ -491,6 +577,8 @@ impl Editor {
             anim: AnimState::default(),
             data: Default::default(),
             ui_edit: Default::default(),
+            vfx: Default::default(),
+            sheet: Default::default(),
             ui_stage: Default::default(),
             lod: LodState::default(),
             sub_selection: None,
@@ -587,6 +675,7 @@ impl Editor {
         }
         self.selection = id;
         self.selected_material = None;
+        self.selected_cue = None;
     }
 
     pub fn switch_map(&mut self, index: usize) {
@@ -616,6 +705,11 @@ impl Editor {
             RenameTarget::Interface(index) => {
                 (project.interfaces.get(*index)).map(|doc| doc.name.clone())
             }
+            RenameTarget::Cue(index) => project.cues.get(*index).map(|doc| doc.name.clone()),
+            RenameTarget::Effect(index) => {
+                project.effects.get(*index).map(|doc| doc.name.clone())
+            }
+            RenameTarget::Sheet(index) => project.sheets.get(*index).map(|doc| doc.name.clone()),
             RenameTarget::File(file) => {
                 let base = file
                     .rsplit_once('/')
@@ -704,6 +798,39 @@ impl Editor {
                 let new = doc.path.clone();
                 self.renamed_file(&old, &new, result);
             }
+            RenameTarget::Cue(index) => {
+                let old = self.project.cues[index].path.clone();
+                let before = self.project.cues[index].name.clone();
+                let result = self.project.rename_cue(index, name);
+                let doc = &self.project.cues[index];
+                if self.selected_cue.as_deref() == Some(before.as_str()) {
+                    self.selected_cue = Some(doc.name.clone());
+                }
+                let new = doc.path.clone();
+                self.renamed_file(&old, &new, result);
+            }
+            RenameTarget::Sheet(index) => {
+                let old = self.project.sheets[index].path.clone();
+                let before = self.project.sheets[index].name.clone();
+                let result = self.project.rename_sheet(index, name);
+                let doc = &self.project.sheets[index];
+                if self.sheet.doc.as_deref() == Some(before.as_str()) {
+                    self.sheet.doc = Some(doc.name.clone());
+                }
+                let new = doc.path.clone();
+                self.renamed_file(&old, &new, result);
+            }
+            RenameTarget::Effect(index) => {
+                let old = self.project.effects[index].path.clone();
+                let before = self.project.effects[index].name.clone();
+                let result = self.project.rename_effect(index, name);
+                let doc = &self.project.effects[index];
+                if self.vfx.doc.as_deref() == Some(before.as_str()) {
+                    self.vfx.doc = Some(doc.name.clone());
+                }
+                let new = doc.path.clone();
+                self.renamed_file(&old, &new, result);
+            }
             RenameTarget::File(file) => {
                 let old = AssetRef::new(file.as_str());
                 match self.project.rename_asset(&file, name) {
@@ -749,6 +876,7 @@ impl Editor {
             self.active_prefab = Some(index);
             self.selection = None;
             self.selected_material = None;
+            self.selected_cue = None;
             self.sync = Sync::Rebuild;
         }
     }
@@ -836,6 +964,13 @@ impl Editor {
             self.sky_changed = true;
             return;
         }
+        if edit.sea_only() {
+            self.sea_changed = true;
+            return;
+        }
+        if edit.nav_only() {
+            return;
+        }
         if let Edit::Tiles { entity, cells } = edit {
             // the spawned layer gets the same cells, a stroke must not respawn the map
             let cells = cells.iter().map(|(cell, ..)| (*entity, *cell));
@@ -872,6 +1007,17 @@ impl Editor {
         self.map_mut().history.push(edit, coalesce);
     }
 
+    /// The table of texts the data workspace shows.
+    pub fn text_doc(&self) -> Option<&crate::project::TextDoc> {
+        let name = self.data.text.as_deref()?;
+        self.project.texts.iter().find(|doc| doc.name == name)
+    }
+
+    pub fn text_doc_mut(&mut self) -> Option<&mut crate::project::TextDoc> {
+        let name = self.data.text.as_deref()?;
+        self.project.texts.iter_mut().find(|doc| doc.name == name)
+    }
+
     /// The table the data workspace shows.
     fn table_doc(&self) -> Option<&crate::project::TableDoc> {
         let name = self.data.table.as_deref()?;
@@ -901,16 +1047,96 @@ impl Editor {
         self.workspace = Workspace::Ui;
     }
 
+    /// The sheet the sprites workspace shows.
+    pub fn sheet_doc(&self) -> Option<&crate::project::SheetDoc> {
+        let name = self.sheet.doc.as_deref()?;
+        self.project.sheets.iter().find(|doc| doc.name == name)
+    }
+
+    pub fn sheet_doc_mut(&mut self) -> Option<&mut crate::project::SheetDoc> {
+        let name = self.sheet.doc.as_deref()?;
+        (self.project.sheets.iter_mut()).find(|doc| doc.name == name)
+    }
+
+    /// Shows a sheet in the sprites workspace.
+    pub fn open_sheet(&mut self, index: usize) {
+        let Some(doc) = self.project.sheets.get(index) else {
+            return;
+        };
+        if self.sheet.doc.as_deref() != Some(doc.name.as_str()) {
+            self.sheet.close();
+            self.sheet.doc = Some(doc.name.clone());
+        }
+        self.workspace = Workspace::Sprites;
+    }
+
+    /// Changes the open sheet as one undo step.
+    pub fn set_sheet(&mut self, after: mge_format::SpriteSheetDef, coalesce: bool) {
+        let Some(doc) = self.sheet_doc_mut() else {
+            return;
+        };
+        if doc.def != after {
+            doc.checkpoint(coalesce);
+            doc.def = after;
+            doc.touch();
+        }
+    }
+
+    /// The effect the vfx workspace shows.
+    pub fn effect_doc(&self) -> Option<&crate::project::EffectDoc> {
+        let name = self.vfx.doc.as_deref()?;
+        self.project.effects.iter().find(|doc| doc.name == name)
+    }
+
+    pub fn effect_doc_mut(&mut self) -> Option<&mut crate::project::EffectDoc> {
+        let name = self.vfx.doc.as_deref()?;
+        (self.project.effects.iter_mut()).find(|doc| doc.name == name)
+    }
+
+    /// Shows an effect in the vfx workspace.
+    pub fn open_effect(&mut self, index: usize) {
+        let Some(doc) = self.project.effects.get(index) else {
+            return;
+        };
+        if self.vfx.doc.as_deref() != Some(doc.name.as_str()) {
+            self.vfx.close();
+            self.vfx.doc = Some(doc.name.clone());
+        }
+        self.vfx.restart = true;
+        self.workspace = Workspace::Vfx;
+    }
+
     fn table_doc_mut(&mut self) -> Option<&mut crate::project::TableDoc> {
         let name = self.data.table.as_deref()?;
         self.project.tables.iter_mut().find(|doc| doc.name == name)
+    }
+
+    /// The sound cue the inspector shows.
+    pub fn cue_doc(&self) -> Option<&crate::project::CueDoc> {
+        // a material takes the inspector first
+        let name = self.selected_cue.as_deref().filter(|_| self.selected_material.is_none())?;
+        self.project.cues.iter().find(|doc| doc.name == name)
+    }
+
+    pub fn cue_doc_mut(&mut self) -> Option<&mut crate::project::CueDoc> {
+        let name = self.selected_cue.as_deref().filter(|_| self.selected_material.is_none())?;
+        self.project.cues.iter_mut().find(|doc| doc.name == name)
     }
 
     pub fn can_undo(&self) -> bool {
         if self.workspace == Workspace::Ui {
             return self.ui_doc().is_some_and(|doc| doc.can_undo());
         }
+        if self.workspace == Workspace::Vfx {
+            return self.effect_doc().is_some_and(|doc| doc.can_undo());
+        }
+        if self.workspace == Workspace::Sprites {
+            return self.sheet_doc().is_some_and(|doc| doc.can_undo());
+        }
         if self.workspace == Workspace::Data {
+            if let Some(doc) = self.text_doc() {
+                return doc.can_undo();
+            }
             return self.table_doc().is_some_and(|doc| doc.can_undo());
         }
         if self.workspace == Workspace::Collider {
@@ -928,6 +1154,9 @@ impl Editor {
             }
             return self.clip_doc().is_some_and(|doc| doc.can_undo());
         }
+        if let Some(doc) = self.cue_doc() {
+            return doc.can_undo();
+        }
         self.map().history.can_undo() || self.project_history.undo_stamp().is_some()
     }
 
@@ -935,7 +1164,16 @@ impl Editor {
         if self.workspace == Workspace::Ui {
             return self.ui_doc().is_some_and(|doc| doc.can_redo());
         }
+        if self.workspace == Workspace::Vfx {
+            return self.effect_doc().is_some_and(|doc| doc.can_redo());
+        }
+        if self.workspace == Workspace::Sprites {
+            return self.sheet_doc().is_some_and(|doc| doc.can_redo());
+        }
         if self.workspace == Workspace::Data {
+            if let Some(doc) = self.text_doc() {
+                return doc.can_redo();
+            }
             return self.table_doc().is_some_and(|doc| doc.can_redo());
         }
         if self.workspace == Workspace::Collider {
@@ -953,6 +1191,9 @@ impl Editor {
             }
             return self.clip_doc().is_some_and(|doc| doc.can_redo());
         }
+        if let Some(doc) = self.cue_doc() {
+            return doc.can_redo();
+        }
         self.map().history.can_redo() || self.project_history.redo_stamp().is_some()
     }
 
@@ -964,8 +1205,22 @@ impl Editor {
             }
             return;
         }
+        if self.workspace == Workspace::Vfx {
+            if let Some(doc) = self.effect_doc_mut() {
+                doc.undo();
+            }
+            return;
+        }
+        if self.workspace == Workspace::Sprites {
+            if let Some(doc) = self.sheet_doc_mut() {
+                doc.undo();
+            }
+            return;
+        }
         if self.workspace == Workspace::Data {
-            if let Some(doc) = self.table_doc_mut() {
+            if let Some(doc) = self.text_doc_mut() {
+                doc.undo();
+            } else if let Some(doc) = self.table_doc_mut() {
                 doc.undo();
             }
             return;
@@ -1006,6 +1261,10 @@ impl Editor {
             self.anim.event = None;
             return;
         }
+        if let Some(doc) = self.cue_doc_mut() {
+            doc.undo();
+            return;
+        }
         // a stroke that is still drawn becomes a step first
         self.end_stroke();
         if self.project_history.undo_stamp() > self.map().history.undo_stamp() {
@@ -1028,8 +1287,22 @@ impl Editor {
             }
             return;
         }
+        if self.workspace == Workspace::Vfx {
+            if let Some(doc) = self.effect_doc_mut() {
+                doc.redo();
+            }
+            return;
+        }
+        if self.workspace == Workspace::Sprites {
+            if let Some(doc) = self.sheet_doc_mut() {
+                doc.redo();
+            }
+            return;
+        }
         if self.workspace == Workspace::Data {
-            if let Some(doc) = self.table_doc_mut() {
+            if let Some(doc) = self.text_doc_mut() {
+                doc.redo();
+            } else if let Some(doc) = self.table_doc_mut() {
                 doc.redo();
             }
             return;
@@ -1067,6 +1340,10 @@ impl Editor {
             self.anim.keys.clear();
             self.anim.curve_keys.clear();
             self.anim.event = None;
+            return;
+        }
+        if let Some(doc) = self.cue_doc_mut() {
+            doc.redo();
             return;
         }
         self.end_stroke();
@@ -1334,6 +1611,8 @@ impl Editor {
                 | Workspace::Animation
                 | Workspace::Data
                 | Workspace::Ui
+                | Workspace::Vfx
+                | Workspace::Sprites
         )
     }
 
@@ -1427,6 +1706,23 @@ impl Editor {
         let before = self.map().def.settings;
         if before != after {
             self.apply(Edit::Settings { before, after }, false);
+        }
+    }
+
+    /// Changes, adds or removes the sea of the map.
+    pub fn set_sea(&mut self, after: Option<mge_format::SeaDef>, coalesce: bool) {
+        let before = self.map().def.sea.clone();
+        if before != after {
+            let (before, after) = (before.map(Box::new), after.map(Box::new));
+            self.apply(Edit::Sea { before, after }, coalesce);
+        }
+    }
+
+    pub fn set_nav(&mut self, after: mge_format::NavSettingsDef) {
+        let before = self.map().def.nav.clone();
+        if before != after {
+            let (before, after) = (Box::new(before), Box::new(after));
+            self.apply(Edit::Nav { before, after }, false);
         }
     }
 
@@ -1634,7 +1930,7 @@ impl Editor {
         }
     }
 
-    fn unique_name(&self, base: &str) -> String {
+    pub(crate) fn unique_name(&self, base: &str) -> String {
         let taken: HashSet<&str> = self
             .map()
             .def
@@ -2208,6 +2504,28 @@ mod tests {
     }
 
     #[test]
+    fn the_sea_is_edited_and_undone_without_a_rebuild() {
+        use mge_format::SeaDef;
+
+        let (root, mut editor) = scratch("sea");
+        editor.sync = Sync::None;
+        editor.set_sea(Some(SeaDef::default()), false);
+        assert!(editor.sea_changed && editor.sync == Sync::None);
+        // dragging the level is one step
+        for level in [1.0, 2.0, 3.0] {
+            editor.set_sea(Some(SeaDef { level, ..Default::default() }), true);
+        }
+        assert_eq!(editor.map().def.sea.as_ref().unwrap().level, 3.0);
+        editor.undo();
+        assert_eq!(editor.map().def.sea, Some(SeaDef::default()));
+        editor.undo();
+        assert_eq!(editor.map().def.sea, None);
+        editor.redo();
+        assert!(editor.map().def.sea.is_some() && editor.sync == Sync::None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn the_sky_is_edited_undone_and_saved_without_a_rebuild() {
         let (root, mut editor) = scratch("sky");
         assert!(editor.sky_allowed() && editor.sky().is_none());
@@ -2401,6 +2719,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let editor = Editor::new(Project::open(&root).unwrap());
         (root, editor)
+    }
+
+    #[test]
+    fn navigation_settings_can_be_undone() {
+        let (root, mut editor) = scratch("nav_undo");
+        let before = editor.map().def.nav.clone();
+        let entities = editor.map().def.entities.clone();
+        let mut after = before.clone();
+        after.enabled = true;
+        after.agent_radius = 0.7;
+        after.mesh = Some(AssetRef::new("maps/main.nav"));
+        after.baked_from = 12;
+        editor.set_nav(after.clone());
+        assert_eq!(editor.map().def.nav, after);
+        assert!(editor.map().dirty);
+        editor.undo();
+        assert_eq!(editor.map().def.nav, before);
+        editor.redo();
+        assert_eq!(editor.map().def.nav, after);
+        assert_eq!(editor.map().def.entities, entities);
+        // the same again is no step
+        editor.set_nav(after);
+        editor.undo();
+        assert_eq!(editor.map().def.nav, before);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn mesh_with(material: &AssetRef) -> EntityDef {

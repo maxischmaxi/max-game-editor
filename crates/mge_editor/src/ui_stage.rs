@@ -2,6 +2,7 @@
 //! and a camera draws it into an image the canvas panel shows.
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 use bevy::{
     asset::AssetPath,
@@ -12,9 +13,11 @@ use bevy::{
     ui::{InteractionDisabled, Pressed, UiGlobalTransform, UiScale},
 };
 use bevy_egui::{EguiContexts, EguiTextureHandle, egui};
-use mge_format::{AssetRef, PropertyValue, UiDef, UiUsage, UiWidgetDef};
+use mge_format::{AssetRef, PropertyValue, SchemaDef, UiDef, UiUsage, UiWidgetDef};
+use mge_runtime::input::Device;
+use mge_runtime::text::Texts;
 use mge_runtime::ui::{
-    MgeUi, UiFiles, UiItem, UiNode, UiRoot, UiValue, UiValues, UiValuesOverride,
+    MgeUi, UiFiles, UiFocused, UiItem, UiNode, UiRoot, UiValue, UiValues, UiValuesOverride,
 };
 
 use crate::{
@@ -33,7 +36,7 @@ const LARGEST: u32 = 8192;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Stage>()
-        .add_systems(Update, (stage, force, measure).chain());
+        .add_systems(Update, (texts, stage, force, measure).chain());
 }
 
 /// What the canvas panel shows, written here every frame.
@@ -65,6 +68,8 @@ struct Stage {
     open: Option<String>,
     /// The state that was forced last and on which node.
     forced: (Forced, Option<u32>),
+    /// The device the bindings were last shown for.
+    device: Device,
     /// The scale of the ui is ours while the workspace is open.
     scaled: bool,
 }
@@ -84,6 +89,10 @@ fn asset(doc: &UiDoc, docs: &HashMap<String, Handle<MgeUi>>, server: &AssetServe
     MgeUi {
         images: (files.images.iter())
             .map(|image| (image.clone(), server.load(file(image))))
+            .collect(),
+        // sheets are shown as they are saved
+        sheets: (files.sheets.iter())
+            .map(|sheet| (sheet.clone(), server.load(file(sheet))))
             .collect(),
         fonts: (files.fonts.iter())
             .map(|font| (font.clone(), server.load(file(font))))
@@ -107,10 +116,33 @@ fn value(value: &PropertyValue) -> Option<UiValue> {
     })
 }
 
-/// The samples of an interface as the values its nodes read.
-pub fn values(def: &UiDef) -> UiValues {
+/// The samples of an interface as the values its nodes read. What an input
+/// action is bound to comes from the game, by name while it is not known.
+pub fn values(def: &UiDef, schema: Option<&SchemaDef>, device: Device) -> UiValues {
     let mut values = UiValues::default();
+    for binding in def.bindings() {
+        let Some(name) = binding.name.strip_prefix('@') else {
+            continue;
+        };
+        let (name, glyph) = match name.strip_suffix(".glyph") {
+            Some(name) => (name, true),
+            None => (name, false),
+        };
+        let known = schema.and_then(|schema| schema.actions.iter().find(|action| action.name == name));
+        let shown = match (known, device, glyph) {
+            (Some(action), Device::KeyboardMouse, false) => action.keyboard.clone(),
+            (Some(action), Device::Gamepad, false) => action.gamepad.clone(),
+            (Some(action), Device::KeyboardMouse, true) => action.keyboard_glyph.clone(),
+            (Some(action), Device::Gamepad, true) => action.gamepad_glyph.clone(),
+            (None, _, false) => format!("[{name}]"),
+            (None, _, true) => String::new(),
+        };
+        values.set(&binding.name, shown);
+    }
     for (binding, sample) in ui_edit::preview_values(def) {
+        if binding.name.starts_with('@') {
+            continue;
+        }
         match (&binding.usage, &sample) {
             (UiUsage::List { .. }, PropertyValue::List(items)) => {
                 let item = |item: &PropertyValue| {
@@ -139,6 +171,33 @@ pub fn values(def: &UiDef) -> UiValues {
         }
     }
     values
+}
+
+/// Hands the unsaved texts to the runtime, in the language the texts
+/// panel previews.
+fn texts(editor: Res<Editor>, mut texts: ResMut<Texts>, mut seen: Local<Option<u64>>) {
+    let project = &editor.project;
+    let state = &editor.data.texts;
+    let languages = &project.world.languages;
+    let language = (state.preview.as_ref())
+        .filter(|code| languages.contains(code))
+        .or(languages.first())
+        .cloned()
+        .unwrap_or_default();
+    let mut stamp = std::hash::DefaultHasher::new();
+    for doc in &project.texts {
+        (&doc.name, doc.revision).hash(&mut stamp);
+    }
+    (languages, &language, state.pseudo).hash(&mut stamp);
+    let stamp = stamp.finish();
+    if *seen == Some(stamp) {
+        return;
+    }
+    *seen = Some(stamp);
+    let languages: Vec<&str> = languages.iter().map(String::as_str).collect();
+    let documents: Vec<_> = project.texts.iter().map(|doc| &doc.def).collect();
+    texts.set(&languages, &language, &documents);
+    texts.pseudo = state.pseudo;
 }
 
 /// Keeps image, camera, assets and root in step with the open interface.
@@ -241,6 +300,8 @@ fn stage(
     }
     let state = (edit.forced, edit.node);
     let restyled = std::mem::replace(&mut stage.forced, state) != state;
+    let rebound = std::mem::replace(&mut stage.device, edit.device) != edit.device;
+    let sampled = |def: &UiDef| values(def, project.schema.as_ref(), edit.device);
     let mut changed = false;
     for other in &project.interfaces {
         let handle = &stage.docs[other.path.as_str()];
@@ -286,13 +347,13 @@ fn stage(
                 ..default()
             },
             UiTargetCamera(camera),
-            UiValuesOverride(values(&doc.def)),
+            UiValuesOverride(sampled(&doc.def)),
             Pickable::IGNORE,
         ));
-    } else if let (true, Some(root)) = (changed, root) {
+    } else if let (true, Some(root)) = (changed || rebound, root) {
         commands
             .entity(root)
-            .insert(UiValuesOverride(values(&doc.def)));
+            .insert(UiValuesOverride(sampled(&doc.def)));
     }
 }
 
@@ -306,6 +367,7 @@ fn force(
         Option<&Hovered>,
         Has<Pressed>,
         Has<InteractionDisabled>,
+        Has<UiFocused>,
     )>,
     mut commands: Commands,
 ) {
@@ -316,11 +378,17 @@ fn force(
     if edit.forced == Forced::Normal {
         return;
     }
-    for (entity, node, hovered, pressed, disabled) in &nodes {
+    for (entity, node, hovered, pressed, disabled, focused) in &nodes {
         if node.id != selected || node.interface != root {
             continue;
         }
         let mut entity = commands.entity(entity);
+        if edit.forced == Forced::Focused {
+            if !focused {
+                entity.insert(UiFocused);
+            }
+            continue;
+        }
         // picking takes the hover back whenever the pointer moves on
         if edit.forced != Forced::Disabled && !hovered.is_some_and(|hovered| hovered.0) {
             entity.insert(Hovered(true));

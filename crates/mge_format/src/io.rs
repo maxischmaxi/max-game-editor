@@ -22,6 +22,12 @@ pub enum DocumentKind {
     Rig = 11,
     Table = 12,
     Ui = 13,
+    Cue = 14,
+    Effect = 15,
+    Text = 16,
+    Lang = 17,
+    NavMesh = 18,
+    SpriteSheet = 19,
 }
 
 #[derive(Debug, thiserror::Error)]

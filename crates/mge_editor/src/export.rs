@@ -177,6 +177,9 @@ impl Exporter<'_> {
     }
 }
 
+/// Folder of the pictures of keys and buttons, as the runtime looks for them.
+const GLYPHS: &str = "ui/glyphs";
+
 /// The rig of the model a clip was made for, with its bones and its body parts, guessed from
 /// the names of the bones when nobody named them. None when the model is no skeleton with body
 /// parts or cannot be read.
@@ -223,11 +226,24 @@ pub struct Snapshot {
     rigs: Vec<(AssetRef, RigDef)>,
     /// Every table, a game asks for them by name.
     tables: Vec<(AssetRef, mge_format::TableDef)>,
+    /// Every sound cue, a game plays them by name.
+    cues: Vec<(AssetRef, mge_format::CueDef)>,
+    /// Every effect, a game spawns them by name.
+    effects: Vec<(AssetRef, mge_format::EffectDef)>,
+    /// Every sprite sheet, a game spawns flipbooks of them by path.
+    sheets: Vec<(AssetRef, mge_format::SpriteSheetDef)>,
     /// Every interface the world lists, read from disk when the export runs.
     interfaces: Vec<AssetRef>,
+    /// Every text table, a game gets one file per language of them.
+    texts: Vec<mge_format::TextDef>,
 }
 
 impl Snapshot {
+    /// The folder of the project.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn of(project: &Project) -> Self {
         let mut used = BTreeSet::new();
         for doc in project.maps.iter().chain(&project.prefabs) {
@@ -305,10 +321,20 @@ impl Snapshot {
                 .iter()
                 .map(|doc| (doc.path.clone(), doc.def.clone()))
                 .collect(),
+            cues: (project.cues.iter())
+                .map(|doc| (doc.path.clone(), doc.def.clone()))
+                .collect(),
+            effects: (project.effects.iter())
+                .map(|doc| (doc.path.clone(), doc.def.clone()))
+                .collect(),
+            sheets: (project.sheets.iter())
+                .map(|doc| (doc.path.clone(), doc.def.clone()))
+                .collect(),
             interfaces: (project.world.documents.iter())
                 .filter(|entry| entry.path.document_kind() == Some("ui"))
                 .map(|entry| entry.path.clone())
                 .collect(),
+            texts: project.texts.iter().map(|doc| doc.def.clone()).collect(),
         }
     }
 
@@ -334,7 +360,10 @@ impl Snapshot {
                 + textures
                 + self.colliders.len()
                 + self.lods.len()
-                + self.tables.len(),
+                + self.tables.len()
+                + self.cues.len()
+                + self.effects.len()
+                + self.sheets.len(),
         );
         let mut exporter = Exporter {
             root: &self.root,
@@ -344,6 +373,20 @@ impl Snapshot {
             baked: BTreeSet::new(),
             report: ExportReport::default(),
         };
+        // a game reads one language at a time, the tables stay with the editor
+        for language in &self.world.languages {
+            let mut lang = mge_format::LangDef::default();
+            for def in &self.texts {
+                def.collect(language, &mut lang);
+            }
+            let file = target.join(mge_format::lang_file(language));
+            if let Some(parent) = file.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(file, lang.to_bytes()?)?;
+            exporter.report.documents += 1;
+        }
+        (self.world.documents).retain(|entry| entry.path.document_kind() != Some("text"));
         exporter.document(&AssetRef::new(&self.world_file), self.world)?;
         // an animated model brings what its skeleton means, for the chains a game reaches with
         let mut rigged = BTreeSet::new();
@@ -381,8 +424,18 @@ impl Snapshot {
         for (path, def) in self.tables {
             exporter.document(&path, def)?;
         }
+        for (path, def) in self.cues {
+            exporter.document(&path, def)?;
+        }
+        for (path, def) in self.effects {
+            exporter.document(&path, def)?;
+        }
+        for (path, def) in self.sheets {
+            exporter.document(&path, def)?;
+        }
         // interfaces bring their theme and the interfaces they show
         let mut interfaces = self.interfaces;
+        let mut glyphs = false;
         let mut seen: BTreeSet<AssetRef> = interfaces.iter().cloned().collect();
         while let Some(path) = interfaces.pop() {
             let Some(mut def) = exporter.stored::<mge_format::UiDef>(None, &path) else {
@@ -395,8 +448,19 @@ impl Snapshot {
             });
             // the samples are only for the editor
             def.preview = Default::default();
+            glyphs |= def.nodes.iter().any(|node| {
+                matches!(&node.widget, mge_format::UiWidgetDef::Image { action, .. } if !action.is_empty())
+            });
             progress.add(1);
             exporter.document(&path, def)?;
+        }
+        // which glyph is shown depends on what the player binds
+        let folder = self.root.join(GLYPHS);
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if glyphs && name.ends_with(".png") {
+                exporter.raw.insert(format!("{GLYPHS}/{name}"));
+            }
         }
         for (path, def, meshes) in self.lods {
             exporter.document(&path, def)?;
@@ -587,6 +651,7 @@ mod tests {
                 flip_x: false,
                 flip_y: false,
                 material: None,
+                ..SpriteDef::new("")
             })
         };
         editor.add_entity("a", None, vec![sprite("assets/used.png")]);
@@ -607,7 +672,8 @@ mod tests {
         let world = world.unwrap();
         assert_eq!(
             report.documents,
-            1 + world.maps.len() + world.materials.len()
+            // the world, the texts of its one language and what it lists
+            2 + world.maps.len() + world.materials.len()
         );
         let map = &world.maps[0].path;
         assert!(map.as_str().ends_with(".map.bin"));
@@ -637,6 +703,137 @@ mod tests {
         assert!(listed.path.as_str().ends_with(".table.bin"));
         let table = TableDef::from_bytes(&fs::read(target.join(listed.path.as_str())).unwrap());
         assert_eq!(table.unwrap(), project.tables[index].def);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cues_are_exported_with_their_sound_files() {
+        use mge_format::CueDef;
+
+        let base = std::env::temp_dir().join(format!("mge_export_cue_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (root, target) = (base.join("project"), base.join("out"));
+        let mut project = Project::open(&root).unwrap();
+        fs::create_dir_all(root.join("assets/sounds")).unwrap();
+        fs::write(root.join("assets/sounds/click.ogg"), b"not really a sound").unwrap();
+        let files = vec![AssetRef::new("assets/sounds/click.ogg")];
+        let index = project.add_cue("click", files).unwrap();
+
+        let report = export(&project, &target).unwrap();
+        assert!(report.missing.is_empty(), "{:?}", report.missing);
+        let world_file = AssetRef::new(&project.world_file).to_binary();
+        let world = WorldDef::from_bytes(&fs::read(target.join(world_file.as_str())).unwrap());
+        let listed = &world.unwrap().documents[0];
+        assert_eq!(listed.name, "click");
+        assert!(listed.path.as_str().ends_with(".cue.bin"));
+        let cue = CueDef::from_bytes(&fs::read(target.join(listed.path.as_str())).unwrap());
+        assert_eq!(cue.unwrap(), project.cues[index].def);
+        assert!(target.join("assets/sounds/click.ogg").exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn effects_are_exported_with_their_textures() {
+        use mge_format::{EffectDef, EmitterDef};
+
+        let base = std::env::temp_dir().join(format!("mge_export_vfx_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (root, target) = (base.join("project"), base.join("out"));
+        let mut project = Project::open(&root).unwrap();
+        fs::create_dir_all(root.join("assets/textures")).unwrap();
+        fs::write(root.join("assets/textures/spark.png"), b"not really a picture").unwrap();
+        let emitter = EmitterDef {
+            texture: Some(AssetRef::new("assets/textures/spark.png")),
+            ..Default::default()
+        };
+        let def = EffectDef {
+            emitters: vec![emitter, EmitterDef::default()],
+        };
+        let index = project.add_effect("sparks", def).unwrap();
+
+        let report = export(&project, &target).unwrap();
+        assert!(report.missing.is_empty(), "{:?}", report.missing);
+        let world_file = AssetRef::new(&project.world_file).to_binary();
+        let world = WorldDef::from_bytes(&fs::read(target.join(world_file.as_str())).unwrap());
+        let listed = &world.unwrap().documents[0];
+        assert_eq!(listed.name, "sparks");
+        assert!(listed.path.as_str().ends_with(".vfx.bin"));
+        let effect = EffectDef::from_bytes(&fs::read(target.join(listed.path.as_str())).unwrap());
+        assert_eq!(effect.unwrap(), project.effects[index].def);
+        assert!(target.join("assets/textures/spark.png").exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn texts_are_exported_by_language() {
+        use mge_format::{LangDef, TextDef, TextEntry};
+
+        let base = std::env::temp_dir().join(format!("mge_export_text_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (root, target) = (base.join("project"), base.join("out"));
+        let mut project = Project::open(&root).unwrap();
+        fs::create_dir_all(root.join("assets/fonts")).unwrap();
+        fs::write(root.join("assets/fonts/cjk.ttf"), b"not really a font").unwrap();
+        project.world.languages = vec!["en".into(), "de".into()];
+        project.world.fallback_fonts = vec![AssetRef::new("assets/fonts/cjk.ttf")];
+        let entry = |key: &str, texts: &[(&str, &str)]| TextEntry {
+            key: key.into(),
+            texts: (texts.iter())
+                .map(|(code, text)| ((*code).to_owned(), (*text).to_owned()))
+                .collect(),
+            ..Default::default()
+        };
+        let menu = TextDef {
+            entries: vec![entry("menu.play", &[("en", "Play"), ("de", "Spielen")])],
+        };
+        let shop = TextDef {
+            entries: vec![entry("shop.title", &[("en", "Shop")])],
+        };
+        project.add_text("menu", menu).unwrap();
+        project.add_text("shop", shop).unwrap();
+
+        let report = export(&project, &target).unwrap();
+        assert!(report.missing.is_empty(), "{:?}", report.missing);
+        let read = |code: &str| {
+            let file = target.join(mge_format::lang_file(code));
+            LangDef::from_bytes(&fs::read(file).unwrap()).unwrap().texts
+        };
+        let (english, german) = (read("en"), read("de"));
+        assert_eq!(english.len(), 2);
+        assert_eq!(german["menu.play"], "Spielen");
+        // what is not translated falls back when the game runs
+        assert!(!german.contains_key("shop.title"));
+        let world_file = AssetRef::new(&project.world_file).to_binary();
+        let world = WorldDef::from_bytes(&fs::read(target.join(world_file.as_str())).unwrap());
+        assert!(world.unwrap().documents.is_empty());
+        assert!(target.join("assets/fonts/cjk.ttf").exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_navigation_mesh_is_exported() {
+        use mge_format::NavMeshDef;
+
+        let base = std::env::temp_dir().join(format!("mge_export_nav_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (root, target) = (base.join("project"), base.join("out"));
+        let mut project = Project::open(&root).unwrap();
+        let mesh = crate::nav::mesh_path(&project.maps[0]);
+        let file = root.join(mesh.as_str());
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, NavMeshDef::default().to_bytes().unwrap()).unwrap();
+        project.maps[0].def.nav.enabled = true;
+        project.maps[0].def.nav.mesh = Some(mesh.clone());
+
+        let report = export(&project, &target).unwrap();
+        assert!(report.missing.is_empty(), "{:?}", report.missing);
+        let world_file = AssetRef::new(&project.world_file).to_binary();
+        let world = WorldDef::from_bytes(&fs::read(target.join(world_file.as_str())).unwrap());
+        let map = &world.unwrap().maps[0].path;
+        let map = MapDef::from_bytes(&fs::read(target.join(map.as_str())).unwrap()).unwrap();
+        assert_eq!(map.nav.mesh, Some(mesh.clone()));
+        let copied = fs::read(target.join(mesh.as_str())).unwrap();
+        assert!(NavMeshDef::from_bytes(&copied).is_ok());
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -673,6 +870,42 @@ mod tests {
         };
         assert_eq!(ui.as_str(), "ui/row.ui.bin");
         assert!(target.join("ui/row.ui.bin").exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn glyphs_are_exported_when_an_image_shows_a_binding() {
+        use mge_format::{NamedRef, UiDef, UiNodeDef, UiWidgetDef};
+
+        let base = std::env::temp_dir().join(format!("mge_export_glyphs_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (root, target) = (base.join("project"), base.join("out"));
+        let mut project = Project::open(&root).unwrap();
+        let mut image = UiNodeDef::default();
+        image.widget = UiWidgetDef::Image {
+            image: "".into(),
+            tint: Default::default(),
+            keep_aspect: true,
+            action: "jump".into(),
+            sheet: None,
+            frame: String::new(),
+        };
+        let mut hud = UiDef::default();
+        fs::create_dir_all(root.join("ui/glyphs")).unwrap();
+        fs::write(root.join("ui/glyphs/key_space.png"), b"png").unwrap();
+        fs::write(root.join("ui/hud.ui.ron"), hud.to_ron().unwrap()).unwrap();
+        project.world.documents.push(NamedRef {
+            name: "hud".into(),
+            path: "ui/hud.ui.ron".into(),
+        });
+        export(&project, &target).unwrap();
+        assert!(!target.join("ui/glyphs/key_space.png").exists());
+
+        hud.nodes.push(image);
+        fs::write(root.join("ui/hud.ui.ron"), hud.to_ron().unwrap()).unwrap();
+        let _ = fs::remove_dir_all(&target);
+        export(&project, &target).unwrap();
+        assert!(target.join("ui/glyphs/key_space.png").exists());
         let _ = fs::remove_dir_all(&base);
     }
 

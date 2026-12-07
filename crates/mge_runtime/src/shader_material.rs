@@ -32,12 +32,21 @@ pub struct ShaderParams {
     pub values: [Vec4; MAX_SHADER_PARAMS],
 }
 
+/// Shader def of a material that is drawn into the pictures of an impostor.
+pub const BAKE_DEF: &str = "MGE_BAKE";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ShaderKey(AssetId<Shader>);
+pub struct ShaderKey {
+    shader: AssetId<Shader>,
+    bake: bool,
+}
 
 impl From<&MgeShaderExt> for ShaderKey {
     fn from(ext: &MgeShaderExt) -> Self {
-        Self(ext.shader.id())
+        Self {
+            shader: ext.shader.id(),
+            bake: ext.bake,
+        }
     }
 }
 
@@ -75,6 +84,8 @@ pub struct MgeShaderExt {
     #[sampler(116)]
     pub texture_7: Option<Handle<Image>>,
     shader: Handle<Shader>,
+    /// Drawn for an impostor, see [`MgeShaderExt::baked`].
+    bake: bool,
 }
 
 impl MgeShaderExt {
@@ -125,7 +136,15 @@ impl MgeShaderExt {
             texture_6,
             texture_7,
             shader,
+            bake: false,
         }
+    }
+
+    /// The same material at rest, as an impostor bake draws it: its shader
+    /// is compiled with `MGE_BAKE` and leaves out what moves with time.
+    pub fn baked(mut self) -> Self {
+        self.bake = true;
+        self
     }
 
     pub fn textures(&self) -> impl Iterator<Item = &Handle<Image>> {
@@ -167,9 +186,12 @@ impl MaterialExtension for MgeShaderExt {
             return Ok(());
         }
         if let Ok(shaders) = SHADERS.read()
-            && let Some(shader) = shaders.get(&key.bind_group_data.0)
+            && let Some(shader) = shaders.get(&key.bind_group_data.shader)
         {
             fragment.shader = shader.clone();
+        }
+        if key.bind_group_data.bake {
+            fragment.shader_defs.push(BAKE_DEF.into());
         }
         Ok(())
     }

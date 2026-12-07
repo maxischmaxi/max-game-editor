@@ -93,6 +93,7 @@ fn sample_map() -> MapDef {
             flip_x: true,
             flip_y: false,
             material: None,
+            ..SpriteDef::new("")
         }),
         ComponentDef::Collider(ColliderDef::new(ColliderShape::Polygon {
             points: vec![Vec2::ZERO, Vec2::X, Vec2::Y],
@@ -105,6 +106,8 @@ fn sample_map() -> MapDef {
         entities: vec![ground, crate_box, car, sun, tiles],
         terrain: None,
         sky: None,
+        nav: Default::default(),
+        sea: None,
     }
 }
 
@@ -126,6 +129,8 @@ fn sample_world() -> WorldDef {
             name: "generators".into(),
             path: "tables/generators.table.ron".into(),
         }],
+        languages: vec!["en".into(), "de".into()],
+        fallback_fonts: vec![],
     }
 }
 
@@ -222,10 +227,10 @@ fn rejects_wrong_version_and_kind() {
         Err(FormatError::Kind { found: 1, .. })
     ));
 
-    bytes[5] = 9;
+    bytes[5] = 99;
     assert!(matches!(
         WorldDef::from_bytes(&bytes),
-        Err(FormatError::Version { found: 9, .. })
+        Err(FormatError::Version { found: 99, .. })
     ));
     assert!(matches!(
         WorldDef::from_bytes(&bytes[..3]),
@@ -253,6 +258,12 @@ fn older_binaries_load_while_their_layout_is_unchanged() {
     assert!(matches!(
         MapDef::from_bytes(&old),
         Err(FormatError::Version { found: 3, .. })
+    ));
+    // Then they grew the navigation settings.
+    let old = with_version(sample_map().to_bytes().unwrap(), 8);
+    assert!(matches!(
+        MapDef::from_bytes(&old),
+        Err(FormatError::Version { found: 8, .. })
     ));
     // Worlds grew the list of documents.
     let old = with_version(sample_world().to_bytes().unwrap(), 6);
@@ -364,4 +375,237 @@ fn maps_without_a_sky_still_load() {
     assert_eq!(sky.bodies[0].name, "sol");
     assert_eq!(sky.bodies[0].size, SkyBodyDef::sun().size);
     assert_eq!(sky.stars, StarsDef::default());
+}
+
+#[test]
+fn controllers_round_trip() {
+    let mut map = sample_map();
+    let mut player = EntityDef::new(EntityId(900), "player");
+    player.components.push(ComponentDef::CharacterController(CharacterControllerDef {
+        jump_height: 2.0,
+        max_slope: 50.0,
+        ..Default::default()
+    }));
+    let mut camera = EntityDef::new(EntityId(901), "camera");
+    camera.components.push(ComponentDef::FollowCamera(FollowCameraDef {
+        target: Some(EntityId(900)),
+        mode: FollowMode::TopDown,
+        ..Default::default()
+    }));
+    map.entities.extend([player, camera]);
+    roundtrip(&map);
+
+    // a controller written with nothing but its name is the default one
+    let written = "CharacterController(())";
+    let read: ComponentDef = ron::from_str(written).unwrap();
+    assert_eq!(read, ComponentDef::CharacterController(Default::default()));
+    assert_eq!(CharacterControllerDef { height: 0.2, ..Default::default() }.capsule_height(), 0.7);
+}
+
+#[test]
+fn navmeshes_round_trip() {
+    let mesh = NavMeshDef {
+        vertices: vec![Vec3::ZERO, Vec3::X, Vec3::new(1.0, 0.0, 1.0), Vec3::Z, Vec3::new(2.0, 0.5, 0.0)],
+        polygons: vec![vec![0, 3, 2, 1], vec![1, 2, 4]],
+        areas: vec![0, 2],
+        neighbours: vec![vec![NO_NEIGHBOUR, NO_NEIGHBOUR, 1, NO_NEIGHBOUR], vec![0, NO_NEIGHBOUR, NO_NEIGHBOUR]],
+        costs: vec![1.0, 1.0, 4.0],
+    };
+    assert_eq!(mesh.problem(), None);
+    assert_eq!(NavMeshDef::from_bytes(&mesh.to_bytes().unwrap()).unwrap(), mesh);
+    assert_eq!(NavMeshDef::from_ron(&mesh.to_ron().unwrap()).unwrap(), mesh);
+    let broken = NavMeshDef { areas: vec![0], ..mesh.clone() };
+    assert!(broken.problem().is_some());
+
+    let mut map = sample_map();
+    map.nav = NavSettingsDef {
+        enabled: true,
+        mesh: Some(AssetRef::new("maps/a.nav")),
+        baked_from: 77,
+        areas: vec![NavAreaDef { name: "road".into(), cost: 0.5 }],
+        ..Default::default()
+    };
+    let mut blocker = EntityDef::new(EntityId(910), "pond");
+    blocker.components.push(ComponentDef::NavModifier(NavModifierDef {
+        effect: NavEffect::Area(1),
+        ..Default::default()
+    }));
+    blocker.components.push(ComponentDef::NavAgent(NavAgentDef::default()));
+    map.entities.push(blocker);
+    roundtrip(&map);
+    assert_eq!(map.nav.cost(0), 1.0);
+    assert_eq!(map.nav.cost(1), 0.5);
+    assert_eq!(map.nav.cost(5), 1.0);
+}
+
+#[test]
+fn paths_round_trip() {
+    let mut map = sample_map();
+    let mut track = EntityDef::new(EntityId(910), "track");
+    track.components.push(ComponentDef::Path(PathDef {
+        points: vec![Vec3::ZERO, Vec3::new(4.0, 1.0, 0.0), Vec3::new(4.0, 0.0, 6.0)],
+        closed: true,
+        curve: PathCurve::Straight,
+        ..Default::default()
+    }));
+    let mut cart = EntityDef::new(EntityId(911), "cart");
+    cart.components.push(ComponentDef::PathFollower(PathFollowerDef {
+        path: Some(EntityId(910)),
+        speed: -3.0,
+        start: 0.25,
+        end: PathEnd::PingPong,
+        align: PathAlign::Full,
+        ..Default::default()
+    }));
+    map.entities.extend([track, cart]);
+    roundtrip(&map);
+
+    // written with nothing but their names they are the default ones
+    let read: ComponentDef = ron::from_str("Path(())").unwrap();
+    assert_eq!(read, ComponentDef::Path(PathDef::default()));
+    let read: ComponentDef = ron::from_str("PathFollower(())").unwrap();
+    assert_eq!(read, ComponentDef::PathFollower(PathFollowerDef::default()));
+
+    let mut path = PathDef::default();
+    assert!(!path.remove(0));
+    assert_eq!(path.insert(1, Vec3::Y), 1);
+    assert_eq!(path.insert(9, Vec3::Z), 3);
+    assert_eq!(path.points, vec![Vec3::ZERO, Vec3::Y, Vec3::new(2.0, 0.0, 0.0), Vec3::Z]);
+    assert!(path.remove(1) && path.remove(2));
+    assert_eq!(path, PathDef::default());
+}
+
+#[test]
+fn water_round_trips() {
+    let mut map = sample_map();
+    let mut pond = EntityDef::new(EntityId(920), "pond");
+    pond.components.push(ComponentDef::Water(WaterDef {
+        shape: WaterShape::Circle { radius: 7.5 },
+        look: WaterLook {
+            foam_width: 0.0,
+            wave_direction: 135.0,
+            normal_map: Some(AssetRef("textures/ripples.png".into())),
+            ..Default::default()
+        },
+    }));
+    map.entities.push(pond);
+    roundtrip(&map);
+
+    let read: ComponentDef = ron::from_str("Water(())").unwrap();
+    assert_eq!(read, ComponentDef::Water(WaterDef::default()));
+    assert!(WaterShape::default().holds(9.9, -9.9));
+    assert!(!WaterShape::Circle { radius: 2.0 }.holds(1.5, 1.5));
+}
+
+#[test]
+fn decals_round_trip() {
+    let mut map = sample_map();
+    let mut stain = EntityDef::new(EntityId(930), "stain");
+    stain.components.push(ComponentDef::Decal(DecalDef {
+        image: Some(AssetRef("textures/stain.png".into())),
+        size: Vec2::new(3.0, 1.5),
+        emissive: 2.0,
+        blend: DecalBlend::Multiply,
+        order: -3,
+        ..Default::default()
+    }));
+    map.entities.push(stain);
+    roundtrip(&map);
+
+    let read: ComponentDef = ron::from_str("Decal(())").unwrap();
+    assert_eq!(read, ComponentDef::Decal(DecalDef::default()));
+}
+
+#[test]
+fn sheets_round_trip() {
+    let sheet = SpriteSheetDef {
+        image: "sprites/hero.png".into(),
+        image_size: UVec2::new(64, 32),
+        frames: vec![
+            FrameDef { name: "idle".into(), rect: [0, 0, 32, 32], ..Default::default() },
+            FrameDef {
+                name: "step".into(),
+                rect: [32, 0, 32, 32],
+                pivot: Vec2::new(0.5, 0.0),
+                border: [4, 4, 6, 6],
+            },
+        ],
+        animations: vec![SpriteAnimDef {
+            name: "walk".into(),
+            frames: vec![0, 1],
+            holds: vec![1.0, 2.0],
+            mode: SpriteAnimMode::PingPong,
+            events: vec![(1, "step".into())],
+            ..Default::default()
+        }],
+        grid: Some(GridDef { cell: UVec2::splat(32), ..Default::default() }),
+        pixels_per_unit: 16.0,
+        pixelated: true,
+    };
+    roundtrip(&sheet);
+    assert_eq!(sheet.refs(), [AssetRef::new("sprites/hero.png")]);
+    assert_eq!(sheet.frame("step"), Some(1));
+    assert_eq!(AssetRef::new("sprites/hero.sheet.ron").document_kind(), Some("sheet"));
+
+    let mut map = sample_map();
+    let mut hero = EntityDef::new(EntityId(940), "hero");
+    hero.components.push(ComponentDef::Sprite(SpriteDef {
+        sheet: Some("sprites/hero.sheet.ron".into()),
+        frame: "idle".into(),
+        anchor: Some(Vec2::new(0.5, 0.0)),
+        draw: SpriteDraw::Tiled { x: true, y: false },
+        ..SpriteDef::new("")
+    }));
+    hero.components.push(ComponentDef::SpriteAnimator(SpriteAnimatorDef {
+        animation: "walk".into(),
+        random_start: true,
+        ..Default::default()
+    }));
+    map.entities.push(hero);
+    roundtrip(&map);
+    let read: ComponentDef = ron::from_str("SpriteAnimator(())").unwrap();
+    assert_eq!(read, ComponentDef::SpriteAnimator(SpriteAnimatorDef::default()));
+}
+
+#[test]
+fn old_sprites_still_load() {
+    let read: ComponentDef = ron::from_str(r#"Sprite((image: "a.png", flip_x: true))"#).unwrap();
+    let expected = SpriteDef { flip_x: true, ..SpriteDef::new("a.png") };
+    assert_eq!(read, ComponentDef::Sprite(expected));
+}
+
+#[test]
+fn sprites_report_their_sheet() {
+    let sprite = SpriteDef { sheet: Some("s/a.sheet.ron".into()), ..SpriteDef::new("a.png") };
+    let refs = ComponentDef::Sprite(sprite).refs();
+    assert_eq!(refs, [AssetRef::new("a.png"), AssetRef::new("s/a.sheet.ron")]);
+}
+
+#[test]
+fn removing_a_frame_fixes_animation_indices() {
+    let frame = |name: &str| FrameDef { name: name.into(), ..Default::default() };
+    let mut sheet = SpriteSheetDef {
+        frames: vec![frame("a"), frame("b"), frame("c")],
+        animations: vec![SpriteAnimDef {
+            frames: vec![0, 1, 2, 1],
+            holds: vec![1.0, 2.0, 3.0, 4.0],
+            events: vec![(1, "gone".into()), (2, "kept".into())],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(sheet.remove_frame(1));
+    let animation = &sheet.animations[0];
+    assert_eq!(animation.frames, [0, 1]);
+    assert_eq!(animation.holds, [1.0, 3.0]);
+    assert_eq!(animation.events, [(1, "kept".to_owned())]);
+    assert!(!sheet.remove_frame(7));
+}
+
+#[test]
+fn maps_keep_their_sea() {
+    let mut map = sample_map();
+    assert_eq!(map.sea, None);
+    map.sea = Some(SeaDef { level: -1.5, look: WaterLook { depth_range: 9.0, ..Default::default() } });
+    roundtrip(&map);
 }

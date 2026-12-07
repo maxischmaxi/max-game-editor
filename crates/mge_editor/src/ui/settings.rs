@@ -44,10 +44,11 @@ pub enum Category {
     Snapping,
     Saving,
     Assets,
+    Audio,
 }
 
 impl Category {
-    pub const ALL: [Category; 7] = [
+    pub const ALL: [Category; 8] = [
         Category::Mouse,
         Category::Camera,
         Category::Viewport,
@@ -55,6 +56,7 @@ impl Category {
         Category::Snapping,
         Category::Saving,
         Category::Assets,
+        Category::Audio,
     ];
 
     pub fn label(self) -> &'static str {
@@ -66,6 +68,7 @@ impl Category {
             Category::Snapping => "Snapping",
             Category::Saving => "Saving",
             Category::Assets => "Asset Browser",
+            Category::Audio => "Audio",
         }
     }
 
@@ -78,6 +81,7 @@ impl Category {
             Category::Snapping => "Steps the gizmo snaps to.",
             Category::Saving => "When the project is saved.",
             Category::Assets => "How the asset browser lists files.",
+            Category::Audio => "What the editor plays. A game has its own volumes.",
         }
     }
 
@@ -90,6 +94,7 @@ impl Category {
             Category::Snapping => icon::MAGNET,
             Category::Saving => icon::FLOPPY_DISK,
             Category::Assets => icon::FOLDER_SIMPLE,
+            Category::Audio => icon::SPEAKER_HIGH,
         }
     }
 }
@@ -497,6 +502,14 @@ const ENTRIES: &[Entry] = &[
     },
     graphics!(
         "Effects",
+        effects.water_depth,
+        "Water depth effects",
+        "Water gets clear at the shore, dark where it is deep, and foam. Costs a depth pass.",
+        "sea shore foam prepass",
+        |ui, s| toggle(ui, &mut s.graphics.effects.water_depth)
+    ),
+    graphics!(
+        "Effects",
         effects.fog,
         "Fog",
         "Fog and haze of the sky.",
@@ -644,6 +657,24 @@ const ENTRIES: &[Entry] = &[
         "Shows assets as tiles with previews instead of rows.",
         "grid thumbnails previews view",
         |ui, s| toggle(ui, &mut s.assets_grid)
+    ),
+    entry!(
+        Audio,
+        preview_volume,
+        "Preview volume",
+        "How loud sounds are played from the asset browser and the inspector.",
+        "sound loudness listen",
+        |ui, s| {
+            ui.add(theme::Slider::new(&mut s.preview_volume, 0.0..=1.0).fixed_decimals(2));
+        }
+    ),
+    entry!(
+        Audio,
+        play_sounds,
+        "Play placed sounds in the viewport",
+        "Audio sources of the map are heard from the camera of the viewport.",
+        "audio source spatial listen ambience",
+        |ui, s| toggle(ui, &mut s.play_sounds)
     ),
     entry!(
         Assets,

@@ -1,5 +1,6 @@
 //! Buttons, sliders, toggles and the looks of their states.
 
+use bevy::asset::AssetPath;
 use bevy::ecs::system::EntityCommands;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
@@ -140,13 +141,17 @@ pub(crate) fn restyle(
         Has<Pressed>,
         Has<InteractionDisabled>,
         &mut UiTransform,
+        Has<UiFocused>,
+        Has<UiFlash>,
     )>,
     children: Query<&Children>,
     mut texts: Query<(&TextTint, &mut TextColor)>,
     mut commands: Commands,
 ) {
-    for (entity, mut look, hovered, pressed, disabled, mut transform) in &mut looks {
-        let hovered = hovered.is_some_and(|hovered| hovered.0);
+    for (entity, mut look, hovered, pressed, disabled, mut transform, focused, flash) in &mut looks
+    {
+        let hovered = focused || hovered.is_some_and(|hovered| hovered.0);
+        let pressed = pressed || flash;
         // a state without a look falls back to the next weaker one
         let shown = if disabled {
             Shown::Disabled
@@ -213,6 +218,104 @@ pub(crate) struct UiButton {
     /// Seconds between two actions while held, 0 sends one per press.
     pub repeat: f32,
     pub held: f32,
+    /// Input action that presses it as well.
+    pub shortcut: String,
+}
+
+/// The node a gamepad or the keyboard points at, it looks hovered.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct UiFocused;
+
+/// Looks pressed for this many more seconds, for presses without a pointer.
+#[derive(Component, Debug, Clone, Copy)]
+pub(crate) struct UiFlash(pub f32);
+
+pub(crate) fn flash(
+    mut flashes: Query<(Entity, &mut UiFlash)>,
+    time: Res<Time>,
+    mut commands: Commands,
+) {
+    for (entity, mut flash) in &mut flashes {
+        flash.0 -= time.delta_secs();
+        if flash.0 <= 0.0 {
+            commands.entity(entity).remove::<UiFlash>();
+        }
+    }
+}
+
+/// An image that shows what an input action is bound to.
+#[derive(Component, Debug, Clone)]
+pub(crate) struct UiGlyph {
+    pub action: String,
+    /// Folder of the world the interface belongs to.
+    pub root: Option<AssetPath<'static>>,
+    pub tint: Color,
+    /// Name of the glyph that is loaded.
+    pub shown: String,
+}
+
+/// An image that shows a frame of a sprite sheet.
+#[derive(Component, Debug, Clone)]
+pub struct UiSheetFrame {
+    pub sheet: Handle<crate::sprite_anim::MgeSpriteSheet>,
+    pub frame: String,
+    /// The frame is on the image.
+    pub shown: bool,
+}
+
+/// Puts the frames of sheets on their images once the sheets arrived.
+pub(crate) fn sheet_frames(
+    mut images: Query<(&mut UiSheetFrame, &mut ImageNode)>,
+    sheets: Res<Assets<crate::sprite_anim::MgeSpriteSheet>>,
+) {
+    for (mut wanted, mut image) in &mut images {
+        if wanted.shown {
+            continue;
+        }
+        let Some(sheet) = sheets.get(&wanted.sheet) else {
+            continue;
+        };
+        wanted.shown = true;
+        let Some(index) = sheet.frame(&wanted.frame) else {
+            warn!("an interface shows the frame {:?} its sheet does not have", wanted.frame);
+            continue;
+        };
+        image.image = sheet.image.clone();
+        image.texture_atlas = Some(TextureAtlas {
+            layout: sheet.layout.clone(),
+            index,
+        });
+    }
+}
+
+/// Loads the glyphs of bound images, they stay unseen until they arrived.
+pub(crate) fn glyphs(
+    mut images: Query<(&UiNode, &mut UiGlyph, &mut ImageNode)>,
+    values: Values,
+    server: Res<AssetServer>,
+    navigation: Res<super::navigate::UiNavigation>,
+) {
+    for (of, mut glyph, mut image) in &mut images {
+        let name = match values.of(of.interface).get(&format!("@{}.glyph", glyph.action)) {
+            Some(super::UiValue::Text(name)) => name.as_str(),
+            _ => "",
+        };
+        if glyph.shown != name {
+            glyph.shown = name.to_owned();
+            image.image = match &glyph.root {
+                Some(root) if !name.is_empty() => {
+                    let file = format!("{}/{name}.png", navigation.glyphs);
+                    server.load(crate::paths::resolve(root, &mge_format::AssetRef::new(&file)))
+                }
+                _ => Handle::default(),
+            };
+        }
+        let there = !glyph.shown.is_empty() && server.is_loaded(&image.image);
+        let color = if there { glyph.tint } else { Color::NONE };
+        if image.color != color {
+            image.color = color;
+        }
+    }
 }
 
 fn action(
@@ -222,7 +325,8 @@ fn action(
     format: &UiNumberFormat,
 ) -> UiAction {
     let mut argument = String::new();
-    render(&button.argument, values, item, &format.0, &mut argument);
+    // an argument is for the game, it stays as written
+    render(&button.argument, values, item, &format.0, None, &mut argument);
     UiAction {
         name: button.action.clone(),
         argument,

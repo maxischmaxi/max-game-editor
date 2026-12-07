@@ -129,12 +129,24 @@ impl Spawner<'_, '_> {
                     .entity(entity)
                     .insert(Properties(def.properties.clone()));
             }
+            // a character brings its own body and capsule
+            let walks = (def.components.iter())
+                .any(|component| matches!(component, ComponentDef::CharacterController(_)));
+            let own = |component: &&ComponentDef| {
+                matches!(component, ComponentDef::Collider(_) | ComponentDef::RigidBody(_))
+            };
+            if walks && def.components.iter().any(|component| own(&component)) {
+                warn!(
+                    "\"{}\" has a character controller, its rigid body and colliders are ignored",
+                    def.name
+                );
+            }
             // colliders go first, the physics bridges look at them when the body is added
             let colliders: Vec<_> = def
                 .components
                 .iter()
                 .filter_map(|component| match component {
-                    ComponentDef::Collider(collider) => Some(collider.clone()),
+                    ComponentDef::Collider(collider) if !walks => Some(collider.clone()),
                     _ => None,
                 })
                 .collect();
@@ -170,6 +182,9 @@ impl Spawner<'_, '_> {
                 commands.insert(MgeColliders(colliders));
             }
             for component in &def.components {
+                if walks && own(&component) {
+                    continue;
+                }
                 self.insert_component(entity, component, deps, depth, &ids);
             }
             // what the editor set up for the skeleton goes with the animator
@@ -226,7 +241,8 @@ impl Spawner<'_, '_> {
                 insert_light(&mut self.commands.entity(entity), light);
             }
             ComponentDef::Camera(camera) => {
-                self.commands.entity(entity).insert(MgeCamera(*camera));
+                let looks = crate::water::WantsDepthPrepass;
+                self.commands.entity(entity).insert((MgeCamera(*camera), looks));
             }
             ComponentDef::DepthOfField(dof) => {
                 self.commands.entity(entity).insert(MgeDepthOfField(*dof));
@@ -244,8 +260,65 @@ impl Spawner<'_, '_> {
                     .entity(entity)
                     .insert(crate::trigger::Trigger::from(trigger));
             }
+            ComponentDef::AudioSource(source) => {
+                let sound = (source.sound.as_ref()).and_then(|sound| deps.sounds.get(sound));
+                self.commands
+                    .entity(entity)
+                    .insert(crate::audio::AudioSource::new(source, sound.cloned()));
+            }
+            ComponentDef::AudioListener => {
+                self.commands
+                    .entity(entity)
+                    .insert(crate::audio::AudioListener);
+            }
+            ComponentDef::ParticleEmitter(emitter) => {
+                let handle = (emitter.effect.as_ref()).and_then(|effect| deps.effects.get(effect));
+                if let Some(handle) = handle {
+                    let mut effect = crate::particles::ParticleEffect::new(handle.clone());
+                    effect.scale = emitter.scale;
+                    effect.playing = emitter.autoplay;
+                    self.commands.entity(entity).insert(effect);
+                }
+            }
             ComponentDef::RigidBody(body) => {
                 self.commands.entity(entity).insert(MgeRigidBody(*body));
+            }
+            ComponentDef::CharacterController(def) => {
+                self.commands
+                    .entity(entity)
+                    .insert(crate::controller::CharacterController::new(*def));
+            }
+            ComponentDef::NavAgent(def) => {
+                self.commands.entity(entity).insert(crate::nav::NavAgent::new(*def));
+            }
+            // only the bake reads these
+            ComponentDef::NavModifier(_) => {}
+            ComponentDef::Path(def) => {
+                self.commands.entity(entity).insert(crate::spline::Path::new(def.clone()));
+            }
+            ComponentDef::Water(def) => {
+                let map = (def.look.normal_map.as_ref()).and_then(|map| deps.normals.get(map));
+                let water = crate::water::Water::new(def.clone(), map.cloned());
+                self.commands.entity(entity).insert(water);
+            }
+            ComponentDef::Decal(def) => {
+                let image = def.image.as_ref().and_then(|image| deps.decals.get(image));
+                let decal = crate::decal::Decal::new(def.clone(), image.cloned());
+                self.commands.entity(entity).insert(decal);
+            }
+            ComponentDef::PathFollower(def) => {
+                match def.path.and_then(|path| ids.get(&path).copied()) {
+                    Some(path) => {
+                        let follower = crate::spline::PathFollower::new(path, *def);
+                        self.commands.entity(entity).insert(follower);
+                    }
+                    None => warn!("a path follower has no path to follow"),
+                }
+            }
+            ComponentDef::FollowCamera(def) => {
+                let mut camera = crate::follow::FollowCamera::new(*def);
+                camera.target = def.target.and_then(|target| ids.get(&target).copied());
+                self.commands.entity(entity).insert(camera);
             }
             ComponentDef::PrefabInstance(instance) => {
                 self.commands
@@ -256,18 +329,38 @@ impl Spawner<'_, '_> {
             // collected per entity by the caller
             ComponentDef::Collider(_) => {}
             ComponentDef::Sprite(sprite) => {
-                let Some(image) = deps.images.get(&sprite.image) else {
-                    warn!("sprite image {:?} is missing", sprite.image.as_str());
-                    return;
-                };
-                self.commands.entity(entity).insert(Sprite {
-                    image: image.clone(),
+                use crate::sprite_anim::{SheetSprite, SpriteSheet, anchor_of, image_mode};
+
+                let mut shown = Sprite {
                     color: color_of(sprite.color),
                     custom_size: sprite.size,
                     flip_x: sprite.flip_x,
                     flip_y: sprite.flip_y,
                     ..default()
-                });
+                };
+                let anchor = anchor_of(sprite.anchor.unwrap_or(Vec2::splat(0.5)));
+                if let Some(sheet) = &sprite.sheet {
+                    let Some(sheet) = deps.sheets.get(sheet) else {
+                        warn!("sprite sheet {:?} is missing", sheet.as_str());
+                        return;
+                    };
+                    // the frame is cut out once the sheet is there
+                    let sheet = SpriteSheet(sheet.clone());
+                    let frame = SheetSprite::new(sprite);
+                    self.commands.entity(entity).insert((shown, anchor, sheet, frame));
+                    return;
+                }
+                let Some(image) = deps.images.get(&sprite.image) else {
+                    warn!("sprite image {:?} is missing", sprite.image.as_str());
+                    return;
+                };
+                shown.image = image.clone();
+                shown.image_mode = image_mode(sprite.draw, [0; 4]);
+                self.commands.entity(entity).insert((shown, anchor));
+            }
+            ComponentDef::SpriteAnimator(def) => {
+                let animator = crate::sprite_anim::SpriteAnimator::new(def);
+                self.commands.entity(entity).insert(animator);
             }
             ComponentDef::TilemapLayer(layer) => {
                 let Some(tileset) = deps.images.get(&layer.tileset) else {
@@ -454,7 +547,8 @@ fn insert_light(commands: &mut EntityCommands, light: &LightDef) {
 /// Brings a spawned entity in line with its definition without spawning it again.
 ///
 /// Covers name, transform, tags, properties, lights of the same kind, cameras,
-/// depth of field, rigid bodies, markers and the values of colliders. Anything that loads assets or
+/// depth of field, rigid bodies, markers, character controllers, follow cameras and the values of
+/// colliders. Anything that loads assets or
 /// spawns children needs a respawn, physics bridges do not follow either.
 pub fn patch_entity(commands: &mut EntityCommands, def: &EntityDef) {
     commands.insert((Name::new(def.name.clone()), transform_of(&def.transform)));
@@ -488,10 +582,82 @@ pub fn patch_entity(commands: &mut EntityCommands, def: &EntityDef) {
                 commands.insert(crate::interact::Interactable::from(interactable));
             }
             ComponentDef::Collider(collider) => colliders.push(collider.clone()),
+            ComponentDef::CharacterController(def) => {
+                commands.insert(crate::controller::CharacterController::new(*def));
+            }
+            ComponentDef::NavAgent(def) => {
+                let def = *def;
+                // where it is going stays
+                commands.queue(move |mut entity: EntityWorldMut| {
+                    match entity.get_mut::<crate::nav::NavAgent>() {
+                        Some(mut agent) => {
+                            agent.speed = def.speed;
+                            agent.stop_distance = def.stop_distance;
+                            agent.separation = def.separation;
+                        }
+                        None => {
+                            entity.insert(crate::nav::NavAgent::new(def));
+                        }
+                    }
+                });
+            }
+            ComponentDef::NavModifier(_) => {}
+            ComponentDef::Path(def) => {
+                commands.insert(crate::spline::Path::new(def.clone()));
+            }
+            ComponentDef::Water(def) => {
+                let def = def.clone();
+                // another normal map needs a respawn, it has to be loaded
+                commands.queue(move |mut entity: EntityWorldMut| {
+                    match entity.get_mut::<crate::water::Water>() {
+                        Some(mut water) => water.def = def,
+                        None => {
+                            entity.insert(crate::water::Water::new(def, None));
+                        }
+                    }
+                });
+            }
+            ComponentDef::Decal(def) => {
+                let def = def.clone();
+                // another image needs a respawn, it has to be loaded
+                commands.queue(move |mut entity: EntityWorldMut| {
+                    match entity.get_mut::<crate::decal::Decal>() {
+                        Some(mut decal) => decal.def = def,
+                        None => {
+                            entity.insert(crate::decal::Decal::new(def, None));
+                        }
+                    }
+                });
+            }
+            ComponentDef::PathFollower(def) => {
+                let def = *def;
+                // where it is on its path stays, as does the path
+                commands.queue(move |mut entity: EntityWorldMut| {
+                    if let Some(mut follower) = entity.get_mut::<crate::spline::PathFollower>() {
+                        follower.set(def);
+                    }
+                });
+            }
+            ComponentDef::FollowCamera(def) => {
+                let def = *def;
+                // where the player looked stays
+                commands.queue(move |mut entity: EntityWorldMut| {
+                    match entity.get_mut::<crate::follow::FollowCamera>() {
+                        Some(mut camera) => camera.def = def,
+                        None => {
+                            entity.insert(crate::follow::FollowCamera::new(def));
+                        }
+                    }
+                });
+            }
             _ => {}
         }
     }
-    if !colliders.is_empty() {
+    let walks = (def.components.iter())
+        .any(|component| matches!(component, ComponentDef::CharacterController(_)));
+    if walks {
+        commands.remove::<(MgeColliders, MgeRigidBody)>();
+    } else if !colliders.is_empty() {
         commands.insert(MgeColliders(colliders));
     }
 }
@@ -560,6 +726,11 @@ fn merge_deps(base: &Deps, extra: &Deps) -> Deps {
         lods: merge(&base.lods, &extra.lods),
         animators: merge(&base.animators, &extra.animators),
         rigs: merge(&base.rigs, &extra.rigs),
+        sounds: merge(&base.sounds, &extra.sounds),
+        effects: merge(&base.effects, &extra.effects),
+        normals: merge(&base.normals, &extra.normals),
+        sheets: merge(&base.sheets, &extra.sheets),
+        decals: merge(&base.decals, &extra.decals),
     }
 }
 
@@ -632,6 +803,22 @@ pub(crate) fn spawn_maps(
                     .entity(entity)
                     .remove::<(MapSky, MapSkyShader)>();
             }
+        }
+        match &map.nav {
+            Some(mesh) => {
+                let source = crate::nav::NavSource(mesh.clone());
+                spawner.commands.entity(entity).insert(source);
+            }
+            None => {
+                let mut root = spawner.commands.entity(entity);
+                root.remove::<(crate::nav::NavSource, crate::nav::NavMesh)>();
+            }
+        }
+        if let Some(sea) = &map.def.sea {
+            let normal = (sea.look.normal_map.as_ref()).and_then(|normal| map.deps.normals.get(normal));
+            let sea = crate::water::Sea::new(sea, normal.cloned());
+            let place = Transform::from_xyz(0.0, sea.level, 0.0);
+            (spawner.commands).spawn((sea, place, Visibility::default(), ChildOf(entity)));
         }
         spawner.commands.trigger(MapReady { entity });
     }

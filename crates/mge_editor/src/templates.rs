@@ -12,7 +12,8 @@ use mge_runtime::terrain::{
     Brush, BrushEdit, GenerateSettings, Landscape, Rng, TerrainField, brush, generate::generate,
 };
 
-use crate::project::{Project, WORLD_EXTENSION};
+use crate::project::{EFFECT_EXTENSION, Project, WORLD_EXTENSION};
+use crate::vfx_edit::{STARTERS, starter};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -29,6 +30,8 @@ const TILE_BRICK: u16 = 3;
 const TILESET: &str = "assets/2d/tiles.png";
 const BALL_IMAGE: &str = "assets/2d/ball.png";
 const BOX_IMAGE: &str = "assets/2d/box.png";
+const COIN_IMAGE: &str = "assets/2d/coin.png";
+const COIN_SHEET: &str = "sprites/coin.sheet.ron";
 const SKY_BLUE: [f32; 3] = [0.45, 0.65, 0.9];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -165,7 +168,10 @@ pub fn create(template: Template, root: &Path) -> Result {
     match template {
         Template::Blank3d => {
             // the editor itself knows what an empty project looks like
-            Project::open(root)?;
+            let mut project = Project::open(root)?;
+            for name in STARTERS {
+                project.add_effect(name, starter(name).unwrap_or_default())?;
+            }
             return Ok(());
         }
         Template::Blank2d => pack.map("main", map(MapKind::D2, Scene::default(), None)),
@@ -175,6 +181,9 @@ pub fn create(template: Template, root: &Path) -> Result {
         Template::PhysicsPlayground => playground(&mut pack),
         Template::Greybox => greybox(&mut pack),
         Template::TopDown2d => top_down(&mut pack),
+    }
+    for name in STARTERS {
+        pack.effect(name, starter(name).unwrap_or_default());
     }
     pack.write(root)
 }
@@ -213,6 +222,8 @@ impl Pack {
                 documents: Vec::new(),
                 default_map: None,
                 collision_layers: vec!["default".into()],
+                languages: vec![mge_format::DEFAULT_LANGUAGE.into()],
+                fallback_fonts: Vec::new(),
             },
             texts: Vec::new(),
             tiles: Vec::new(),
@@ -246,6 +257,17 @@ impl Pack {
         let def = PrefabDef {
             entities: vec![body],
         };
+        self.texts.push((path, def.to_ron()));
+    }
+
+    fn sheet(&mut self, name: &str, path: &str, def: mge_format::SpriteSheetDef) {
+        self.world.documents.push(named(name, path));
+        self.texts.push((path.into(), def.to_ron()));
+    }
+
+    fn effect(&mut self, name: &str, def: EffectDef) {
+        let path = format!("vfx/{name}{EFFECT_EXTENSION}");
+        self.world.documents.push(named(name, &path));
         self.texts.push((path, def.to_ron()));
     }
 
@@ -393,6 +415,7 @@ fn sprite(image: &str, size: f32) -> ComponentDef {
         flip_x: false,
         flip_y: false,
         material: None,
+        ..SpriteDef::new("")
     })
 }
 
@@ -424,6 +447,8 @@ fn map(kind: MapKind, scene: Scene, sky: Option<SkyDef>) -> MapDef {
         entities: scene.entities,
         terrain: None,
         sky,
+        nav: Default::default(),
+        sea: None,
     }
 }
 
@@ -750,6 +775,10 @@ fn island(pack: &mut Pack) {
     let sun = scene.sun();
     let mut def = map(MapKind::D3, scene, Some(sky(SkyPreset::ClearDay, sun, 16.0)));
     def.terrain = Some(terrain);
+    def.sea = Some(mge_format::SeaDef {
+        level: 1.5,
+        look: crate::water_presets::Preset::Tropical.look(),
+    });
     pack.map("island", def);
 }
 
@@ -808,6 +837,45 @@ fn sprites(pack: &mut Pack, damping: f32) {
     pack.prefab("box", body);
 }
 
+/// A coin that turns, four frames in a sheet.
+fn coin(pack: &mut Pack) {
+    use mge_format::{FrameDef, GridDef, SpriteAnimDef, SpriteSheetDef};
+    // how wide the coin is in each frame
+    const TURN: [f32; 4] = [1.0, 0.7, 0.25, 0.7];
+    pack.image(COIN_IMAGE, 32, |x, y| {
+        let frame = (y / 16 * 2 + x / 16) as usize;
+        let (dx, dy) = ((x % 16) as f32 - 7.5, (y % 16) as f32 - 7.5);
+        match ((dx / TURN[frame]).powi(2) + dy * dy).sqrt() {
+            d if d > 7.0 => [0, 0, 0, 0],
+            d if d > 5.5 => [170, 110, 20, 255],
+            _ => [250, 200, 60, 255],
+        }
+    });
+    let frames = (0..4u32)
+        .map(|index| FrameDef {
+            name: format!("coin_{index}"),
+            rect: [index % 2 * 16, index / 2 * 16, 16, 16],
+            ..Default::default()
+        })
+        .collect();
+    let spin = SpriteAnimDef {
+        name: "spin".into(),
+        frames: vec![0, 1, 2, 3],
+        fps: 8.0,
+        ..Default::default()
+    };
+    let def = SpriteSheetDef {
+        image: AssetRef::new(COIN_IMAGE),
+        image_size: UVec2::splat(32),
+        frames,
+        animations: vec![spin],
+        grid: Some(GridDef { cell: UVec2::splat(16), ..Default::default() }),
+        pixels_per_unit: 16.0,
+        pixelated: true,
+    };
+    pack.sheet("coin", COIN_SHEET, def);
+}
+
 fn tilemap(chunks: Vec<TileChunkDef>) -> Vec<ComponentDef> {
     vec![ComponentDef::TilemapLayer(TilemapLayerDef {
         tileset: AssetRef::new(TILESET),
@@ -829,6 +897,7 @@ fn wall_2d(scene: &mut Scene, name: &str, at: Vec2, size: Vec2) {
 fn platformer(pack: &mut Pack) {
     tileset(pack);
     sprites(pack, 0.0);
+    coin(pack);
 
     // rows start at the bottom, the top row of the ground is grass
     let cells = (CHUNK * CHUNK) as usize;
@@ -888,6 +957,25 @@ fn platformer(pack: &mut Pack) {
             dynamic(),
         ],
     );
+    // the coins turn out of step
+    for (index, x) in [-6.5, -5.0, -3.5].into_iter().enumerate() {
+        scene.add(
+            &format!("coin {index}"),
+            at_point(Vec3::new(x, 6.7, 1.0)),
+            vec![
+                ComponentDef::Sprite(SpriteDef {
+                    sheet: Some(AssetRef::new(COIN_SHEET)),
+                    frame: "coin_0".into(),
+                    ..SpriteDef::new("")
+                }),
+                ComponentDef::SpriteAnimator(mge_format::SpriteAnimatorDef {
+                    animation: "spin".into(),
+                    random_start: true,
+                    ..Default::default()
+                }),
+            ],
+        );
+    }
     for (index, x) in [3.0, 4.0, 5.0].into_iter().enumerate() {
         scene.add(
             &format!("box {index}"),
@@ -1011,6 +1099,8 @@ mod tests {
             let project = Project::open(&root).unwrap();
             assert_eq!(project.maps.len(), 1, "{template:?}");
             assert_eq!(project.maps[0].def.kind, template.kind(), "{template:?}");
+            let effects: Vec<&str> = project.effects.iter().map(|doc| doc.name.as_str()).collect();
+            assert_eq!(effects, STARTERS, "{template:?}");
             // a second project does not fit into the same folder
             assert!(create(template, &root).is_err());
         }

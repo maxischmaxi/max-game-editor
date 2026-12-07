@@ -839,8 +839,10 @@ fn dress_camera(
     let active = editor.staging();
     for (entity, mut camera, lit) in &mut cameras {
         let dressed = matches!(camera.clear_color, ClearColorConfig::Custom(_));
-        if active && !dressed {
-            camera.clear_color = ClearColorConfig::Custom(STAGE_COLOR);
+        let wanted = crate::vfx_stage::backdrop(&editor).unwrap_or(STAGE_COLOR);
+        let fits = matches!(camera.clear_color, ClearColorConfig::Custom(color) if color == wanted);
+        if active && !fits {
+            camera.clear_color = ClearColorConfig::Custom(wanted);
         } else if !active && dressed {
             camera.clear_color = ClearColorConfig::Default;
         }

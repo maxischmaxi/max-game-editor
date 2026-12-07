@@ -98,6 +98,10 @@ fn confirm(mut canvases: Query<(&mut Canvas, &mut EguiContext)>, mut editor: Res
         Doomed::Prefab(_) => "Its file is removed from the project.",
         Doomed::Table(_) => "Its file is removed, games that read it find nothing.",
         Doomed::Interface(_) => "Its file is removed, games that show it show nothing.",
+        Doomed::Effect(_) => "Its file is removed, emitters that play it show nothing.",
+        Doomed::Sheet(_) => "Its file is removed, sprites that use it show nothing.",
+        Doomed::Text(_) => "Its file is removed, what shows its keys shows them in brackets.",
+        Doomed::Cue(_) => "Its file is removed, whatever plays it stays silent.",
         Doomed::File(_) => "The file is removed from the project folder.",
         Doomed::Paths(_) => "Their files are removed from the project folder.",
     };

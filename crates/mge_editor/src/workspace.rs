@@ -20,10 +20,14 @@ pub enum Workspace {
     Data,
     /// The interfaces of the game, shown the way the game shows them.
     Ui,
+    /// One particle effect on an empty stage.
+    Vfx,
+    /// The frames and animations of one sprite sheet.
+    Sprites,
 }
 
 impl Workspace {
-    pub const ALL: [Workspace; 7] = [
+    pub const ALL: [Workspace; 9] = [
         Workspace::Scene,
         Workspace::Terraform,
         Workspace::Collider,
@@ -31,6 +35,8 @@ impl Workspace {
         Workspace::Animation,
         Workspace::Data,
         Workspace::Ui,
+        Workspace::Vfx,
+        Workspace::Sprites,
     ];
 
     pub fn label(self) -> &'static str {
@@ -42,6 +48,8 @@ impl Workspace {
             Workspace::Animation => "Animation",
             Workspace::Data => "Data",
             Workspace::Ui => "UI",
+            Workspace::Vfx => "VFX",
+            Workspace::Sprites => "Sprites",
         }
     }
 
@@ -54,6 +62,8 @@ impl Workspace {
             Workspace::Animation => "animation",
             Workspace::Data => "data",
             Workspace::Ui => "ui",
+            Workspace::Vfx => "vfx",
+            Workspace::Sprites => "sprites",
         }
     }
 

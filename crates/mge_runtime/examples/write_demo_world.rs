@@ -199,6 +199,8 @@ fn island() -> (MapDef, Vec<(AssetRef, TerrainTile)>) {
         entities: vec![sun],
         terrain: Some(terrain),
         sky: Some(sky(SkyPreset::Aurora, EntityId(1), 16.0)),
+        nav: Default::default(),
+        sea: None,
     };
     (map, tiles)
 }
@@ -381,6 +383,8 @@ fn level() -> MapDef {
             clouds: Some(CloudsDef::default()),
             ..sky(SkyPreset::MilkyWay, EntityId(2), 15.0)
         }),
+        nav: Default::default(),
+        sea: None,
     }
 }
 
@@ -392,6 +396,7 @@ fn sprite(image: &str, size: f32) -> ComponentDef {
         flip_x: false,
         flip_y: false,
         material: None,
+        ..SpriteDef::new("")
     })
 }
 
@@ -553,6 +558,8 @@ fn level_2d() -> MapDef {
         entities,
         terrain: None,
         sky: None,
+        nav: Default::default(),
+        sea: None,
     }
 }
 
@@ -649,6 +656,8 @@ fn main() {
         documents: Vec::new(),
         default_map: Some("level".into()),
         collision_layers: vec!["default".into()],
+        languages: vec!["en".into()],
+        fallback_fonts: Vec::new(),
     };
     write(&root, "demo.world.ron", world.to_ron());
     write(&root, "maps/level.map.ron", level().to_ron());

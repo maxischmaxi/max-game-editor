@@ -463,10 +463,34 @@ pub fn from_reflect(value: &dyn PartialReflect) -> Option<PropertyValue> {
     }
 }
 
+/// The input actions of the game, also when it has no components.
+fn actions(world: &World) -> Vec<mge_format::ActionSchema> {
+    use crate::input::{Actions, Device};
+    let Some(actions) = world.get_resource::<Actions>() else {
+        return Vec::new();
+    };
+    let describe = |def: &crate::input::ActionDef| {
+        let (keyboard, keyboard_glyph) = actions.shown_as(def.name, Device::KeyboardMouse);
+        let (gamepad, gamepad_glyph) = actions.shown_as(def.name, Device::Gamepad);
+        mge_format::ActionSchema {
+            name: def.name.to_owned(),
+            label: def.label.to_owned(),
+            keyboard,
+            gamepad,
+            keyboard_glyph,
+            gamepad_glyph,
+        }
+    };
+    actions.defs().map(describe).collect()
+}
+
 /// Everything the game registered, as the editor reads it.
 pub fn schema(world: &World) -> SchemaDef {
     let registry = world.resource::<AppTypeRegistry>().read();
-    let mut schema = SchemaDef::default();
+    let mut schema = SchemaDef {
+        actions: actions(world),
+        ..default()
+    };
     let Some(components) = world.get_resource::<GameComponents>() else {
         return schema;
     };

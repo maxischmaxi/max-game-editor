@@ -149,6 +149,10 @@ fn match_map_kind(
             commands.spawn((
                 Camera3d::default(),
                 ViewportCamera,
+                // water reads how deep it is
+                mge_runtime::water::WantsDepthPrepass,
+                // other cameras bake and draw overlays, they do not hear
+                mge_runtime::audio::AudioListener,
                 GraphicsCamera,
                 TransformGizmoCamera,
                 OrbitCamera {
@@ -451,6 +455,7 @@ fn orbit(
             let frame = match editor.workspace {
                 Workspace::Lod => editor.lod.frame(),
                 Workspace::Animation => editor.anim.frame(),
+                Workspace::Vfx => editor.vfx.frame(),
                 _ => editor.collider.frame(),
             };
             if let Some((center, size)) = frame {

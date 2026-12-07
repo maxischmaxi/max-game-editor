@@ -11,8 +11,10 @@ use std::{
     process::{Command, ExitStatus, Stdio},
     sync::{
         Mutex,
+        atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, channel},
     },
+    time::Duration,
 };
 
 use bevy::prelude::*;
@@ -30,6 +32,233 @@ pub struct GameConfig {
     pub build: String,
     /// Program the build produces, relative to `folder` or absolute.
     pub program: String,
+    /// The name the game saves under, empty for the name of its package.
+    pub game_name: String,
+    /// How the game is built for players.
+    pub package: BuildConfig,
+    pub steam: SteamConfig,
+}
+
+/// The game on Steam. Passwords are never kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SteamConfig {
+    /// 0 for a game that is not on Steam, 480 is the test app of Valve.
+    pub app_id: u32,
+    pub depot_linux: u32,
+    pub depot_windows: u32,
+    /// The branch uploads go to.
+    pub branch: String,
+    /// The account that uploads.
+    pub user: String,
+}
+
+impl Default for SteamConfig {
+    fn default() -> Self {
+        Self {
+            app_id: 0,
+            depot_linux: 0,
+            depot_windows: 0,
+            branch: "beta".to_owned(),
+            user: String::new(),
+        }
+    }
+}
+
+/// What the program of a target is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TargetKind {
+    /// A program that is started.
+    #[default]
+    Native,
+    /// A page for a browser.
+    Web,
+}
+
+/// One platform a game is built for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BuildTarget {
+    /// Ends up in the name of the folder and the archive.
+    pub name: String,
+    pub enabled: bool,
+    /// Run in the game crate, without a shell.
+    pub command: String,
+    /// The program the command produces, relative to the game crate.
+    pub binary: String,
+    pub kind: TargetKind,
+}
+
+impl Default for BuildTarget {
+    fn default() -> Self {
+        Self {
+            name: "target".to_owned(),
+            enabled: true,
+            command: "cargo build --release".to_owned(),
+            binary: String::new(),
+            kind: TargetKind::Native,
+        }
+    }
+}
+
+impl BuildTarget {
+    /// A page for browsers. Off until somebody wants one, it needs tools
+    /// the other targets do not.
+    pub fn web(package: &str, dev_by_default: bool) -> Self {
+        let plain = if dev_by_default {
+            " --no-default-features"
+        } else {
+            ""
+        };
+        Self {
+            name: "web".to_owned(),
+            enabled: false,
+            command: format!("cargo build --profile {WEB_PROFILE}{plain} --target {WEB_TARGET}"),
+            binary: format!("target/{WEB_TARGET}/{WEB_PROFILE}/{package}.wasm"),
+            kind: TargetKind::Web,
+        }
+    }
+
+    /// The page target of the crate in `folder`.
+    pub fn web_of_crate(folder: &Path, name: &str) -> Self {
+        let manifest = fs::read_to_string(folder.join("Cargo.toml")).unwrap_or_default();
+        let package = package_name(&manifest).unwrap_or_else(|| name.to_owned());
+        Self::web(&package, dev_by_default(&manifest))
+    }
+}
+
+/// How a game is built into folders that can be given away.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BuildConfig {
+    /// Name of the folders and archives, empty until the game crate is known.
+    pub name: String,
+    /// Written to `data/version.txt` and into the names of the archives.
+    pub version: String,
+    pub targets: Vec<BuildTarget>,
+    /// Also writes an archive of every folder.
+    pub zip: bool,
+    /// Folder of the builds, relative to the game crate.
+    pub output: String,
+    /// More files or folders: from, relative to the game crate, and to, relative to a build.
+    pub extra: Vec<(String, String)>,
+}
+
+impl Default for BuildConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            version: "0.1.0".to_owned(),
+            targets: Vec::new(),
+            zip: true,
+            output: "dist".to_owned(),
+            extra: Vec::new(),
+        }
+    }
+}
+
+/// The target of windows builds.
+pub const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
+/// The target of builds for browsers.
+pub const WEB_TARGET: &str = "wasm32-unknown-unknown";
+/// The profile pages are built with, small before fast.
+pub const WEB_PROFILE: &str = "wasm-release";
+
+impl BuildConfig {
+    /// What a crate with this package name is built with. `dev_by_default` says its
+    /// development feature is on unless a build turns the default features off.
+    pub fn defaults(package: &str, dev_by_default: bool) -> Self {
+        let plain = if dev_by_default {
+            " --no-default-features"
+        } else {
+            ""
+        };
+        Self {
+            name: package.to_owned(),
+            targets: vec![
+                BuildTarget {
+                    name: "linux".to_owned(),
+                    enabled: true,
+                    command: format!("cargo build --release{plain}"),
+                    binary: format!("target/release/{package}"),
+                    kind: TargetKind::Native,
+                },
+                BuildTarget {
+                    name: "windows".to_owned(),
+                    enabled: true,
+                    command: format!("cargo xwin build --release{plain} --target {WINDOWS_TARGET}"),
+                    binary: format!("target/{WINDOWS_TARGET}/release/{package}.exe"),
+                    kind: TargetKind::Native,
+                },
+                BuildTarget::web(package, dev_by_default),
+            ],
+            ..Self::default()
+        }
+    }
+
+    /// The defaults of the crate in `folder`. Files next to its code are shipped with it.
+    pub fn of_crate(folder: &Path) -> Option<Self> {
+        let manifest = fs::read_to_string(folder.join("Cargo.toml")).ok()?;
+        let mut config = Self::defaults(&package_name(&manifest)?, dev_by_default(&manifest));
+        if folder.join("assets").is_dir() {
+            config.extra.push(("assets".to_owned(), "assets".to_owned()));
+        }
+        Some(config)
+    }
+
+    /// Fills in what is still empty once the game crate is known.
+    pub fn settle(&mut self, folder: &Path) {
+        if !self.name.is_empty() && !self.targets.is_empty() {
+            return;
+        }
+        let Some(defaults) = Self::of_crate(folder) else {
+            return;
+        };
+        if self.name.is_empty() {
+            self.name = defaults.name;
+        }
+        if self.targets.is_empty() {
+            self.targets = defaults.targets;
+            if self.extra.is_empty() {
+                self.extra = defaults.extra;
+            }
+        }
+    }
+}
+
+/// Whether the default features of a manifest hold the feature `dev`.
+pub fn dev_by_default(manifest: &str) -> bool {
+    let mut inside = false;
+    for line in manifest.lines().map(str::trim) {
+        if line.starts_with('[') {
+            inside = line == "[features]";
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=')
+            && inside
+            && key.trim() == "default"
+        {
+            let value = value.split('#').next().unwrap_or_default();
+            return value
+                .split(['[', ']', ','])
+                .any(|feature| feature.trim().trim_matches(['"', '\'']) == "dev");
+        }
+    }
+    false
+}
+
+impl GameConfig {
+    /// Where the game keeps its saves, as `mge_save` lays them out.
+    pub fn save_folder(&self) -> Option<PathBuf> {
+        let name = match self.game_name.trim() {
+            "" => {
+                let manifest = fs::read_to_string(self.folder.join("Cargo.toml")).ok()?;
+                package_name(&manifest)?
+            }
+            name => name.to_owned(),
+        };
+        Some(mge_save::file::data_dir("", &name)?.join("saves"))
+    }
 }
 
 impl Default for GameConfig {
@@ -38,6 +267,9 @@ impl Default for GameConfig {
             folder: PathBuf::new(),
             build: "cargo build".to_owned(),
             program: String::new(),
+            game_name: String::new(),
+            package: BuildConfig::default(),
+            steam: SteamConfig::default(),
         }
     }
 }
@@ -107,7 +339,7 @@ pub fn detect(folder: &Path) -> Option<String> {
 }
 
 /// `name` of the `[package]` table of a manifest.
-fn package_name(manifest: &str) -> Option<String> {
+pub fn package_name(manifest: &str) -> Option<String> {
     let mut inside = false;
     for line in manifest.lines().map(str::trim) {
         if line.starts_with('[') {
@@ -127,7 +359,7 @@ fn package_name(manifest: &str) -> Option<String> {
 }
 
 /// Splits a command at whitespace, double quotes keep a part together.
-fn split(command: &str) -> Vec<String> {
+pub fn split(command: &str) -> Vec<String> {
     let (mut parts, mut part) = (Vec::new(), String::new());
     let (mut quoted, mut begun) = (false, false);
     for letter in command.chars() {
@@ -167,13 +399,43 @@ pub fn run(
     folder: &Path,
     command: &str,
     env: &[(&str, &str)],
+    line: impl FnMut(Line) + Send,
+) -> std::io::Result<ExitStatus> {
+    run_until(folder, command, env, &AtomicBool::new(false), line)
+}
+
+/// Ends a command with everything it started.
+fn kill_all(id: u32) {
+    #[cfg(unix)]
+    let ended = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{id}")])
+        .status();
+    #[cfg(not(unix))]
+    let ended = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &id.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = ended;
+}
+
+/// Like [`run`], and ends the command with all it started once `cancel` is set.
+pub fn run_until(
+    folder: &Path,
+    command: &str,
+    env: &[(&str, &str)],
+    cancel: &AtomicBool,
     mut line: impl FnMut(Line) + Send,
 ) -> std::io::Result<ExitStatus> {
     let parts = split(command);
     let Some((program, arguments)) = parts.split_first() else {
         return Err(std::io::Error::other("the command is empty"));
     };
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    // a group of its own, so cargo ends together with its compilers
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = command
         .args(arguments)
         .current_dir(folder)
         .envs(env.iter().copied())
@@ -204,9 +466,22 @@ pub fn run(
     read(child.stderr.take().map(|out| Box::new(out) as _), true);
     // ends when both readers are through
     drop(sender);
-    for text in lines {
-        line(text);
-    }
+    let (id, over) = (child.id(), AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !over.load(Ordering::Relaxed) {
+                if cancel.load(Ordering::Relaxed) {
+                    kill_all(id);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        for text in lines {
+            line(text);
+        }
+        over.store(true, Ordering::Relaxed);
+    });
     child.wait()
 }
 
@@ -339,6 +614,24 @@ mod tests {
     }
 
     #[test]
+    fn the_save_folder_follows_the_name_of_the_game() {
+        let dir = scratch("saves");
+        fs::write(dir.join("Cargo.toml"), "[package]\nname = \"clicker\"\n").unwrap();
+        let mut config = GameConfig {
+            folder: dir,
+            ..Default::default()
+        };
+        let folder = config.save_folder().unwrap();
+        assert!(folder.ends_with("saves"));
+        assert!(folder.to_string_lossy().contains("clicker"));
+        config.game_name = "other".to_owned();
+        assert!(config.save_folder().unwrap().to_string_lossy().contains("other"));
+        config.folder = PathBuf::from("/nowhere");
+        config.game_name.clear();
+        assert_eq!(config.save_folder(), None);
+    }
+
+    #[test]
     fn game_configs_survive_a_round_trip() {
         let dir = scratch("round_trip");
         let file = dir.join("game");
@@ -347,6 +640,14 @@ mod tests {
             folder: PathBuf::from("/code/my game"),
             build: "cargo build --features dev".to_owned(),
             program: "target/debug/my-game".to_owned(),
+            game_name: "my-game".to_owned(),
+            package: BuildConfig::defaults("my-game", true),
+            steam: SteamConfig {
+                app_id: 480,
+                depot_linux: 481,
+                user: "builder".to_owned(),
+                ..SteamConfig::default()
+            },
         };
         all.set(Path::new("/worlds/a"), config.clone());
         all.set(Path::new("/worlds/b"), GameConfig::default());
@@ -378,6 +679,79 @@ mod tests {
         let all = GameConfigs::read(&dir.join("game"));
         assert_eq!(all.get(Path::new("/worlds/a")), None);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn old_play_files_still_load() {
+        let dir = scratch("old");
+        let file = dir.join("game");
+        let old = r#"{"/worlds/a": (folder: "/code/a", build: "cargo build", program: "target/debug/a", game_name: "")}"#;
+        fs::write(&file, old).unwrap();
+        let read = GameConfigs::read(&file);
+        let config = read.get(Path::new("/worlds/a")).unwrap();
+        assert_eq!(config.program, "target/debug/a");
+        assert_eq!(config.package, BuildConfig::default());
+        assert!(config.package.zip);
+        assert_eq!(config.package.output, "dist");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn defaults_come_from_the_package_name() {
+        let config = BuildConfig::defaults("my-game", false);
+        assert_eq!(config.name, "my-game");
+        assert_eq!(config.version, "0.1.0");
+        let names: Vec<&str> = config.targets.iter().map(|target| target.name.as_str()).collect();
+        assert_eq!(names, ["linux", "windows", "web"]);
+        let web = &config.targets[2];
+        assert!(!web.enabled && web.kind == TargetKind::Web);
+        assert_eq!(
+            web.binary,
+            "target/wasm32-unknown-unknown/wasm-release/my-game.wasm"
+        );
+        assert_eq!(config.targets[0].command, "cargo build --release");
+        assert_eq!(config.targets[0].binary, "target/release/my-game");
+        assert_eq!(
+            config.targets[1].binary,
+            "target/x86_64-pc-windows-msvc/release/my-game.exe"
+        );
+
+        let dir = scratch("defaults");
+        let manifest = "[package]\nname = \"clicker\"\n\n[features]\ndefault = [\"dev\"]\ndev = []\n";
+        fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+        fs::create_dir_all(dir.join("assets")).unwrap();
+        let mut config = BuildConfig::default();
+        config.settle(&dir);
+        assert_eq!(config.name, "clicker");
+        assert_eq!(
+            config.targets[0].command,
+            "cargo build --release --no-default-features"
+        );
+        assert_eq!(config.extra, [("assets".to_owned(), "assets".to_owned())]);
+        // what somebody set up stays
+        config.targets.truncate(1);
+        config.name = "other".to_owned();
+        config.settle(&dir);
+        assert_eq!((config.name.as_str(), config.targets.len()), ("other", 1));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_command_ends() {
+        let dir = scratch("cancel");
+        let cancel = AtomicBool::new(false);
+        let started = std::time::Instant::now();
+        let status = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                cancel.store(true, Ordering::Relaxed);
+            });
+            run_until(&dir, "sleep 30", &[], &cancel, |_| {}).unwrap()
+        });
+        assert!(!status.success());
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

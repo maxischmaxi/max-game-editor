@@ -13,7 +13,7 @@ use std::{
 
 use bevy::math::{IVec2, Vec3};
 use mge_format::{
-    AnimClipDef, AnimatorDef, AssetRef, ColliderAssetDef, ComponentDef, CustomMaterialDef,
+    AnimClipDef, AnimatorDef, AssetRef, ColliderAssetDef, ComponentDef, CueDef, CustomMaterialDef, EffectDef, SpriteSheetDef, TextDef,
     Document, EntityDef, EntityId, LightDef, LightKind, LodAssetDef, LodMeshesDef, LodPartMesh, LodSource,
     MapDef, MapKind, MaterialDef, NamedRef, PrefabDef, References, Rgba, RigDef, SchemaDef,
     ShaderParam, ColumnDef, ColumnKind, TableDef, TableProblem, UiDef, UiLayoutDef, UiNodeDef, UiSize,
@@ -57,6 +57,39 @@ pub fn is_table(file: &str) -> bool {
 
 /// Ending of an interface.
 pub const UI_EXTENSION: &str = ".ui.ron";
+/// Ending of a sound cue.
+pub const CUE_EXTENSION: &str = ".cue.ron";
+/// Sound files the audio backend reads.
+pub const SOUND_EXTENSIONS: [&str; 2] = ["ogg", "wav"];
+
+/// Ending of a sprite sheet.
+pub const SHEET_EXTENSION: &str = ".sheet.ron";
+
+pub fn is_sheet(file: &str) -> bool {
+    file.ends_with(SHEET_EXTENSION)
+}
+
+/// Ending of a particle effect.
+pub const EFFECT_EXTENSION: &str = ".vfx.ron";
+
+pub fn is_effect(file: &str) -> bool {
+    file.ends_with(EFFECT_EXTENSION)
+}
+
+/// Ending of a table of texts.
+pub const TEXT_EXTENSION: &str = ".text.ron";
+
+pub fn is_text(file: &str) -> bool {
+    file.ends_with(TEXT_EXTENSION)
+}
+
+pub fn is_cue(file: &str) -> bool {
+    file.ends_with(CUE_EXTENSION)
+}
+
+pub fn is_sound(file: &str) -> bool {
+    has_extension(file, &SOUND_EXTENSIONS)
+}
 
 pub fn is_ui(file: &str) -> bool {
     file.ends_with(UI_EXTENSION)
@@ -78,6 +111,7 @@ pub struct AssetKinds {
     pub shaders: Arc<Vec<String>>,
     pub animators: Arc<Vec<String>>,
     pub clips: Arc<Vec<String>>,
+    pub sounds: Arc<Vec<String>>,
 }
 
 impl AssetKinds {
@@ -96,6 +130,7 @@ impl AssetKinds {
             shaders: pick(&SHADER_EXTENSIONS),
             animators: named(is_animator),
             clips: named(is_clip),
+            sounds: pick(&SOUND_EXTENSIONS),
         }
     }
 }
@@ -156,6 +191,10 @@ pub fn split_file_name(base: &str) -> (&str, &str) {
         ANIMATOR_EXTENSION,
         TABLE_EXTENSION,
         UI_EXTENSION,
+        CUE_EXTENSION,
+        EFFECT_EXTENSION,
+        SHEET_EXTENSION,
+        TEXT_EXTENSION,
     ] {
         if let Some(stem) = base.strip_suffix(extension) {
             return (stem, &extension[1..]);
@@ -215,6 +254,305 @@ impl TableDoc {
         self.redo.clear();
     }
 
+    pub fn touch(&mut self) {
+        self.dirty = true;
+        self.revision += 1;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(before) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.def, before));
+            self.edited = None;
+            self.touch();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(after) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.def, after));
+            self.edited = None;
+            self.touch();
+        }
+    }
+}
+
+/// A sound cue of the world, read with the project.
+pub struct CueDoc {
+    pub name: String,
+    pub path: AssetRef,
+    pub def: CueDef,
+    pub dirty: bool,
+    undo: Vec<CueDef>,
+    redo: Vec<CueDef>,
+    edited: Option<Instant>,
+}
+
+impl CueDoc {
+    pub fn new(name: String, path: AssetRef, def: CueDef) -> Self {
+        Self {
+            name,
+            path,
+            def,
+            dirty: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            edited: None,
+        }
+    }
+
+    /// Remembers the state before a change. Changes in quick succession
+    /// form one undo step when `coalesce` is set.
+    pub fn checkpoint(&mut self, coalesce: bool) {
+        let now = Instant::now();
+        let joins = coalesce
+            && self
+                .edited
+                .is_some_and(|edited| now.duration_since(edited) < crate::history::COALESCE_WINDOW);
+        self.edited = Some(now);
+        if joins && !self.undo.is_empty() {
+            return;
+        }
+        self.undo.push(self.def.clone());
+        if self.undo.len() > UI_UNDO {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(before) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.def, before));
+            self.edited = None;
+            self.dirty = true;
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(after) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.def, after));
+            self.edited = None;
+            self.dirty = true;
+        }
+    }
+}
+
+/// A particle effect of the world, read with the project.
+pub struct EffectDoc {
+    pub name: String,
+    pub path: AssetRef,
+    pub def: EffectDef,
+    pub dirty: bool,
+    /// Goes up with every change, the stage follows it.
+    pub revision: u64,
+    undo: Vec<EffectDef>,
+    redo: Vec<EffectDef>,
+    edited: Option<Instant>,
+}
+
+impl EffectDoc {
+    pub fn new(name: String, path: AssetRef, def: EffectDef) -> Self {
+        Self {
+            name,
+            path,
+            def,
+            dirty: false,
+            revision: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            edited: None,
+        }
+    }
+
+    /// Remembers the state before a change. Changes in quick succession
+    /// form one undo step when `coalesce` is set.
+    pub fn checkpoint(&mut self, coalesce: bool) {
+        let now = Instant::now();
+        let joins = coalesce
+            && self
+                .edited
+                .is_some_and(|edited| now.duration_since(edited) < crate::history::COALESCE_WINDOW);
+        self.edited = Some(now);
+        if joins && !self.undo.is_empty() {
+            return;
+        }
+        self.undo.push(self.def.clone());
+        if self.undo.len() > UI_UNDO {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    /// Marks the effect changed.
+    pub fn touch(&mut self) {
+        self.dirty = true;
+        self.revision += 1;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(before) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.def, before));
+            self.edited = None;
+            self.touch();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(after) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.def, after));
+            self.edited = None;
+            self.touch();
+        }
+    }
+}
+
+/// A sprite sheet of the world, read with the project.
+pub struct SheetDoc {
+    pub name: String,
+    pub path: AssetRef,
+    pub def: SpriteSheetDef,
+    pub dirty: bool,
+    /// Goes up with every change.
+    pub revision: u64,
+    undo: Vec<SpriteSheetDef>,
+    redo: Vec<SpriteSheetDef>,
+    edited: Option<Instant>,
+}
+
+impl SheetDoc {
+    pub fn new(name: String, path: AssetRef, def: SpriteSheetDef) -> Self {
+        Self {
+            name,
+            path,
+            def,
+            dirty: false,
+            revision: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            edited: None,
+        }
+    }
+
+    /// Remembers the state before a change. Changes in quick succession
+    /// form one undo step when `coalesce` is set.
+    pub fn checkpoint(&mut self, coalesce: bool) {
+        let now = Instant::now();
+        let joins = coalesce
+            && self
+                .edited
+                .is_some_and(|edited| now.duration_since(edited) < crate::history::COALESCE_WINDOW);
+        self.edited = Some(now);
+        if joins && !self.undo.is_empty() {
+            return;
+        }
+        self.undo.push(self.def.clone());
+        if self.undo.len() > UI_UNDO {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    /// Marks the sheet changed.
+    pub fn touch(&mut self) {
+        self.dirty = true;
+        self.revision += 1;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(before) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.def, before));
+            self.edited = None;
+            self.touch();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(after) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.def, after));
+            self.edited = None;
+            self.touch();
+        }
+    }
+}
+
+/// A table of texts of the world, read with the project.
+pub struct TextDoc {
+    pub name: String,
+    pub path: AssetRef,
+    pub def: TextDef,
+    pub dirty: bool,
+    /// Goes up with every change, the key index follows it.
+    pub revision: u64,
+    undo: Vec<TextDef>,
+    redo: Vec<TextDef>,
+    edited: Option<Instant>,
+}
+
+impl TextDoc {
+    pub fn new(name: String, path: AssetRef, def: TextDef) -> Self {
+        Self {
+            name,
+            path,
+            def,
+            dirty: false,
+            revision: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            edited: None,
+        }
+    }
+
+    /// Remembers the state before a change. Changes in quick succession
+    /// form one undo step when `coalesce` is set.
+    pub fn checkpoint(&mut self, coalesce: bool) {
+        let now = Instant::now();
+        let joins = coalesce
+            && self
+                .edited
+                .is_some_and(|edited| now.duration_since(edited) < crate::history::COALESCE_WINDOW);
+        self.edited = Some(now);
+        if joins && !self.undo.is_empty() {
+            return;
+        }
+        self.undo.push(self.def.clone());
+        if self.undo.len() > UI_UNDO {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    /// Marks the texts changed.
     pub fn touch(&mut self) {
         self.dirty = true;
         self.revision += 1;
@@ -955,6 +1293,14 @@ pub struct Project {
     pub tables: Vec<TableDoc>,
     /// The interfaces the world lists.
     pub interfaces: Vec<UiDoc>,
+    /// The sound cues the world lists.
+    pub cues: Vec<CueDoc>,
+    /// The particle effects the world lists.
+    pub effects: Vec<EffectDoc>,
+    /// The sprite sheets the world lists.
+    pub sheets: Vec<SheetDoc>,
+    /// The tables of texts the world lists.
+    pub texts: Vec<TextDoc>,
     /// Animation clips that were opened.
     pub clips: Vec<ClipDoc>,
     /// Animators that were opened.
@@ -971,7 +1317,7 @@ pub struct Project {
     pub meta: HashMap<String, FileMeta>,
     /// A scan a thread is working on.
     /// The texts each map and prefab holds, by revision. Filled when a file is deleted.
-    texts: HashMap<u64, HashSet<String>>,
+    quoted: HashMap<u64, HashSet<String>>,
     scan: Option<Job<Scan>>,
     /// Whether the files changed since that scan began.
     rescan: bool,
@@ -1089,6 +1435,38 @@ impl Project {
             let def = UiDef::decode(&fs::read(root.join(entry.path.as_str()))?)?;
             interfaces.push(UiDoc::new(entry.name.clone(), entry.path.clone(), def));
         }
+        let mut cues = Vec::new();
+        for entry in &world.documents {
+            if !is_cue(entry.path.as_str()) {
+                continue;
+            }
+            let def = CueDef::decode(&fs::read(root.join(entry.path.as_str()))?)?;
+            cues.push(CueDoc::new(entry.name.clone(), entry.path.clone(), def));
+        }
+        let mut effects = Vec::new();
+        for entry in &world.documents {
+            if !is_effect(entry.path.as_str()) {
+                continue;
+            }
+            let def = EffectDef::decode(&fs::read(root.join(entry.path.as_str()))?)?;
+            effects.push(EffectDoc::new(entry.name.clone(), entry.path.clone(), def));
+        }
+        let mut sheets = Vec::new();
+        for entry in &world.documents {
+            if !is_sheet(entry.path.as_str()) {
+                continue;
+            }
+            let def = SpriteSheetDef::decode(&fs::read(root.join(entry.path.as_str()))?)?;
+            sheets.push(SheetDoc::new(entry.name.clone(), entry.path.clone(), def));
+        }
+        let mut texts = Vec::new();
+        for entry in &world.documents {
+            if !is_text(entry.path.as_str()) {
+                continue;
+            }
+            let def = TextDef::decode(&fs::read(root.join(entry.path.as_str()))?)?;
+            texts.push(TextDoc::new(entry.name.clone(), entry.path.clone(), def));
+        }
         let mut project = Self {
             root,
             world_file,
@@ -1100,6 +1478,10 @@ impl Project {
             lods: Vec::new(),
             tables,
             interfaces,
+            cues,
+            effects,
+            sheets,
+            texts,
             clips: Vec::new(),
             animators: Vec::new(),
             rigs: Vec::new(),
@@ -1107,7 +1489,7 @@ impl Project {
             kinds: AssetKinds::default(),
             schema: None,
             meta: HashMap::new(),
-            texts: HashMap::new(),
+            quoted: HashMap::new(),
             scan: None,
             rescan: false,
             saving: None,
@@ -1159,6 +1541,10 @@ impl Project {
             lods: Vec::new(),
             tables: Vec::new(),
             interfaces: Vec::new(),
+            cues: Vec::new(),
+            effects: Vec::new(),
+            sheets: Vec::new(),
+            texts: Vec::new(),
             clips: Vec::new(),
             animators: Vec::new(),
             rigs: Vec::new(),
@@ -1166,7 +1552,7 @@ impl Project {
             kinds: AssetKinds::default(),
             schema: None,
             meta: HashMap::new(),
-            texts: HashMap::new(),
+            quoted: HashMap::new(),
             scan: None,
             rescan: false,
             saving: None,
@@ -1475,6 +1861,304 @@ impl Project {
         Ok(())
     }
 
+    /// Place of the sound cue called `name`.
+    pub fn cue(&self, name: &str) -> Option<usize> {
+        self.cues.iter().position(|doc| doc.name == name)
+    }
+
+    /// The cue stored in this file.
+    pub fn cue_at(&self, path: &AssetRef) -> Option<usize> {
+        self.cues.iter().position(|doc| doc.path == *path)
+    }
+
+    /// A name no cue has yet, `base` or `base` with a number.
+    pub fn free_cue_name(&self, base: &str) -> String {
+        std::iter::once(base.to_owned())
+            .chain((2..).map(|n| format!("{base}_{n}")))
+            .find(|name| self.cue(name).is_none())
+            .expect("a free cue name always exists")
+    }
+
+    /// Adds a sound cue that plays one of `files`, writes it and returns
+    /// its index.
+    pub fn add_cue(&mut self, name: &str, files: Vec<AssetRef>) -> Result<usize> {
+        self.settle_save();
+        check_name(name, "")?;
+        if self.cue(name).is_some() {
+            return Err(format!("a sound cue called {name} already exists").into());
+        }
+        let def = CueDef {
+            files,
+            ..Default::default()
+        };
+        let path = AssetRef::new(format!("audio/{name}{CUE_EXTENSION}"));
+        let doc = CueDoc::new(name.to_owned(), path.clone(), def);
+        write(&self.root.join(path.as_str()), &doc.def.to_ron()?)?;
+        self.world.documents.push(NamedRef {
+            name: name.to_owned(),
+            path,
+        });
+        // the manifest has to know the file right away
+        write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
+        self.cues.push(doc);
+        self.touch();
+        Ok(self.cues.len() - 1)
+    }
+
+    /// Deletes a sound cue. What plays it keeps pointing at it.
+    pub fn remove_cue(&mut self, index: usize) -> Result<()> {
+        self.settle_save();
+        let doc = self.cues.remove(index);
+        self.world.documents.retain(|entry| entry.path != doc.path);
+        write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
+        self.touch();
+        self.remove_file(&doc.path)
+    }
+
+    /// Renames a sound cue and its file, the sources that play it follow.
+    /// A game that plays it by name has to follow by hand.
+    pub fn rename_cue(&mut self, index: usize, name: &str) -> Result<()> {
+        self.settle_save();
+        check_name(name, "")?;
+        if self.cues[index].name == name {
+            return Ok(());
+        }
+        if self.cue(name).is_some() {
+            return Err(format!("a sound cue called {name} already exists").into());
+        }
+        let old = self.cues[index].path.clone();
+        let new = AssetRef::new(format!("audio/{name}{CUE_EXTENSION}"));
+        self.move_file(&old, &new)?;
+        for entry in &mut self.world.documents {
+            if entry.path == old {
+                entry.name = name.to_owned();
+                entry.path = new.clone();
+            }
+        }
+        self.cues[index].name = name.to_owned();
+        self.cues[index].path = new.clone();
+        self.touch();
+        self.redirect(&old, &new)
+    }
+
+    /// Place of the particle effect called `name`.
+    pub fn effect(&self, name: &str) -> Option<usize> {
+        self.effects.iter().position(|doc| doc.name == name)
+    }
+
+    /// The effect stored in this file.
+    pub fn effect_at(&self, path: &AssetRef) -> Option<usize> {
+        self.effects.iter().position(|doc| doc.path == *path)
+    }
+
+    /// A name no effect has yet, `base` or `base` with a number.
+    pub fn free_effect_name(&self, base: &str) -> String {
+        std::iter::once(base.to_owned())
+            .chain((2..).map(|n| format!("{base}_{n}")))
+            .find(|name| self.effect(name).is_none())
+            .expect("a free effect name always exists")
+    }
+
+    /// Adds a particle effect, writes it and returns its index.
+    pub fn add_effect(&mut self, name: &str, def: EffectDef) -> Result<usize> {
+        self.settle_save();
+        check_name(name, "")?;
+        if self.effect(name).is_some() {
+            return Err(format!("an effect called {name} already exists").into());
+        }
+        let path = AssetRef::new(format!("vfx/{name}{EFFECT_EXTENSION}"));
+        let doc = EffectDoc::new(name.to_owned(), path.clone(), def);
+        write(&self.root.join(path.as_str()), &doc.def.to_ron()?)?;
+        self.world.documents.push(NamedRef {
+            name: name.to_owned(),
+            path,
+        });
+        // the manifest has to know the file right away
+        write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
+        self.effects.push(doc);
+        self.touch();
+        Ok(self.effects.len() - 1)
+    }
+
+    /// Deletes a particle effect. What plays it keeps pointing at it.
+    pub fn remove_effect(&mut self, index: usize) -> Result<()> {
+        self.settle_save();
+        let doc = self.effects.remove(index);
+        self.world.documents.retain(|entry| entry.path != doc.path);
+        write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
+        self.touch();
+        self.remove_file(&doc.path)
+    }
+
+    /// Renames a particle effect and its file, the emitters that play it
+    /// follow. A game that plays it by name has to follow by hand.
+    pub fn rename_effect(&mut self, index: usize, name: &str) -> Result<()> {
+        self.settle_save();
+        check_name(name, "")?;
+        if self.effects[index].name == name {
+            return Ok(());
+        }
+        if self.effect(name).is_some() {
+            return Err(format!("an effect called {name} already exists").into());
+        }
+        let old = self.effects[index].path.clone();
+        let new = AssetRef::new(format!("vfx/{name}{EFFECT_EXTENSION}"));
+        self.move_file(&old, &new)?;
+        for entry in &mut self.world.documents {
+            if entry.path == old {
+                entry.name = name.to_owned();
+                entry.path = new.clone();
+            }
+        }
+        self.effects[index].name = name.to_owned();
+        self.effects[index].path = new.clone();
+        self.touch();
+        self.redirect(&old, &new)
+    }
+
+    /// Place of the sprite sheet called `name`.
+    pub fn sheet(&self, name: &str) -> Option<usize> {
+        self.sheets.iter().position(|doc| doc.name == name)
+    }
+
+    /// The sheet stored in this file.
+    pub fn sheet_at(&self, path: &AssetRef) -> Option<usize> {
+        self.sheets.iter().position(|doc| doc.path == *path)
+    }
+
+    /// A name no sheet has yet, `base` or `base` with a number.
+    pub fn free_sheet_name(&self, base: &str) -> String {
+        std::iter::once(base.to_owned())
+            .chain((2..).map(|n| format!("{base}_{n}")))
+            .find(|name| self.sheet(name).is_none())
+            .expect("a free sheet name always exists")
+    }
+
+    /// Adds a sprite sheet, writes it and returns its index.
+    pub fn add_sheet(&mut self, name: &str, def: SpriteSheetDef) -> Result<usize> {
+        self.settle_save();
+        check_name(name, "")?;
+        if self.sheet(name).is_some() {
+            return Err(format!("a sheet called {name} already exists").into());
+        }
+        let path = AssetRef::new(format!("sprites/{name}{SHEET_EXTENSION}"));
+        let doc = SheetDoc::new(name.to_owned(), path.clone(), def);
+        write(&self.root.join(path.as_str()), &doc.def.to_ron()?)?;
+        self.world.documents.push(NamedRef {
+            name: name.to_owned(),
+            path,
+        });
+        // the manifest has to know the file right away
+        write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
+        self.sheets.push(doc);
+        self.touch();
+        Ok(self.sheets.len() - 1)
+    }
+
+    /// Deletes a sprite sheet. Sprites that show it keep pointing at it.
+    pub fn remove_sheet(&mut self, index: usize) -> Result<()> {
+        self.settle_save();
+        let doc = self.sheets.remove(index);
+        self.world.documents.retain(|entry| entry.path != doc.path);
+        write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
+        self.touch();
+        self.remove_file(&doc.path)
+    }
+
+    /// Renames a sprite sheet and its file, the sprites that show it follow.
+    pub fn rename_sheet(&mut self, index: usize, name: &str) -> Result<()> {
+        self.settle_save();
+        check_name(name, "")?;
+        if self.sheets[index].name == name {
+            return Ok(());
+        }
+        if self.sheet(name).is_some() {
+            return Err(format!("a sheet called {name} already exists").into());
+        }
+        let old = self.sheets[index].path.clone();
+        let new = AssetRef::new(format!("sprites/{name}{SHEET_EXTENSION}"));
+        self.move_file(&old, &new)?;
+        for entry in &mut self.world.documents {
+            if entry.path == old {
+                entry.name = name.to_owned();
+                entry.path = new.clone();
+            }
+        }
+        self.sheets[index].name = name.to_owned();
+        self.sheets[index].path = new.clone();
+        self.touch();
+        self.redirect(&old, &new)
+    }
+
+    /// Place of the table of texts called `name`.
+    pub fn text(&self, name: &str) -> Option<usize> {
+        self.texts.iter().position(|doc| doc.name == name)
+    }
+
+    /// A name no table of texts has yet, `base` or `base` with a number.
+    pub fn free_text_name(&self, base: &str) -> String {
+        (std::iter::once(base.to_owned()).chain((2..).map(|n| format!("{base}_{n}"))))
+            .find(|name| self.text(name).is_none())
+            .expect("a free name always exists")
+    }
+
+    /// Adds a table of texts, writes it and returns its index.
+    pub fn add_text(&mut self, name: &str, def: TextDef) -> Result<usize> {
+        self.settle_save();
+        check_name(name, "")?;
+        if self.text(name).is_some() {
+            return Err(format!("texts called {name} already exist").into());
+        }
+        let path = AssetRef::new(format!("text/{name}{TEXT_EXTENSION}"));
+        let doc = TextDoc::new(name.to_owned(), path.clone(), def);
+        write(&self.root.join(path.as_str()), &doc.def.to_ron()?)?;
+        self.world.documents.push(NamedRef {
+            name: name.to_owned(),
+            path,
+        });
+        // the manifest has to know the file right away
+        write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
+        self.texts.push(doc);
+        self.touch();
+        Ok(self.texts.len() - 1)
+    }
+
+    /// Deletes a table of texts. What shows its keys shows them in brackets.
+    pub fn remove_text(&mut self, index: usize) -> Result<()> {
+        self.settle_save();
+        let doc = self.texts.remove(index);
+        self.world.documents.retain(|entry| entry.path != doc.path);
+        write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
+        self.touch();
+        self.remove_file(&doc.path)
+    }
+
+    /// Renames a table of texts and its file. Keys do not name their table,
+    /// so nothing else has to follow.
+    pub fn rename_text(&mut self, index: usize, name: &str) -> Result<()> {
+        self.settle_save();
+        check_name(name, "")?;
+        if self.texts[index].name == name {
+            return Ok(());
+        }
+        if self.text(name).is_some() {
+            return Err(format!("texts called {name} already exist").into());
+        }
+        let old = self.texts[index].path.clone();
+        let new = AssetRef::new(format!("text/{name}{TEXT_EXTENSION}"));
+        self.move_file(&old, &new)?;
+        for entry in &mut self.world.documents {
+            if entry.path == old {
+                entry.name = name.to_owned();
+                entry.path = new.clone();
+            }
+        }
+        self.texts[index].name = name.to_owned();
+        self.texts[index].path = new;
+        self.touch();
+        Ok(())
+    }
+
     /// Place of the interface called `name`.
     pub fn interface(&self, name: &str) -> Option<usize> {
         self.interfaces.iter().position(|doc| doc.name == name)
@@ -1660,7 +2344,7 @@ impl Project {
         self.settle_save();
         let quoted = format!("\"{file}\"");
         // deleting many files asks this once per file, the texts are kept between
-        let mut texts = std::mem::take(&mut self.texts);
+        let mut texts = std::mem::take(&mut self.quoted);
         texts.retain(|revision, _| {
             let mut docs = self.maps.iter().chain(&self.prefabs);
             docs.any(|doc| doc.revision == *revision)
@@ -1672,7 +2356,7 @@ impl Project {
                 Entry::Vacant(free) => match doc.def.to_ron() {
                     Ok(text) => free.insert(strings_of(&text)),
                     Err(error) => {
-                        self.texts = texts;
+                        self.quoted = texts;
                         return Err(error.into());
                     }
                 },
@@ -1682,7 +2366,7 @@ impl Project {
                 break;
             }
         }
-        self.texts = texts;
+        self.quoted = texts;
         if let Some(user) = user {
             return Err(format!("it is still used by {user}").into());
         }
@@ -1860,6 +2544,38 @@ impl Project {
                 }
             });
         }
+        for doc in &mut self.cues {
+            doc.def.visit_refs(&mut |reference| {
+                if reference == old {
+                    *reference = new.clone();
+                    doc.dirty = true;
+                }
+            });
+        }
+        for doc in &mut self.effects {
+            let mut changed = false;
+            doc.def.visit_refs(&mut |reference| {
+                if reference == old {
+                    *reference = new.clone();
+                    changed = true;
+                }
+            });
+            if changed {
+                doc.touch();
+            }
+        }
+        for doc in &mut self.sheets {
+            let mut changed = false;
+            doc.def.visit_refs(&mut |reference| {
+                if reference == old {
+                    *reference = new.clone();
+                    changed = true;
+                }
+            });
+            if changed {
+                doc.touch();
+            }
+        }
         for index in 0..self.materials.len() {
             let mut changed = false;
             self.materials[index].def.visit_refs(&mut |reference| {
@@ -1995,6 +2711,21 @@ impl Project {
                 *uses.entry(reference.0).or_insert(0) += 1;
             }
         }
+        for doc in &self.cues {
+            for reference in doc.def.refs() {
+                *uses.entry(reference.0).or_insert(0) += 1;
+            }
+        }
+        for doc in &self.effects {
+            for reference in doc.def.refs() {
+                *uses.entry(reference.0).or_insert(0) += 1;
+            }
+        }
+        for doc in &self.sheets {
+            for reference in doc.def.refs() {
+                *uses.entry(reference.0).or_insert(0) += 1;
+            }
+        }
         uses
     }
 
@@ -2108,6 +2839,10 @@ impl Project {
             || self.clips.iter().any(|doc| doc.dirty)
             || self.tables.iter().any(|doc| doc.dirty)
             || self.interfaces.iter().any(|doc| doc.dirty)
+            || self.cues.iter().any(|doc| doc.dirty)
+            || self.effects.iter().any(|doc| doc.dirty)
+            || self.sheets.iter().any(|doc| doc.dirty)
+            || self.texts.iter().any(|doc| doc.dirty)
             || self.animators.iter().any(|doc| doc.dirty)
             || self.rigs.iter().any(|doc| doc.dirty)
     }
@@ -2242,6 +2977,30 @@ impl Project {
                 keys.push(Key::Ui(doc.path.clone()));
             }
         }
+        for doc in &mut self.cues {
+            if std::mem::take(&mut doc.dirty) {
+                units.push(Unit::Cue(doc.path.clone(), doc.def.clone()));
+                keys.push(Key::Cue(doc.path.clone()));
+            }
+        }
+        for doc in &mut self.effects {
+            if std::mem::take(&mut doc.dirty) {
+                units.push(Unit::Effect(doc.path.clone(), doc.def.clone()));
+                keys.push(Key::Effect(doc.path.clone()));
+            }
+        }
+        for doc in &mut self.sheets {
+            if std::mem::take(&mut doc.dirty) {
+                units.push(Unit::Sheet(doc.path.clone(), doc.def.clone()));
+                keys.push(Key::Sheet(doc.path.clone()));
+            }
+        }
+        for doc in &mut self.texts {
+            if std::mem::take(&mut doc.dirty) {
+                units.push(Unit::Text(doc.path.clone(), doc.def.clone()));
+                keys.push(Key::Text(doc.path.clone()));
+            }
+        }
         for doc in &mut self.animators {
             if std::mem::take(&mut doc.dirty) {
                 units.push(Unit::Animator(doc.path.clone(), doc.def.clone()));
@@ -2308,6 +3067,10 @@ impl Project {
                 Key::Clip(path) => mark(&mut self.clips, &path, |d| (&d.path, &mut d.dirty)),
                 Key::Table(path) => mark(&mut self.tables, &path, |d| (&d.path, &mut d.dirty)),
                 Key::Ui(path) => mark(&mut self.interfaces, &path, |d| (&d.path, &mut d.dirty)),
+                Key::Cue(path) => mark(&mut self.cues, &path, |d| (&d.path, &mut d.dirty)),
+                Key::Effect(path) => mark(&mut self.effects, &path, |d| (&d.path, &mut d.dirty)),
+                Key::Sheet(path) => mark(&mut self.sheets, &path, |d| (&d.path, &mut d.dirty)),
+                Key::Text(path) => mark(&mut self.texts, &path, |d| (&d.path, &mut d.dirty)),
                 Key::Animator(path) => {
                     mark(&mut self.animators, &path, |d| (&d.path, &mut d.dirty))
                 }
@@ -2691,6 +3454,68 @@ mod tests {
         project.remove_interface(index).unwrap();
         assert!(project.world.documents.is_empty());
         assert!(!dir.join("ui/menu.ui.ron").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_effect_is_listed_in_the_world() {
+        use mge_format::{EffectDef, EmitterDef};
+
+        let dir = std::env::temp_dir().join(format!("mge_effect_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut project = Project::open(&dir).unwrap();
+        let def = EffectDef {
+            emitters: vec![EmitterDef::default()],
+        };
+        let index = project.add_effect("sparks", def.clone()).unwrap();
+        assert!(project.add_effect("sparks", def).is_err());
+        assert_eq!(project.world.documents.len(), 1);
+        assert_eq!(project.world.documents[0].name, "sparks");
+        assert!(dir.join("vfx/sparks.vfx.ron").is_file());
+
+        let reopened = Project::open(&dir).unwrap();
+        assert_eq!(reopened.world.documents, project.world.documents);
+        assert_eq!(reopened.effects[0].def, project.effects[index].def);
+
+        project.rename_effect(index, "embers").unwrap();
+        assert_eq!(project.world.documents[0].name, "embers");
+        assert!(dir.join("vfx/embers.vfx.ron").is_file());
+        assert!(!dir.join("vfx/sparks.vfx.ron").exists());
+        project.remove_effect(index).unwrap();
+        assert!(project.world.documents.is_empty());
+        assert!(!dir.join("vfx/embers.vfx.ron").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_cue_is_listed_in_the_world() {
+        let dir = std::env::temp_dir().join(format!("mge_cue_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut project = Project::open(&dir).unwrap();
+        let files = vec![AssetRef::new("assets/click.ogg")];
+        let index = project.add_cue("click", files.clone()).unwrap();
+        assert!(project.add_cue("click", Vec::new()).is_err());
+        assert_eq!(project.world.documents[0].name, "click");
+        assert!(dir.join("audio/click.cue.ron").is_file());
+
+        let reopened = Project::open(&dir).unwrap();
+        assert_eq!(reopened.world.documents, project.world.documents);
+        assert_eq!(reopened.cues[0].def.files, files);
+
+        // an edit can be taken back
+        let doc = &mut project.cues[index];
+        doc.checkpoint(false);
+        doc.def.volume = 0.5;
+        doc.undo();
+        assert_eq!(doc.def.volume, 1.0);
+
+        project.rename_cue(index, "tap").unwrap();
+        assert_eq!(project.world.documents[0].name, "tap");
+        assert!(dir.join("audio/tap.cue.ron").is_file());
+        assert!(!dir.join("audio/click.cue.ron").exists());
+        project.remove_cue(index).unwrap();
+        assert!(project.world.documents.is_empty());
+        assert!(!dir.join("audio/tap.cue.ron").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

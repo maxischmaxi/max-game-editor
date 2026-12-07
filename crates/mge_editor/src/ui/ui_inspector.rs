@@ -10,6 +10,7 @@ use mge_format::{
 
 use super::inspector::{color, drag, grid, pick, pick_required, row, vec2};
 use crate::state::Editor;
+use crate::text_edit::{self, KeyIndex};
 use crate::theme::{self, icon};
 use crate::ui_edit::{self, KINDS};
 
@@ -28,15 +29,22 @@ struct Options {
     fonts: Vec<String>,
     /// Paths of the other interfaces.
     interfaces: Vec<String>,
+    /// Paths of the sprite sheets with the names of their frames.
+    sheets: Vec<(String, Vec<String>)>,
     styles: Vec<String>,
     flags: Vec<String>,
+    /// Names of the input actions the game told of.
+    actions: Vec<String>,
+    keys: KeyIndex,
+    /// A key that was asked to be created.
+    create: std::cell::RefCell<Option<String>>,
 }
 
 fn refs(names: &[String]) -> Vec<&str> {
     names.iter().map(String::as_str).collect()
 }
 
-fn combo<T: PartialEq + Clone>(
+pub(super) fn combo<T: PartialEq + Clone>(
     ui: &mut egui::Ui,
     salt: &str,
     width: f32,
@@ -86,6 +94,83 @@ fn text(ui: &mut egui::Ui, value: &mut String, hint: &str) -> egui::Response {
     theme::text_field(ui, value, hint, width)
 }
 
+/// A row for a string the player reads. A `#key` shows what the texts
+/// say for it, the keys that match while it is typed, and a way to
+/// create it when no texts have it.
+fn shown_text(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut String,
+    hint: &str,
+    tip: &str,
+    options: &Options,
+) {
+    let mut focused = false;
+    row(ui, label, |ui| {
+        let field = text(ui, value, hint);
+        focused = field.has_focus();
+        field.on_hover_text(tip);
+    });
+    let listed = ui.id().with((label, "keys"));
+    let Some(key) = value.strip_prefix('#').filter(|rest| !rest.starts_with('#')) else {
+        ui.data_mut(|data| data.remove::<bool>(listed));
+        return;
+    };
+    let key = key.to_owned();
+    let mut open = focused || ui.data(|data| data.get_temp(listed).unwrap_or(false));
+    let mut over = false;
+    match options.keys.keys.get(&key) {
+        Some((_, said)) => {
+            let said = match said.as_str() {
+                "" => "the key has no text yet".to_owned(),
+                said => said.replace('\n', " ↵ "),
+            };
+            ui.add(egui::Label::new(egui::RichText::new(said).weak().small()).truncate());
+        }
+        None => {
+            ui.horizontal(|ui| {
+                let told = egui::RichText::new("no texts have this key").small();
+                ui.label(told.color(theme::DANGER));
+                let valid = mge_format::valid_key(&key);
+                match &options.keys.first {
+                    Some(first) if valid => {
+                        let create = egui::RichText::new(format!("Create in {first}")).small();
+                        if ui.button(create).clicked() {
+                            *options.create.borrow_mut() = Some(key.clone());
+                        }
+                    }
+                    Some(_) => {}
+                    None => {
+                        ui.label(egui::RichText::new("create texts in Data").weak().small());
+                    }
+                }
+            });
+        }
+    }
+    if open {
+        for (found, said) in options.keys.matching(&key, 6) {
+            if found == key {
+                continue;
+            }
+            let line = format!("#{found}   {}", said.replace('\n', " "));
+            let line = egui::Button::new(egui::RichText::new(line).small())
+                .frame(false)
+                .wrap_mode(egui::TextWrapMode::Truncate);
+            let line = ui.add(line);
+            over |= line.hovered();
+            if line.clicked() {
+                *value = format!("#{found}");
+                open = false;
+            }
+        }
+    }
+    // the list outlives the focus for the click that picks from it
+    if !focused && !over && ui.input(|input| input.pointer.any_pressed()) {
+        open = false;
+    }
+    ui.data_mut(|data| data.insert_temp(listed, open));
+}
+
 /// A text field with the known names in a menu behind it.
 fn flag(ui: &mut egui::Ui, value: &mut String, known: &[String]) {
     let width = ui.available_width() - theme::CONTROL - 4.0;
@@ -95,6 +180,24 @@ fn flag(ui: &mut egui::Ui, value: &mut String, known: &[String]) {
     ui.menu_button(icon::CARET_DOWN, |ui| {
         if known.is_empty() {
             ui.weak("no flags used yet");
+        }
+        for name in known {
+            if ui.button(name).clicked() {
+                *value = name.clone();
+                ui.close();
+            }
+        }
+    });
+}
+
+/// The name of an input action, with the ones of the game in a menu.
+fn action_name(ui: &mut egui::Ui, value: &mut String, known: &[String], tip: &str) {
+    let width = ui.available_width() - theme::CONTROL - 4.0;
+    ui.spacing_mut().item_spacing.x = 4.0;
+    theme::text_field(ui, value, "none", width.max(40.0)).on_hover_text(tip);
+    ui.menu_button(icon::CARET_DOWN, |ui| {
+        if known.is_empty() {
+            ui.weak("run the game once to list its actions");
         }
         for name in known {
             if ui.button(name).clicked() {
@@ -215,44 +318,59 @@ fn anchor(ui: &mut egui::Ui, value: &mut Option<UiAnchorDef>) {
     }
 }
 
-fn layout(ui: &mut egui::Ui, layout: &mut UiLayoutDef) {
+/// `leaf` is a node without children, its align and justify place the
+/// node itself in its parent.
+fn layout(ui: &mut egui::Ui, layout: &mut UiLayoutDef, leaf: bool) {
     theme::section(ui, "Layout");
     grid(ui, "layout", |ui| {
-        row(ui, "direction", |ui| {
-            let items = [
-                (UiDirection::Row, icon::ARROW_RIGHT, "children side by side"),
-                (
-                    UiDirection::Column,
-                    icon::ARROW_DOWN,
-                    "children below each other",
-                ),
-            ];
-            segments(ui, "direction", &mut layout.direction, &items);
-        });
+        if !leaf {
+            row(ui, "direction", |ui| {
+                let items = [
+                    (UiDirection::Row, icon::ARROW_RIGHT, "children side by side"),
+                    (
+                        UiDirection::Column,
+                        icon::ARROW_DOWN,
+                        "children below each other",
+                    ),
+                ];
+                segments(ui, "direction", &mut layout.direction, &items);
+            });
+        }
+        let (across, along) = if leaf {
+            (
+                "start, across the direction of the parent",
+                "start, along the direction of the parent",
+            )
+        } else {
+            (
+                "children at the start, across the direction",
+                "children at the start, along the direction",
+            )
+        };
         row(ui, "align", |ui| {
             let items = [
-                (
-                    UiAlign::Start,
-                    icon::ALIGN_TOP_SIMPLE,
-                    "start, across the direction",
-                ),
+                (UiAlign::Start, icon::ALIGN_TOP_SIMPLE, across),
                 (
                     UiAlign::Center,
                     icon::ALIGN_CENTER_VERTICAL_SIMPLE,
                     "center",
                 ),
                 (UiAlign::End, icon::ALIGN_BOTTOM_SIMPLE, "end"),
-                (UiAlign::Stretch, icon::ARROWS_OUT_LINE_VERTICAL, "stretch"),
+                (
+                    UiAlign::Stretch,
+                    icon::ARROWS_OUT_LINE_VERTICAL,
+                    if leaf {
+                        "as the parent says"
+                    } else {
+                        "stretch"
+                    },
+                ),
             ];
             segments(ui, "align", &mut layout.align, &items);
         });
         row(ui, "justify", |ui| {
             let items = [
-                (
-                    UiJustify::Start,
-                    icon::ALIGN_LEFT_SIMPLE,
-                    "start, along the direction",
-                ),
+                (UiJustify::Start, icon::ALIGN_LEFT_SIMPLE, along),
                 (
                     UiJustify::Center,
                     icon::ALIGN_CENTER_HORIZONTAL_SIMPLE,
@@ -270,12 +388,16 @@ fn layout(ui: &mut egui::Ui, layout: &mut UiLayoutDef) {
                     "space around",
                 ),
             ];
-            segments(ui, "justify", &mut layout.justify, &items);
+            // spreading needs children
+            let count = if leaf { 3 } else { items.len() };
+            segments(ui, "justify", &mut layout.justify, &items[..count]);
         });
-        row(ui, "gap", |ui| drag(ui, &mut layout.gap, 1.0, 0.0));
-        row(ui, "wrap", |ui| {
-            theme::switch(ui, &mut layout.wrap);
-        });
+        if !leaf {
+            row(ui, "gap", |ui| drag(ui, &mut layout.gap, 1.0, 0.0));
+            row(ui, "wrap", |ui| {
+                theme::switch(ui, &mut layout.wrap);
+            });
+        }
         edges(ui, "padding", &mut layout.padding, 0.0);
         edges(ui, "margin", &mut layout.margin, f32::MIN);
         size(ui, "width", &mut layout.width);
@@ -572,31 +694,64 @@ fn widget(ui: &mut egui::Ui, widget: &mut UiWidgetDef, own: &str, options: &Opti
         match widget {
             UiWidgetDef::Panel | UiWidgetDef::Slot => {}
             UiWidgetDef::Text { text: written } => {
-                row(ui, "text", |ui| {
-                    text(ui, written, "{money:short} coins")
-                        .on_hover_text("{name} shows a value, {name:short} formats it");
-                });
+                let tip = "{name} shows a value, {name:short} formats it, #key shows a text \
+                           of the game in the language of the player";
+                shown_text(ui, "text", written, "{money:short} coins", tip, options);
             }
             UiWidgetDef::Image {
                 image,
                 tint,
                 keep_aspect,
+                action,
+                sheet,
+                frame,
             } => {
-                row(ui, "image", |ui| {
-                    pick_required(ui, "image", image, &refs(&options.images));
+                let sheets: Vec<&str> = options.sheets.iter().map(|(path, _)| path.as_str()).collect();
+                row(ui, "sheet", |ui| {
+                    pick(ui, "sheet", sheet, &sheets);
+                    ui.response().on_hover_text("shows a frame of a sprite sheet instead of an image");
                 });
+                match sheet {
+                    None => row(ui, "image", |ui| {
+                        pick_required(ui, "image", image, &refs(&options.images));
+                    }),
+                    Some(sheet) => row(ui, "frame", |ui| {
+                        let frames = (options.sheets.iter())
+                            .find(|(path, _)| path == sheet.as_str())
+                            .map_or(&[][..], |(_, frames)| frames.as_slice());
+                        let shown = if frame.is_empty() { "choose a frame" } else { frame.as_str() };
+                        egui::ComboBox::from_id_salt("frame")
+                            .selected_text(shown.to_owned())
+                            .show_ui(ui, |ui| {
+                                for name in frames {
+                                    if ui.selectable_label(frame == name, name).clicked() {
+                                        *frame = name.clone();
+                                    }
+                                }
+                            });
+                    }),
+                }
                 row(ui, "tint", |ui| color(ui, tint));
                 row(ui, "keep aspect", |ui| {
                     theme::switch(ui, keep_aspect);
+                });
+                row(ui, "binding glyph", |ui| {
+                    let tip = "shows the glyph of what this action is bound to instead";
+                    action_name(ui, action, &options.actions, tip);
                 });
             }
             UiWidgetDef::Button {
                 action,
                 argument,
                 repeat,
+                shortcut,
             } => {
                 row(ui, "action", |ui| {
                     text(ui, action, "buy");
+                });
+                row(ui, "shortcut", |ui| {
+                    let tip = "pressing this input action presses the button";
+                    action_name(ui, shortcut, &options.actions, tip);
                 });
                 row(ui, "argument", |ui| {
                     text(ui, argument, "{id}");
@@ -684,7 +839,12 @@ fn node(
         });
     });
     widget(ui, &mut node.widget, own, options);
-    layout(ui, &mut node.layout);
+    let leaf = !ui_edit::holds_children(&node.widget)
+        && !matches!(
+            node.widget,
+            UiWidgetDef::Instance { .. } | UiWidgetDef::Slot
+        );
+    layout(ui, &mut node.layout, leaf);
     let states = matches!(
         node.widget,
         UiWidgetDef::Button { .. } | UiWidgetDef::Slider { .. } | UiWidgetDef::Toggle { .. }
@@ -698,9 +858,8 @@ fn node(
         row(ui, "enabled if", |ui| {
             flag(ui, &mut node.enabled_if, &options.flags)
         });
-        row(ui, "tooltip", |ui| {
-            text(ui, &mut node.tooltip, "none");
-        });
+        let tip = "Shown while the pointer rests on the node, #key for a text of the game";
+        shown_text(ui, "tooltip", &mut node.tooltip, "none", tip, options);
     });
     def.nodes[index] = node;
 }
@@ -744,6 +903,26 @@ fn document(ui: &mut egui::Ui, def: &mut UiDef, own: &str, options: &Options) {
             pick(ui, "theme", &mut def.theme, &others);
             ui.response()
                 .on_hover_text("styles not found here are taken from this interface");
+        });
+        row(ui, "initial focus", |ui| {
+            let takes_focus = |node: &&mge_format::UiNodeDef| {
+                matches!(
+                    node.widget,
+                    UiWidgetDef::Button { .. }
+                        | UiWidgetDef::Slider { .. }
+                        | UiWidgetDef::Toggle { .. }
+                )
+            };
+            let mut nodes: Vec<(&str, Option<u32>)> = vec![("First", None)];
+            nodes.extend((def.nodes.iter().filter(takes_focus)).map(|node| {
+                (node.name.as_str(), Some(node.id))
+            }));
+            let mut focus = def.focus.filter(|id| nodes.iter().any(|(_, node)| *node == Some(*id)));
+            let width = ui.available_width() - 8.0;
+            combo(ui, "focus", width, &mut focus, &nodes);
+            ui.response()
+                .on_hover_text("what a gamepad points at when this is opened as a screen");
+            def.focus = focus;
         });
     });
 }
@@ -792,8 +971,19 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         interfaces: (project.interfaces.iter())
             .map(|other| other.path.as_str().to_owned())
             .collect(),
+        sheets: (project.sheets.iter())
+            .map(|sheet| {
+                let frames = sheet.def.frames.iter().map(|frame| frame.name.clone());
+                (sheet.path.as_str().to_owned(), frames.collect())
+            })
+            .collect(),
         styles,
         flags: flags(&doc.def),
+        actions: (project.schema.iter())
+            .flat_map(|schema| schema.actions.iter().map(|action| action.name.clone()))
+            .collect(),
+        keys: KeyIndex::of(project),
+        create: Default::default(),
     };
     let mut def = doc.def.clone();
     let style = (editor.ui_edit.style.as_ref())
@@ -829,5 +1019,12 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         doc.checkpoint(true);
         doc.def = def;
         doc.touch();
+    }
+    if let Some(key) = options.create.take()
+        && !editor.project.texts.is_empty()
+    {
+        text_edit::add_entry(&mut editor.project, 0, &key, "");
+        let name = &editor.project.texts[0].name;
+        editor.status = format!("created {key} in {name}, write its texts in Data");
     }
 }

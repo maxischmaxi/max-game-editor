@@ -105,7 +105,9 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     let Some(doc) = editor.ui_doc() else {
         return;
     };
-    let shown = ui_edit::preview_values(&doc.def);
+    // what an input action is bound to comes from the game
+    let mut shown = ui_edit::preview_values(&doc.def);
+    shown.retain(|(binding, _)| !binding.name.starts_with('@'));
     let mut stored = doc.def.preview.values.clone();
     let stale: Vec<String> = (stored.keys())
         .filter(|name| !shown.iter().any(|(binding, _)| binding.name == **name))

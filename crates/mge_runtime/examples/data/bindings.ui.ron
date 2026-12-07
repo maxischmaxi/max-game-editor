@@ -1,0 +1,128 @@
+(
+    version: 7,
+    data: (
+        reference: (1920.0, 1080.0),
+        scale_mode: Height,
+        theme: Some("menu.ui.ron"),
+        nodes: [
+            (
+                id: 1,
+                name: "shade",
+                layout: (
+                    align: Center,
+                    justify: Center,
+                    width: Percent(100.0),
+                    height: Percent(100.0),
+                ),
+                look: (
+                    background: Some(Color((0.0, 0.0, 0.0, 0.5))),
+                ),
+            ),
+            (
+                id: 2,
+                parent: Some(1),
+                name: "window",
+                layout: (
+                    gap: 10.0,
+                    padding: (left: 24.0, right: 24.0, top: 24.0, bottom: 24.0),
+                    align: Stretch,
+                    width: Px(560.0),
+                ),
+                look: (style: "panel"),
+            ),
+            (
+                id: 3,
+                parent: Some(2),
+                name: "title",
+                look: (
+                    text: Some((size: 28.0, bold: true)),
+                ),
+                widget: Text(text: "Controls"),
+            ),
+            (
+                id: 4,
+                parent: Some(2),
+                name: "actions",
+                layout: (gap: 6.0, align: Stretch),
+                widget: List(items: "bindings"),
+            ),
+            (
+                id: 5,
+                parent: Some(4),
+                name: "row",
+                layout: (direction: Row, gap: 8.0, align: Center),
+            ),
+            (
+                id: 6,
+                parent: Some(5),
+                name: "label",
+                layout: (width: Fill(1.0)),
+                widget: Text(text: "{label}"),
+            ),
+            (
+                id: 7,
+                parent: Some(5),
+                name: "first",
+                layout: (
+                    padding: (left: 10.0, right: 10.0, top: 8.0, bottom: 8.0),
+                    align: Center,
+                    width: Px(150.0),
+                ),
+                look: (style: "button"),
+                // no action name before the colon: the row says which one
+                widget: Button(action: "rebind", argument: ":0"),
+                tooltip: "press, then the key or button to use",
+            ),
+            (
+                id: 8,
+                parent: Some(7),
+                name: "bound",
+                widget: Text(text: "{slot0}"),
+            ),
+            (
+                id: 9,
+                parent: Some(5),
+                name: "second",
+                layout: (
+                    padding: (left: 10.0, right: 10.0, top: 8.0, bottom: 8.0),
+                    align: Center,
+                    width: Px(150.0),
+                ),
+                look: (style: "button"),
+                widget: Button(action: "rebind", argument: ":1"),
+            ),
+            (
+                id: 10,
+                parent: Some(9),
+                name: "bound",
+                widget: Text(text: "{slot1}"),
+            ),
+            (
+                id: 11,
+                parent: Some(2),
+                name: "reset",
+                layout: (
+                    padding: (left: 12.0, right: 12.0, top: 10.0, bottom: 10.0),
+                    align: Center,
+                ),
+                look: (style: "button"),
+                widget: Button(action: "reset_bindings"),
+            ),
+            (
+                id: 12,
+                parent: Some(11),
+                name: "label",
+                widget: Text(text: "Defaults"),
+            ),
+            (
+                id: 13,
+                parent: Some(2),
+                name: "hint",
+                look: (
+                    text: Some((size: 16.0, color: (1.0, 1.0, 1.0, 0.6))),
+                ),
+                widget: Text(text: "{@ui_accept} choose · {@ui_back} back"),
+            ),
+        ],
+    ),
+)

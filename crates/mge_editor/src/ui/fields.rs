@@ -325,8 +325,18 @@ fn file_field(ui: &mut egui::Ui, value: &mut AssetRef, catalog: &Catalog) {
 /// Another entity of the same map: pick it from a list, drop it from the
 /// hierarchy, or jump to it.
 pub(super) fn entity_field(ui: &mut egui::Ui, value: &mut Option<EntityId>, catalog: &Catalog) {
+    entity_field_among(ui, value, &catalog.entities, catalog);
+}
+
+/// An entity field that only takes some of the entities.
+pub(super) fn entity_field_among(
+    ui: &mut egui::Ui,
+    value: &mut Option<EntityId>,
+    among: &[(EntityId, &str)],
+    catalog: &Catalog,
+) {
     let name = |id: EntityId| {
-        let found = catalog.entities.iter().find(|(other, _)| *other == id);
+        let found = among.iter().find(|(other, _)| *other == id);
         found.map(|(_, name)| *name)
     };
     let text = match *value {
@@ -344,11 +354,12 @@ pub(super) fn entity_field(ui: &mut egui::Ui, value: &mut Option<EntityId>, cata
         // an entity dragged out of the hierarchy
         if let Some(moved) = button.dnd_release_payload::<Moved>()
             && let Some(id) = moved.0.first()
+            && name(*id).is_some()
         {
             *value = Some(*id);
         }
         let picked = search_popup(&button, "none", |search| {
-            let entities = catalog.entities.iter();
+            let entities = among.iter();
             let found = entities.filter(|(_, name)| name.to_lowercase().contains(search));
             found.map(|(id, name)| (*id, (*name).to_owned())).collect()
         });

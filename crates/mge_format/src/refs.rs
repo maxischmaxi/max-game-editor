@@ -1,16 +1,16 @@
 //! Walks the asset references of a document, used to collect or rewrite them.
 
 use crate::{
-    AnimClipDef, AnimatorDef, AssetRef, ColliderAssetDef, ColliderShape, ComponentDef, EntityDef,
+    AnimClipDef, AnimatorDef, AssetRef, ColliderAssetDef, CueDef, ColliderShape, ComponentDef, EntityDef,
     LodAssetDef, LodMeshesDef, LodSource, MapDef, MaterialDef, MeshShape, OverridePatch, PrefabDef,
     PropertyValue, StandardMaterialDef, TableDef, TerrainDef, TerrainTile, UiDef, UiFill, UiLookDef,
     UiStateLook, UiWidgetDef, WorldDef,
 };
 
 /// Suffixes of the document files, text and binary.
-pub const DOCUMENT_KINDS: [&str; 13] = [
+pub const DOCUMENT_KINDS: [&str; 17] = [
     "world", "map", "prefab", "mat", "tile", "collider", "lod", "lodmesh", "anim", "animator",
-    "rig", "table", "ui",
+    "rig", "table", "ui", "cue", "vfx", "text", "sheet",
 ];
 
 pub trait References: Clone {
@@ -87,7 +87,8 @@ impl References for ComponentDef {
             }
             ComponentDef::Sprite(sprite) => {
                 visit(&mut sprite.image);
-                sprite.material.iter_mut().for_each(visit);
+                sprite.material.iter_mut().for_each(&mut *visit);
+                sprite.sheet.iter_mut().for_each(visit);
             }
             ComponentDef::TilemapLayer(layer) => visit(&mut layer.tileset),
             ComponentDef::Collider(collider) => {
@@ -121,7 +122,27 @@ impl References for ComponentDef {
             | ComponentDef::DepthOfField(_)
             | ComponentDef::Marker(_)
             | ComponentDef::Interactable(_)
-            | ComponentDef::Trigger(_) => {}
+            | ComponentDef::Trigger(_)
+            | ComponentDef::CharacterController(_)
+            | ComponentDef::FollowCamera(_)
+            | ComponentDef::NavModifier(_)
+            | ComponentDef::NavAgent(_)
+            | ComponentDef::Path(_)
+            | ComponentDef::PathFollower(_)
+            | ComponentDef::AudioListener => {}
+            ComponentDef::AudioSource(source) => {
+                if let Some(sound) = &mut source.sound {
+                    visit(sound);
+                }
+            }
+            ComponentDef::ParticleEmitter(emitter) => {
+                if let Some(effect) = &mut emitter.effect {
+                    visit(effect);
+                }
+            }
+            ComponentDef::Water(water) => water.look.normal_map.iter_mut().for_each(visit),
+            ComponentDef::Decal(decal) => decal.image.iter_mut().for_each(visit),
+            ComponentDef::SpriteAnimator(_) => {}
         }
     }
 }
@@ -144,6 +165,12 @@ impl References for MapDef {
         }
         if let Some(terrain) = &mut self.terrain {
             terrain.visit_refs(visit);
+        }
+        if let Some(mesh) = &mut self.nav.mesh {
+            visit(mesh);
+        }
+        if let Some(map) = self.sea.as_mut().and_then(|sea| sea.look.normal_map.as_mut()) {
+            visit(map);
         }
         if let Some(shader) = self.sky.as_mut().and_then(|sky| sky.shader.as_mut()) {
             visit(&mut shader.shader);
@@ -265,6 +292,7 @@ impl References for WorldDef {
         for named in lists.into_iter().flatten() {
             visit(&mut named.path);
         }
+        self.fallback_fonts.iter_mut().for_each(visit);
     }
 }
 
@@ -298,6 +326,28 @@ fn visit_look(look: &mut UiLookDef, visit: &mut dyn FnMut(&mut AssetRef)) {
     visit_state(&mut look.disabled, visit);
 }
 
+impl References for crate::EffectDef {
+    fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
+        for emitter in &mut self.emitters {
+            if let Some(texture) = &mut emitter.texture {
+                visit(texture);
+            }
+        }
+    }
+}
+
+impl References for CueDef {
+    fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
+        self.files.iter_mut().for_each(visit);
+    }
+}
+
+impl References for crate::SpriteSheetDef {
+    fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
+        visit(&mut self.image);
+    }
+}
+
 impl References for UiDef {
     fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
         if let Some(theme) = &mut self.theme {
@@ -309,7 +359,12 @@ impl References for UiDef {
         for node in &mut self.nodes {
             visit_look(&mut node.look, visit);
             match &mut node.widget {
-                UiWidgetDef::Image { image, .. } => visit(image),
+                UiWidgetDef::Image { image, sheet, .. } => {
+                    visit(image);
+                    if let Some(sheet) = sheet {
+                        visit(sheet);
+                    }
+                }
                 UiWidgetDef::Bar {
                     fill: UiFill::Image { image, .. },
                     ..

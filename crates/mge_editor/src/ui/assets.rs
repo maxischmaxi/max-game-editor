@@ -34,6 +34,12 @@ enum Action {
     NewShaderMaterial,
     NewPrefab,
     NewInterface,
+    /// An empty effect, or one of the starters.
+    NewEffect(Option<&'static str>),
+    /// An empty sheet, or one of an image.
+    NewSheet(Option<String>),
+    /// A cue of the picked sound files.
+    NewCue,
     /// What a double click does.
     Open(String),
     Place(String),
@@ -181,6 +187,12 @@ fn keys(ui: &mut egui::Ui, editor: &mut Editor, pass: &mut Pass, back: &egui::Re
         follow(editor, &path);
     }
     let cursor = editor.browser.cursor.clone();
+    if pressed(egui::Key::Space)
+        && let Some(item) = cursor.as_deref().and_then(|path| editor.browser.item(path))
+    {
+        let item = item.clone();
+        listen(editor, &item);
+    }
     if pressed(egui::Key::Enter)
         && let Some(path) = cursor.clone()
     {
@@ -223,12 +235,31 @@ fn keys(ui: &mut egui::Ui, editor: &mut Editor, pass: &mut Pass, back: &egui::Re
     }
 }
 
-/// A picked material is the one the material panel shows.
+/// A picked material or sound cue is the one the inspector shows.
 fn follow(editor: &mut Editor, path: &str) {
-    if let Some(item) = editor.browser.item(path)
-        && item.kind == Kind::Material
-    {
-        editor.selected_material = Some(item.index);
+    let Some(item) = editor.browser.item(path) else {
+        return;
+    };
+    match item.kind {
+        Kind::Material => editor.selected_material = Some(item.index),
+        Kind::Cue => {
+            editor.selected_cue = Some(item.name.clone());
+            editor.selected_material = None;
+        }
+        _ => {}
+    }
+}
+
+/// Plays a sound or a cue, or stops it when it plays.
+fn listen(editor: &mut Editor, item: &Item) {
+    match item.kind {
+        Kind::Sound => editor.sound.toggle_file(&item.path),
+        Kind::Cue => {
+            if let Some(doc) = editor.project.cues.get(item.index) {
+                editor.sound.toggle_cue(&item.path, &doc.def);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -340,6 +371,22 @@ fn create_items(ui: &mut egui::Ui, pass: &mut Pass) {
     if theme::menu_item(ui, icon::LAYOUT, "Interface") {
         pass.action = Some(Action::NewInterface);
     }
+    if theme::menu_item(ui, icon::WAVEFORM, "Sound Cue") {
+        pass.action = Some(Action::NewCue);
+    }
+    if theme::menu_item(ui, icon::GRID_FOUR, "Sprite Sheet") {
+        pass.action = Some(Action::NewSheet(None));
+    }
+    if theme::menu_item(ui, icon::SPARKLE, "Effect") {
+        pass.action = Some(Action::NewEffect(None));
+    }
+    ui.menu_button(theme::with_icon(icon::SPARKLE, "Starter Effect", theme::TEXT), |ui| {
+        for name in crate::vfx_edit::STARTERS {
+            if theme::menu_item(ui, icon::SPARKLE, name) {
+                pass.action = Some(Action::NewEffect(Some(name)));
+            }
+        }
+    });
 }
 
 fn import_items(ui: &mut egui::Ui, pass: &mut Pass) {
@@ -371,6 +418,10 @@ fn kind_icon(kind: Kind) -> &'static str {
         Kind::Model => icon::CUBE,
         Kind::Animation => icon::PERSON_SIMPLE_WALK,
         Kind::Texture => icon::FILE_IMAGE,
+        Kind::Sound => icon::SPEAKER_HIGH,
+        Kind::Cue => icon::WAVEFORM,
+        Kind::Effect => icon::SPARKLE,
+        Kind::SpriteSheet => icon::GRID_FOUR,
         Kind::Shader => icon::FILE_CODE,
         Kind::Other => icon::FILE,
     }
@@ -711,9 +762,20 @@ fn names(target: &RenameTarget, item: &Item) -> bool {
         RenameTarget::Material(index) => item.kind == Kind::Material && item.index == *index,
         RenameTarget::Prefab(index) => item.kind == Kind::Prefab && item.index == *index,
         RenameTarget::Interface(index) => item.kind == Kind::Interface && item.index == *index,
+        RenameTarget::Cue(index) => item.kind == Kind::Cue && item.index == *index,
+        RenameTarget::Effect(index) => item.kind == Kind::Effect && item.index == *index,
+        RenameTarget::Sheet(index) => item.kind == Kind::SpriteSheet && item.index == *index,
         RenameTarget::File(file) => {
-            !matches!(item.kind, Kind::Material | Kind::Prefab | Kind::Interface)
-                && *file == item.path
+            let document = matches!(
+                item.kind,
+                Kind::Material
+                    | Kind::Prefab
+                    | Kind::Interface
+                    | Kind::Cue
+                    | Kind::Effect
+                    | Kind::SpriteSheet
+            );
+            !document && *file == item.path
         }
         _ => false,
     }
@@ -843,6 +905,33 @@ fn entry(
         theme::TEXT,
     );
 
+    let playing = editor.sound.is_playing(&item.path);
+    if matches!(item.kind, Kind::Sound | Kind::Cue) && (playing || ui.rect_contains_pointer(rect)) {
+        let button = if grid {
+            let corner = pos2(rect.right() - 10.0, rect.top() + rect.width() - 10.0);
+            Rect::from_min_max(corner - vec2(24.0, 24.0), corner)
+        } else {
+            Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(20.0, 20.0))
+        };
+        let play = ui.interact(button, id.with("play"), Sense::click());
+        let fill = if play.hovered() {
+            theme::ACCENT_HOVER
+        } else {
+            theme::ACCENT
+        };
+        painter.rect_filled(button, button.height() / 2.0, fill);
+        painter.text(
+            button.center(),
+            egui::Align2::CENTER_CENTER,
+            if playing { icon::STOP } else { icon::PLAY },
+            egui::FontId::proportional(12.0),
+            theme::BG,
+        );
+        if play.on_hover_text(if playing { "Stop" } else { "Play" }).clicked() {
+            listen(editor, item);
+        }
+    }
+
     if response.clicked() {
         let (toggle, range) = ui.input(|input| (input.modifiers.command, input.modifiers.shift));
         editor.browser.pick(&item.path, toggle, range);
@@ -858,7 +947,11 @@ fn entry(
         editor.browser.pick(&item.path, false, false);
     }
     response.context_menu(|ui| item_menu(ui, editor, pass, item));
-    if matches!(item.kind, Kind::Model | Kind::Prefab) {
+    let placed = matches!(
+        item.kind,
+        Kind::Model | Kind::Prefab | Kind::Sound | Kind::Effect | Kind::SpriteSheet
+    );
+    if placed {
         response.dnd_set_drag_payload(Dragged(item.path.clone()));
         if response.dragged()
             && let Some(pointer) = ui.ctx().pointer_interact_pos()
@@ -924,7 +1017,20 @@ fn item_menu(ui: &mut egui::Ui, editor: &Editor, pass: &mut Pass, item: &Item) {
                 pass.action = Some(Action::Place(path()));
             }
         }
-        Kind::Animation | Kind::Interface => {
+        Kind::Sound => {
+            if theme::menu_item(ui, icon::PLAY, "Play") {
+                pass.action = Some(Action::Open(path()));
+            }
+            if theme::menu_item(ui, icon::WAVEFORM, "New Sound Cue") {
+                pass.action = Some(Action::NewCue);
+            }
+        }
+        Kind::Texture if thumbnails::supported(&item.path) => {
+            if theme::menu_item(ui, icon::GRID_FOUR, "Create Sprite Sheet") {
+                pass.action = Some(Action::NewSheet(Some(path())));
+            }
+        }
+        Kind::Animation | Kind::Interface | Kind::Cue | Kind::Effect | Kind::SpriteSheet => {
             if theme::menu_item(ui, icon::PENCIL_SIMPLE, "Edit") {
                 pass.action = Some(Action::Open(path()));
             }
@@ -1023,14 +1129,67 @@ fn run(editor: &mut Editor, action: Action) {
                 Err(error) => editor.status = format!("could not create interface: {error}"),
             }
         }
+        Action::NewSheet(image) => {
+            let base = image.as_deref().and_then(|image| {
+                let file = image.rsplit('/').next()?;
+                Some(file.split('.').next()?.to_owned())
+            });
+            let name = editor.project.free_sheet_name(base.as_deref().unwrap_or("sheet"));
+            let mut def = mge_format::SpriteSheetDef::default();
+            if let Some(image) = image {
+                let file = editor.project.root.join(&image);
+                if let Ok((width, height)) = image::image_dimensions(file) {
+                    def.image_size = bevy::math::UVec2::new(width, height);
+                }
+                def.image = AssetRef::new(image);
+            }
+            match editor.project.add_sheet(&name, def) {
+                Ok(index) => editor.open_sheet(index),
+                Err(error) => editor.status = format!("could not create sprite sheet: {error}"),
+            }
+        }
+        Action::NewEffect(starter) => {
+            let name = editor.project.free_effect_name(starter.unwrap_or("effect"));
+            let def = starter.and_then(crate::vfx_edit::starter).unwrap_or_default();
+            match editor.project.add_effect(&name, def) {
+                Ok(index) => editor.open_effect(index),
+                Err(error) => editor.status = format!("could not create effect: {error}"),
+            }
+        }
+        Action::NewCue => {
+            let sounds: Vec<&Item> = (editor.browser.picked.iter())
+                .filter_map(|path| editor.browser.item(path))
+                .filter(|item| item.kind == Kind::Sound)
+                .collect();
+            let base = match sounds.as_slice() {
+                [only] => (only.name.rsplit_once('.')).map_or(only.name.as_str(), |(stem, _)| stem),
+                _ => "cue",
+            };
+            let name = editor.project.free_cue_name(base);
+            let files = sounds.iter().map(|item| AssetRef::new(item.path.as_str())).collect();
+            match editor.project.add_cue(&name, files) {
+                Ok(_) => {
+                    editor.selected_cue = Some(name);
+                    editor.selected_material = None;
+                }
+                Err(error) => editor.status = format!("could not create sound cue: {error}"),
+            }
+        }
         Action::Open(path) => {
             let Some(item) = item(editor, &path) else {
                 return;
             };
             match item.kind {
+                Kind::Sound => listen(editor, &item),
+                Kind::Cue => {
+                    editor.selected_cue = Some(item.name.clone());
+                    editor.selected_material = None;
+                }
                 Kind::Material => editor.selected_material = Some(item.index),
                 Kind::Prefab => editor.open_prefab(item.index),
                 Kind::Interface => editor.open_interface(item.index),
+                Kind::Effect => editor.open_effect(item.index),
+                Kind::SpriteSheet => editor.open_sheet(item.index),
                 Kind::Model => run(editor, Action::Place(path)),
                 Kind::Animation if crate::project::is_animator(&path) => {
                     editor.open_animator(&AssetRef::new(path));
@@ -1062,6 +1221,52 @@ fn run(editor: &mut Editor, action: Action) {
                     editor.add_entity(&name, None, vec![ComponentDef::Model(model)]);
                     editor.selected_material = None;
                 }
+                Kind::Sound | Kind::Cue => {
+                    let source = mge_format::AudioSourceDef {
+                        sound: Some(AssetRef::new(path)),
+                        ..Default::default()
+                    };
+                    let name = item.name.clone();
+                    editor.add_entity(&name, None, vec![ComponentDef::AudioSource(source)]);
+                    editor.selected_material = None;
+                }
+                Kind::Effect => {
+                    let emitter = mge_format::ParticleEmitterDef {
+                        effect: Some(AssetRef::new(path)),
+                        ..Default::default()
+                    };
+                    let name = item.name.clone();
+                    editor.add_entity(&name, None, vec![ComponentDef::ParticleEmitter(emitter)]);
+                    editor.selected_material = None;
+                }
+                Kind::SpriteSheet if editor.view_kind() == mge_format::MapKind::D2 => {
+                    let Some(doc) = editor.project.sheets.get(item.index) else {
+                        return;
+                    };
+                    let frame = doc.def.frames.first().map(|frame| frame.name.clone());
+                    let animation = doc.def.animations.first().map(|anim| anim.name.clone());
+                    let mut components = vec![ComponentDef::Sprite(mge_format::SpriteDef {
+                        sheet: Some(AssetRef::new(path)),
+                        frame: frame.unwrap_or_default(),
+                        ..mge_format::SpriteDef::new("")
+                    })];
+                    if let Some(animation) = animation {
+                        components.push(ComponentDef::SpriteAnimator(
+                            mge_format::SpriteAnimatorDef {
+                                animation,
+                                ..Default::default()
+                            },
+                        ));
+                    }
+                    let name = item.name.clone();
+                    editor.add_entity(&name, None, components);
+                    editor.selected_material = None;
+                }
+                // an image becomes a decal where it was dropped
+                Kind::Texture if editor.view_kind() == mge_format::MapKind::D3 => {
+                    editor.decal_drop = Some(path);
+                    editor.selected_material = None;
+                }
                 _ => {}
             }
         }
@@ -1083,6 +1288,9 @@ fn run(editor: &mut Editor, action: Action) {
                 Kind::Material => RenameTarget::Material(item.index),
                 Kind::Prefab => RenameTarget::Prefab(item.index),
                 Kind::Interface => RenameTarget::Interface(item.index),
+                Kind::Cue => RenameTarget::Cue(item.index),
+                Kind::Effect => RenameTarget::Effect(item.index),
+                Kind::SpriteSheet => RenameTarget::Sheet(item.index),
                 _ => RenameTarget::File(path),
             });
         }

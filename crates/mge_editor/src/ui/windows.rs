@@ -26,10 +26,12 @@ pub enum Kind {
     GameSettings,
     /// What the last command of the game printed.
     Output,
+    /// Builds the game to give it away.
+    Build,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 7] = [
+    pub const ALL: [Kind; 8] = [
         Kind::Settings,
         Kind::Messages,
         Kind::Import,
@@ -37,6 +39,7 @@ impl Kind {
         Kind::Leave,
         Kind::GameSettings,
         Kind::Output,
+        Kind::Build,
     ];
 
     fn title(self) -> &'static str {
@@ -48,6 +51,7 @@ impl Kind {
             Kind::Leave => "Unsaved Changes",
             Kind::GameSettings => "Game Settings",
             Kind::Output => "Output",
+            Kind::Build => "Build",
         }
     }
 
@@ -60,6 +64,7 @@ impl Kind {
             Kind::Confirm | Kind::Leave => "mge-dialog",
             Kind::GameSettings => "mge-game-settings",
             Kind::Output => "mge-output",
+            Kind::Build => "mge-build",
         }
     }
 
@@ -70,6 +75,7 @@ impl Kind {
             Kind::Confirm | Kind::Leave => (420, 150),
             Kind::GameSettings => (520, 260),
             Kind::Output => (760, 420),
+            Kind::Build => (620, 520),
         }
     }
 
@@ -91,6 +97,7 @@ impl Kind {
             Kind::Confirm => editor.confirm.is_some(),
             Kind::GameSettings => editor.show_game_settings,
             Kind::Output => editor.show_output,
+            Kind::Build => editor.show_build,
             Kind::Leave => {
                 editor.leave.is_some() && !editor.leave_confirmed && editor.project.is_dirty()
             }
@@ -107,6 +114,7 @@ impl Kind {
             Kind::Leave => editor.leave = None,
             Kind::GameSettings => editor.show_game_settings = false,
             Kind::Output => editor.show_output = false,
+            Kind::Build => editor.show_build = false,
         }
     }
 }

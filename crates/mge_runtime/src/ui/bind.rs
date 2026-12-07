@@ -3,10 +3,11 @@
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::ui::InteractionDisabled;
-use mge_format::{TemplatePart, UiDirection};
+use mge_format::{TemplatePart, UiDirection, parse_template};
 
 use super::spawn::{Inherit, MgeUi, UiNode, spawn_node};
 use super::values::{UiInItem, UiNumberFormat, UiValues, UiValuesOverride, Values, render};
+use crate::text::Texts;
 
 /// Whether the bound nodes have to look at the values again.
 #[derive(Resource, Debug, Default)]
@@ -17,10 +18,31 @@ pub(crate) struct Rebind {
     pub now: bool,
 }
 
-/// A text with placeholders.
+/// A text with placeholders or one that names a key.
 #[derive(Component, Debug, Clone)]
 pub(crate) struct BoundText {
-    pub parts: Vec<TemplatePart>,
+    /// The text as the interface has it, the key included.
+    written: String,
+    parts: Vec<TemplatePart>,
+    /// The texts the parts were made from.
+    seen: Option<(u32, bool)>,
+}
+
+impl BoundText {
+    pub fn new(written: &str) -> Self {
+        Self {
+            written: written.to_owned(),
+            parts: Vec::new(),
+            seen: None,
+        }
+    }
+}
+
+/// Big numbers in a text read like the ones of the interface.
+pub(crate) fn numbers(format: Res<UiNumberFormat>, mut texts: ResMut<Texts>) {
+    if format.is_changed() {
+        texts.numbers = format.0;
+    }
 }
 
 /// A node shown or enabled by bool values, an empty name is always true.
@@ -53,12 +75,14 @@ pub(crate) fn gate(
     values: Res<UiValues>,
     own: Query<Ref<UiValuesOverride>>,
     format: Res<UiNumberFormat>,
+    texts: Res<Texts>,
     mut rebind: ResMut<Rebind>,
     mut seen: Local<Option<u64>>,
 ) {
     let revision = values.revision();
     let own = own.iter().any(|own| own.is_changed());
-    rebind.now = rebind.wanted || own || format.is_changed() || *seen != Some(revision);
+    let changed = format.is_changed() || texts.is_changed() || *seen != Some(revision);
+    rebind.now = rebind.wanted || own || changed;
     rebind.wanted = false;
     *seen = Some(revision);
 }
@@ -122,17 +146,26 @@ pub(crate) fn lists(
 }
 
 pub(crate) fn texts(
-    mut texts: Query<(&UiNode, &BoundText, &mut Text, Option<&UiInItem>)>,
+    mut shown: Query<(&UiNode, &mut BoundText, &mut Text, Option<&UiInItem>)>,
     values: Values,
     format: Res<UiNumberFormat>,
+    texts: Res<Texts>,
     rebind: Res<Rebind>,
     mut buffer: Local<String>,
 ) {
     if !rebind.now {
         return;
     }
-    for (of, bound, mut text, item) in &mut texts {
-        render(&bound.parts, values.of(of.interface), item, &format.0, &mut buffer);
+    let stamp = Some((texts.revision(), texts.pseudo));
+    for (of, mut bound, mut text, item) in &mut shown {
+        if bound.seen != stamp {
+            // the language changed, the text of the key is another one
+            let bound = bound.bypass_change_detection();
+            bound.parts = parse_template(&texts.resolve(&bound.written));
+            bound.seen = stamp;
+        }
+        let values = values.of(of.interface);
+        render(&bound.parts, values, item, &format.0, Some(&texts), &mut buffer);
         // writing an equal string would lay the text out again
         if text.0 != *buffer {
             text.0.clone_from(&buffer);

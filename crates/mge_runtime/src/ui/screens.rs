@@ -33,6 +33,13 @@ pub struct Ui<'w, 's> {
     floats: ResMut<'w, Floats>,
 }
 
+impl Shown {
+    /// Root entity of the top screen.
+    pub(crate) fn top(&self) -> Option<Entity> {
+        self.screens.last().map(|(_, entity)| *entity)
+    }
+}
+
 fn root(name: &str, screen: Option<usize>) -> impl Bundle {
     (
         UiRoot {
@@ -103,6 +110,11 @@ impl Ui<'_, '_> {
         if let Some((_, entity)) = self.shown.screens.pop() {
             self.commands.entity(entity).try_despawn();
         }
+    }
+
+    /// Root entity of the top screen.
+    pub fn top_root(&self) -> Option<Entity> {
+        self.shown.top()
     }
 
     /// Name of the top screen.

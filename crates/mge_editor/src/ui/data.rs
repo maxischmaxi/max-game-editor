@@ -50,6 +50,7 @@ fn show(data: &mut DataState, name: &str) {
     if data.table.as_deref() != Some(name) {
         *data = DataState {
             table: Some(name.to_owned()),
+            texts: std::mem::take(&mut data.texts),
             search: std::mem::take(&mut data.search),
             widths: std::mem::take(&mut data.widths),
             levels: data.levels,
@@ -278,6 +279,7 @@ pub fn tables(ui: &mut egui::Ui, editor: &mut Editor) {
         Some(Wish::Delete(index)) => editor.confirm = Some(Doomed::Table(index)),
         _ => {}
     }
+    super::texts::list(ui, editor);
 }
 
 /// What the cells of a table choose from.
@@ -595,6 +597,9 @@ fn slot(
 
 /// The rows and columns of the open table.
 pub fn grid(ui: &mut egui::Ui, editor: &mut Editor) {
+    if editor.data.text.is_some() {
+        return super::texts::grid(ui, editor);
+    }
     let Some(index) = open(editor) else {
         hint(ui, "Pick a table on the left, or create one.");
         return;
@@ -967,6 +972,9 @@ fn keys(ui: &egui::Ui, doc: &TableDoc, data: &mut DataState, acts: &mut Vec<Act>
 
 /// The selected row as a form, the selected column and the table itself.
 pub fn row(ui: &mut egui::Ui, editor: &mut Editor) {
+    if editor.data.text.is_some() {
+        return super::texts::entry(ui, editor);
+    }
     let Some(index) = open(editor) else {
         hint(ui, "No table is open.");
         return;
@@ -1104,6 +1112,9 @@ fn column_ui(
 
 /// The curve of the selected column.
 pub fn curve(ui: &mut egui::Ui, editor: &mut Editor) {
+    if editor.data.text.is_some() {
+        return hint(ui, "Texts have no curve.");
+    }
     let Some(index) = open(editor) else {
         return;
     };

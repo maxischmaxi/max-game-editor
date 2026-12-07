@@ -19,6 +19,8 @@
 //! the new value and writes it back to [`UiValues`].
 
 mod bind;
+mod fonts;
+mod navigate;
 mod screens;
 mod spawn;
 mod tooltip;
@@ -30,9 +32,15 @@ use bevy::prelude::*;
 use bevy::transform::TransformSystems;
 use bevy::ui::UiSystems;
 
+pub use navigate::{
+    BINDINGS, REBIND, RESET_BINDINGS, UiFocus, UiNavigation, handle_rebind_actions,
+    publish_bindings,
+};
+pub use fonts::UiFonts;
 pub use screens::{Ui, UiBlocksGame};
-pub use spawn::{MgeUi, MgeUiLoader, UiFiles, UiHandles, UiNode, UiRoot, UiSlot, node_of};
+pub use spawn::{MgeUi, MgeUiLoader, UiFiles, UiHandles, UiNode, UiRoot, UiSlot, node_of, place_self};
 pub use values::{UiInItem, UiItem, UiNumberFormat, UiValue, UiValues, UiValuesOverride};
+pub use widgets::UiFocused;
 pub use world::{UiFollow, UiWorldCamera};
 
 /// A button was pressed, a slider moved or a toggle switched.
@@ -55,30 +63,48 @@ pub struct InterfacePlugin;
 
 impl Plugin for InterfacePlugin {
     fn build(&self, app: &mut App) {
+        // a page cannot close itself, a "Quit" button hides with `visible_if`
+        let mut values = UiValues::default();
+        values.set("can_quit", crate::platform::can_quit());
+        app.insert_resource(values);
         app.init_asset::<MgeUi>()
             .init_asset_loader::<MgeUiLoader>()
             .init_resource::<UiHandles>()
-            .init_resource::<UiValues>()
             .init_resource::<UiNumberFormat>()
+            .init_resource::<UiFonts>()
+            .init_resource::<crate::text::Texts>()
             .init_resource::<UiBlocksGame>()
             .init_resource::<UiScale>()
             .init_resource::<screens::Shown>()
             .init_resource::<bind::Rebind>()
             .init_resource::<world::Floats>()
+            .init_resource::<UiNavigation>()
+            .init_resource::<UiFocus>()
             .add_message::<UiAction>()
             .add_observer(widgets::activate)
             .add_observer(widgets::slide)
             .add_observer(widgets::switch)
             .add_observer(screens::forget)
-            .add_systems(PreUpdate, spawn::collect)
-            .add_systems(Update, (widgets::repeat, screens::block).chain())
+            .add_systems(PreUpdate, (spawn::collect, fonts::collect))
+            .add_systems(
+                PreUpdate,
+                (navigate::cover, navigate::navigate, navigate::shortcuts)
+                    .chain()
+                    .after(crate::input::update),
+            )
+            .add_systems(
+                Update,
+                (widgets::repeat, widgets::flash, screens::block).chain(),
+            )
             .add_systems(
                 PostUpdate,
                 (
                     (
+                        navigate::publish,
                         screens::resolve,
                         spawn::reload,
                         spawn::build,
+                        bind::numbers,
                         bind::gate,
                         bind::lists,
                         bind::texts,
@@ -86,8 +112,11 @@ impl Plugin for InterfacePlugin {
                         bind::bars,
                         widgets::follow,
                         widgets::show,
+                        widgets::glyphs,
+                        widgets::sheet_frames,
                         widgets::restyle,
                         tooltip::tooltip,
+                        fonts::apply,
                         screens::scale,
                     )
                         .chain(),

@@ -20,6 +20,11 @@ ui = [
     "bevy/bevy_picking",
     "bevy/ui_picking",
 ]
+audio = ["dep:bevy_seedling"]
+# the icon of the window, see the `window` module
+window = ["bevy/bevy_winit", "dep:winit"]
+# gamepads for the named actions of the `input` module
+gamepad = ["bevy/bevy_gilrs"]
 # frame time measurements driven from the command line
 bench = []
 
@@ -29,8 +34,11 @@ mge_anim.workspace = true
 mge_num = { workspace = true, features = ["reflect"] }
 thiserror.workspace = true
 serde.workspace = true
+bevy_seedling = { workspace = true, optional = true }
 ron.workspace = true
 miniz_oxide.workspace = true
+# only its icon type, bevy decides what else it is built with
+winit = { version = "0.30", default-features = false, optional = true }
 avian3d = { workspace = true, optional = true }
 avian2d = { workspace = true, optional = true }
 bevy = { workspace = true, features = [
@@ -43,6 +51,11 @@ bevy = { workspace = true, features = [
     "bevy_gltf",
     "bevy_sprite_render",
     "bevy_world_serialization",
+    # named actions read these; serialize stores changed bindings
+    "keyboard",
+    "mouse",
+    "gamepad",
+    "serialize",
     # doc comments of game components reach the editor
     "reflect_documentation",
     # image formats models and textures usually come in
@@ -51,8 +64,15 @@ bevy = { workspace = true, features = [
     "webp",
 ] }
 
+# the browser: webgl2 draws, random numbers come from the page
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+bevy = { workspace = true, features = ["webgl2", "web"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
+web-sys = { version = "0.3", features = ["Window", "Storage", "Navigator", "XmlHttpRequest"] }
+js-sys = "0.3"
+
 [dev-dependencies]
-bevy = { workspace = true, features = ["default"] }
+bevy = { workspace = true, features = ["2d", "3d", "ui"] }
 png = "0.18"
 
 [[example]]
@@ -80,12 +100,24 @@ name = "trigger"
 required-features = ["avian3d"]
 
 [[example]]
+name = "character"
+required-features = ["avian3d"]
+
+[[example]]
 name = "ui"
 required-features = ["ui"]
+
+[[example]]
+name = "audio"
+required-features = ["audio"]
 
 [[test]]
 name = "interact"
 required-features = ["picking"]
+
+[[test]]
+name = "controller"
+required-features = ["avian3d"]
 
 [[test]]
 name = "ui"

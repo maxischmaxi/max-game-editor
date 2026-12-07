@@ -9,12 +9,16 @@ mge_collider = { workspace = true }
 mge_lod.workspace = true
 mge_format.workspace = true
 mge_anim.workspace = true
+mge_save.workspace = true
 gltf.workspace = true
 serde_json.workspace = true
 ufbx.workspace = true
-mge_runtime = { workspace = true, features = ["bench", "ui"] }
+mge_runtime = { workspace = true, features = ["audio", "bench", "ui"] }
+# bevy's defaults without "audio": sound comes from the runtime's backend
 bevy = { workspace = true, features = [
-    "default",
+    "2d",
+    "3d",
+    "ui",
     "file_watcher",
     "bevy_dev_tools",
     "render_dev_tools",
@@ -28,6 +32,8 @@ rfd.workspace = true
 image.workspace = true
 serde.workspace = true
 ron.workspace = true
+miniz_oxide.workspace = true
+rerecast.workspace = true
 
 [lints]
 workspace = true

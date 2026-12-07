@@ -246,21 +246,35 @@ pub mod assets;
 pub mod bench;
 mod bones;
 pub mod components;
+pub mod controller;
+pub mod decal;
+pub mod sprite_anim;
 mod dof;
 #[cfg(feature = "avian3d")]
 mod feet;
+pub mod follow;
+pub mod nav;
 pub mod game;
+pub mod input;
 pub mod interact;
+pub mod audio;
+pub mod particles;
 pub mod tables;
+pub mod text;
 pub mod trigger;
 #[cfg(feature = "ui")]
 pub mod ui;
+#[cfg(feature = "window")]
+pub mod window;
 mod graphics;
 mod ik;
 pub mod launch;
+pub mod platform;
 mod lod;
 pub mod mipmaps;
 pub mod paths;
+pub mod spline;
+pub mod water;
 #[cfg(feature = "avian2d")]
 mod physics2d;
 #[cfg(feature = "avian3d")]
@@ -289,18 +303,19 @@ pub use dof::{DofSettings, MgeDepthOfField, depth_of_field};
 #[cfg(feature = "avian3d")]
 pub use feet::{DEFAULT_FOOT_SMOOTH, DEFAULT_MAX_STEP, FootIk};
 pub use graphics::{
-    AmbientOcclusion, AntiAliasing, DepthOfFieldQuality, DetailSettings, DisplayMode,
+    AmbientOcclusion, AntiAliasing, Capabilities, DepthOfFieldQuality, DetailSettings, DisplayMode,
     DisplaySettings, DrawCalls, EffectSettings, GraphicsCamera, GraphicsConfig, GraphicsError,
     GraphicsPreset, GraphicsSettings, NoGraphicsSettings, ShadowFiltering, ShadowSettings,
     TextureSettings, Vsync,
 };
 pub use ik::{DEFAULT_IK_FADE, DEFAULT_LOOK_LIMIT, IkGoal, IkTarget, MgePose, MgeRig};
+pub use lod::per_view_plugin as lod_per_view_plugin;
 pub use lod::{
-    LOD_MESH_NAME, LodBias, LodCopyOf, LodCrossfade, LodLevel, LodOf, LodOverride, LodSettings,
+    LOD_MESH_NAME, LodBias, LodCopyOf, LodCrossfade, LodLevel, LodOf, LodOverride, LodPerView, LodSettings,
     MgeLod, MgeLodMeshes, ModelLod,
 };
 pub use render::{RenderSettings, render_plugin};
-pub use shader_material::{MgeShaderExt, MgeShaderMaterial, TEMPLATE_SHADER};
+pub use shader_material::{BAKE_DEF, MgeShaderExt, MgeShaderMaterial, TEMPLATE_SHADER};
 pub use sky::{
     MapSky, MapSkyShader, MgeSkyMaterial, NoSkyCamera, SKY_TEMPLATE_SHADER, SkyBodyUniform,
     SkyCamera, SkyCameraSettings, SkyConfig, SkyMoon, SkyMotion, SkyStatus, SkySun, SkySystems,
@@ -316,30 +331,70 @@ pub mod prelude {
     pub use crate::assets::{MgeCollider, MgeMap, MgeMaterial, MgePrefab, MgeWorld};
     pub use crate::bones::MgeBoneFollow;
     pub use crate::components::*;
+    pub use crate::controller::{
+        CharacterController, CharacterControllerDef, CharacterState, Fling, Jumped, Landed,
+        MoveIntent, drive_animator,
+    };
     pub use crate::dof::{DofSettings, MgeDepthOfField};
+    pub use crate::spline::{
+        Path, PathAlign, PathCurve, PathDef, PathEnd, PathEnded, PathFollower, PathFollowerDef,
+        PathPointPassed, Paths, PathsRunning,
+    };
+    pub use crate::sprite_anim::{
+        Flipbook, MgeSpriteSheet, SheetSprite, SpriteAnimEvent, SpriteAnimFinished,
+        SpriteAnimator, SpriteCommands, SpriteSheet,
+    };
+    pub use crate::decal::{Decal, DecalCommands, DecalQuad};
+    pub use crate::water::{Sea, WantsDepthPrepass, Water, Waters};
+    pub use mge_format::{DecalBlend, DecalDef, SeaDef, WaterDef, WaterLook, WaterShape};
+    pub use crate::nav::{
+        Arrived, Nav, NavAgent, NavAgentDef, NavMesh, NavMeshDef, NavPath, PathFailed,
+    };
+    pub use crate::follow::{
+        CameraInput, FollowCamera, FollowCameraDef, FollowMode, FollowPaused, camera_relative,
+    };
     #[cfg(feature = "avian3d")]
     pub use crate::feet::FootIk;
     pub use crate::graphics::{
-        AmbientOcclusion, AntiAliasing, DepthOfFieldQuality, DisplayMode, DrawCalls,
+        AmbientOcclusion, AntiAliasing, Capabilities, DepthOfFieldQuality, DisplayMode, DrawCalls,
         GraphicsCamera, GraphicsConfig, GraphicsPreset, GraphicsSettings, NoGraphicsSettings,
         ShadowFiltering, Vsync,
     };
     pub use crate::ik::{IkGoal, IkTarget, MgePose, MgeRig};
     pub use crate::game::{FileRef, GameComponents, GameComponentsExt, MgeIndex};
+    pub use crate::input::{
+        ActionDef, ActionKind, Actions, Binding, Bindings, BindingsFile, Device, InputAppExt,
+        PadStick, Rebind, RebindDone, Sign, Source,
+    };
     #[cfg(feature = "picking")]
     pub use crate::interact::{Clicked, HoverEnded, HoverStarted};
     pub use crate::interact::{Hover, Hovered3d, Interactable, InteractionEnabled};
+    pub use crate::audio::{
+        Audio, AudioListener, AudioSettings, AudioSource, AudioSourcesEnabled, PlayOptions,
+    };
+    pub use crate::format::AudioBus;
+    pub use crate::particles::{
+        EffectAlive, EffectFinished, Effects, MgeEffect, ParticleBudget, ParticleCount, ParticlesPaused,
+        ParticleEffect, ParticleSystems,
+    };
     pub use crate::tables::{MgeTable, Row, TableChanged, TableHandles, Tables};
+    pub use crate::text::{
+        Category, LanguageChanged, MgeLang, MgeTexts, TextArg, Texts, best_match, native_name,
+        plural, system_language,
+    };
     pub use crate::trigger::{Entered, Left, Occupants, Trigger};
     #[cfg(feature = "ui")]
     pub use crate::ui::{
-        MgeUi, Ui, UiAction, UiBlocksGame, UiFollow, UiItem, UiNode, UiNumberFormat, UiRoot,
-        UiSlot, UiValue, UiValues, UiValuesOverride, UiWorldCamera,
+        MgeUi, Ui, UiAction, UiBlocksGame, UiFollow, UiFonts, UiItem, UiNode, UiNumberFormat, UiRoot,
+        UiFocus, UiFocused, UiNavigation, UiSlot, UiValue, UiValues, UiValuesOverride,
+        UiWorldCamera, handle_rebind_actions, publish_bindings,
     };
-    pub use crate::launch::Launch;
+    pub use crate::launch::{Launch, LaunchError, LaunchFailed, LaunchPlugin, Manifest};
+    #[cfg(feature = "window")]
+    pub use crate::window::WindowIconPlugin;
     pub use crate::num::{Big, Growth};
     pub use crate::lod::{
-        LodBias, LodCopyOf, LodCrossfade, LodLevel, LodOf, LodOverride, LodSettings, ModelLod,
+        LodBias, LodCopyOf, LodCrossfade, LodLevel, LodOf, LodOverride, LodPerView, LodSettings, ModelLod,
     };
     pub use crate::render::RenderSettings;
     pub use crate::sky::{
@@ -439,7 +494,7 @@ impl Default for MgePlugin {
             depth_of_field: DofSettings::default(),
             sky: SkyConfig::default(),
             render: RenderSettings::default(),
-            graphics: GraphicsSettings::default(),
+            graphics: GraphicsSettings::platform_default(),
             graphics_config: GraphicsConfig::default(),
             interaction: true,
         }
@@ -470,7 +525,9 @@ impl Plugin for MgePlugin {
         // needs the renderer, headless apps only get the asset type
         bevy::asset::embedded_asset!(app, "surface.wesl");
         bevy::asset::embedded_asset!(app, "terrain.wesl");
+        bevy::asset::embedded_asset!(app, "water.wesl");
         bevy::asset::embedded_asset!(app, "sky/sky.wesl");
+        bevy::asset::embedded_asset!(app, "particles/particles.wesl");
         let rendered = app.is_plugin_added::<bevy::pbr::PbrPlugin>();
         if rendered {
             app.add_plugins(MaterialPlugin::<MgeShaderMaterial>::default());
@@ -523,14 +580,28 @@ impl Plugin for MgePlugin {
             dof::plugin(app, self.depth_of_field.clone());
             terrain::material::plugin(app);
             sky::material::plugin(app);
+            particles::material::plugin(app);
+            water::draw_plugin(app);
+            decal::draw_plugin(app);
         }
-        app.add_plugins((tables::TablePlugin, trigger::TriggerPlugin));
+        app.add_plugins((tables::TablePlugin, text::TextPlugin, trigger::TriggerPlugin));
+        audio::plugin(app);
+        input::plugin(app);
+        particles::plugin(app);
         #[cfg(feature = "ui")]
         app.add_plugins(ui::InterfacePlugin);
         #[cfg(feature = "avian2d")]
         physics2d::plugin(app);
         #[cfg(feature = "avian3d")]
         physics3d::plugin(app);
+        #[cfg(feature = "avian3d")]
+        controller::plugin(app);
+        follow::plugin(app);
+        nav::plugin(app);
+        spline::plugin(app);
+        water::plugin(app);
+        decal::plugin(app);
+        sprite_anim::plugin(app);
         #[cfg(feature = "avian3d")]
         feet::plugin(app);
     }
@@ -541,10 +612,10 @@ impl Plugin for MgePlugin {
             return;
         };
         match game::write_schema(app.world(), &file) {
-            Ok(()) => std::process::exit(0),
+            Ok(()) => platform::exit(0),
             Err(error) => {
                 eprintln!("could not write the schema to {}: {error}", file.display());
-                std::process::exit(1);
+                platform::exit(1);
             }
         }
     }

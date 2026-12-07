@@ -32,6 +32,15 @@ pub(super) struct Catalog<'a> {
     pub prefabs: &'a [MapDoc],
     pub colliders: Vec<&'a str>,
     pub animators: Vec<&'a str>,
+    /// Sound cues first, then sound files.
+    pub sounds: Vec<&'a str>,
+    pub effects: Vec<&'a str>,
+    pub sheets: Vec<&'a str>,
+    pub sheet_docs: &'a [crate::project::SheetDoc],
+    /// The sheet the sprite of the selected entity takes its frame from.
+    pub sprite_sheet: Option<&'a mge_format::SpriteSheetDef>,
+    /// The sound the editor plays right now.
+    pub playing: Option<&'a str>,
     /// Every file below `assets`.
     pub files: &'a [String],
     /// What the game registered.
@@ -40,12 +49,28 @@ pub(super) struct Catalog<'a> {
     pub entities: Vec<(EntityId, &'a str)>,
     /// Kinds the markers of the inspected map have, sorted.
     pub marker_kinds: Vec<&'a str>,
+    /// The navigation areas of the inspected map.
+    pub nav_areas: Vec<&'a str>,
+    /// The entities of the inspected map that have a path.
+    pub paths: Vec<(EntityId, &'a str)>,
+    /// The points of the selected path are edited in the viewport.
+    pub editing_path: bool,
+    /// Water reads the depth behind it in the viewport.
+    pub water_depth: bool,
+    /// Pictures of the images the decals of the selected entity show.
+    pub decal_pictures: Vec<(AssetRef, crate::thumbnails::Picture)>,
     /// The selected entity shows something.
     pub visible: bool,
     /// The selected entity has a collider.
     pub solid: bool,
     /// The selected entity has a sensor collider.
     pub sensor: bool,
+    /// The entity has a rigid body or a collider.
+    pub physical: bool,
+    /// The entity has a camera.
+    pub camera: bool,
+    /// The entity has a character controller.
+    pub walks: bool,
     /// Model of the inspected entity.
     pub model: Option<(AssetRef, u32)>,
     /// File the detail levels of the inspected entity are made from, a model or a mesh.
@@ -68,6 +93,10 @@ pub(super) enum Wish {
     /// Open this detail level file in its workspace.
     EditLod(AssetRef),
     EditAnimator(AssetRef),
+    /// Open this effect in its workspace.
+    OpenEffect(AssetRef),
+    /// Open this sprite sheet in its workspace.
+    OpenSheet(AssetRef),
     /// Bake the picture of this prefab.
     BakeLod(AssetRef),
     /// Change how the picture of this prefab is baked.
@@ -80,9 +109,22 @@ pub(super) enum Wish {
     Select(EntityId),
     /// Give the entity a sensor collider.
     AddSensor,
+    /// Remove the rigid body and the colliders of the entity.
+    DropPhysics,
+    /// Play this sound or cue, or stop it.
+    Listen(AssetRef),
+    /// Start or stop editing the points of the path in the viewport.
+    EditPath,
+    /// Move the decal onto what lies below it.
+    DropToSurface,
 }
 
 impl<'a> Catalog<'a> {
+    /// The sheet at a path of the project.
+    fn sheet(&self, path: &AssetRef) -> Option<&'a mge_format::SpriteSheetDef> {
+        (self.sheet_docs.iter()).find(|doc| doc.path == *path).map(|doc| &doc.def)
+    }
+
     pub fn new(project: &'a Project) -> Self {
         let files = |files: &'a [String]| files.iter().map(String::as_str).collect();
         Self {
@@ -93,13 +135,29 @@ impl<'a> Catalog<'a> {
             prefabs: &project.prefabs,
             colliders: project.colliders.iter().map(|c| c.path.as_str()).collect(),
             animators: files(&project.kinds.animators),
+            sounds: (project.cues.iter().map(|cue| cue.path.as_str()))
+                .chain(project.kinds.sounds.iter().map(String::as_str))
+                .collect(),
+            effects: project.effects.iter().map(|doc| doc.path.as_str()).collect(),
+            sheets: project.sheets.iter().map(|doc| doc.path.as_str()).collect(),
+            sheet_docs: &project.sheets,
+            sprite_sheet: None,
+            playing: None,
             files: &project.assets,
             schema: project.schema.as_ref(),
             entities: Vec::new(),
             marker_kinds: Vec::new(),
+            nav_areas: Vec::new(),
+            paths: Vec::new(),
+            editing_path: false,
+            water_depth: true,
+            decal_pictures: Vec::new(),
             visible: false,
             solid: false,
             sensor: false,
+            physical: false,
+            camera: false,
+            walks: false,
             model: None,
             lod_model: None,
             lod_prefab: None,
@@ -113,6 +171,10 @@ impl<'a> Catalog<'a> {
 pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     if let Some(index) = editor.selected_material {
         material::ui(ui, editor, index);
+        return;
+    }
+    if editor.cue_doc().is_some() {
+        super::cue::ui(ui, editor);
         return;
     }
     let Some(before) = editor.selection.and_then(|id| editor.entity(id)).map(light) else {
@@ -151,6 +213,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     });
     let baking = crate::impostor::busy(editor);
     let mut catalog = Catalog::new(&editor.project);
+    catalog.playing = editor.sound.playing();
     catalog.model = model.clone();
     catalog.lod_model = lod_model.clone();
     // a placed prefab has a picture of all of it as its only level
@@ -169,10 +232,26 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         let setup = crate::impostor::setup(&mut editor.lod, &editor.project, &prefab);
         (prefab, stand_in, baking, setup)
     });
+    for component in &before.components {
+        if let ComponentDef::Decal(mge_format::DecalDef { image: Some(image), .. }) = component
+            && crate::thumbnails::supported(image.as_str())
+        {
+            let modified = editor.browser.item(image.as_str()).and_then(|file| file.modified);
+            if let Some(picture) = editor.thumbnails.get(image.as_str(), modified) {
+                catalog.decal_pictures.push((image.clone(), picture));
+            }
+        }
+    }
     catalog.grabbed = editor.sub_selection;
     let entities = &editor.map().def.entities;
     catalog.entities = entities.iter().map(|e| (e.id, e.name.as_str())).collect();
     catalog.marker_kinds = marker_kinds(entities);
+    let paths = entities.iter().filter(|e| crate::path_edit::path_of(e).is_some());
+    catalog.paths = paths.map(|e| (e.id, e.name.as_str())).collect();
+    catalog.editing_path = editor.editing_path();
+    catalog.water_depth = editor.settings.graphics.effects.water_depth;
+    let areas = &editor.map().def.nav.areas;
+    catalog.nav_areas = areas.iter().map(|area| area.name.as_str()).collect();
     catalog.visible = before.components.iter().any(|component| {
         matches!(
             component,
@@ -187,6 +266,14 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         .components
         .iter()
         .any(|component| matches!(component, ComponentDef::Collider(collider) if collider.sensor));
+    catalog.sprite_sheet = (before.components.iter()).find_map(|component| match component {
+        ComponentDef::Sprite(SpriteDef { sheet: Some(sheet), .. }) => catalog.sheet(sheet),
+        _ => None,
+    });
+    catalog.physical = (before.components.iter())
+        .any(|c| matches!(c, ComponentDef::Collider(_) | ComponentDef::RigidBody(_)));
+    catalog.camera = (before.components.iter()).any(|c| matches!(c, ComponentDef::Camera(_)));
+    catalog.walks = (before.components.iter()).any(|c| matches!(c, ComponentDef::CharacterController(_)));
     catalog.tiles = editor.selected_layer().map_or(0, |layer| {
         let tiles = layer.chunks.iter().flat_map(|chunk| &chunk.tiles);
         tiles.filter(|tile| **tile != EMPTY_TILE).count()
@@ -195,6 +282,10 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     let wish = catalog.wish.take();
     if matches!(wish, Some(Wish::AddSensor)) {
         after.components.push(ComponentDef::Collider(sensor_box()));
+    }
+    if matches!(wish, Some(Wish::DropPhysics)) {
+        (after.components)
+            .retain(|c| !matches!(c, ComponentDef::Collider(_) | ComponentDef::RigidBody(_)));
     }
     let kinds = |entity: &EntityDef| -> Vec<_> {
         entity
@@ -260,13 +351,32 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
             }
         }
         Some(Wish::EditAnimator(path)) => editor.open_animator(&path),
+        Some(Wish::OpenEffect(path)) => {
+            if let Some(index) = editor.project.effect_at(&path) {
+                editor.open_effect(index);
+            }
+        }
+        Some(Wish::OpenSheet(path)) => {
+            if let Some(index) = editor.project.sheet_at(&path) {
+                editor.open_sheet(index);
+            }
+        }
         Some(Wish::BakeLod(prefab)) => crate::impostor::request(editor, prefab),
         Some(Wish::LodSetup(prefab, setup)) => crate::impostor::set_setup(editor, &prefab, setup),
         Some(Wish::LodDistance(lod, distance)) => {
             crate::impostor::set_distance(editor, &lod, distance)
         }
         Some(Wish::Select(id)) => editor.select(Some(id)),
-        Some(Wish::ClearTiles | Wish::AddSensor) | None => {}
+        Some(Wish::EditPath) => editor.toggle_path_edit(),
+        Some(Wish::DropToSurface) => editor.decal_settle = editor.selection,
+        Some(Wish::Listen(sound)) => match editor.project.cue_at(&sound) {
+            Some(index) => {
+                let def = editor.project.cues[index].def.clone();
+                editor.sound.toggle_cue(sound.as_str(), &def);
+            }
+            None => editor.sound.toggle_file(sound.as_str()),
+        },
+        Some(Wish::ClearTiles | Wish::AddSensor | Wish::DropPhysics) | None => {}
     }
     if lod_prefab.is_some()
         && let Some(error) = &editor.lod.impostor_error
@@ -378,6 +488,10 @@ fn map_settings(ui: &mut egui::Ui, editor: &mut Editor) {
     });
     if after != before {
         editor.set_settings(after);
+    }
+    if editor.active_prefab.is_none() {
+        super::water::sea(ui, editor);
+        super::nav::settings(ui, editor);
     }
 }
 
@@ -525,7 +639,10 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
     ui.menu_button(
         theme::with_icon(theme::icon::PLUS, "Add Component", theme::TEXT),
         |ui| {
-            let options: [(&str, fn() -> ComponentDef); 12] = [
+            let options: [(&str, fn() -> ComponentDef); 24] = [
+                ("sprite animator", || {
+                    ComponentDef::SpriteAnimator(mge_format::SpriteAnimatorDef::default())
+                }),
                 ("mesh", || {
                     ComponentDef::Mesh(MeshDef {
                         shape: MeshShape::Cuboid { size: Vec3::ONE },
@@ -578,6 +695,31 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                     ComponentDef::Interactable(InteractableDef::default())
                 }),
                 ("trigger", || ComponentDef::Trigger(TriggerDef::default())),
+                ("audio source", || {
+                    ComponentDef::AudioSource(mge_format::AudioSourceDef::default())
+                }),
+                ("audio listener", || ComponentDef::AudioListener),
+                ("particle emitter", || {
+                    ComponentDef::ParticleEmitter(mge_format::ParticleEmitterDef::default())
+                }),
+                ("character controller", || {
+                    ComponentDef::CharacterController(mge_format::CharacterControllerDef::default())
+                }),
+                ("follow camera", || {
+                    ComponentDef::FollowCamera(mge_format::FollowCameraDef::default())
+                }),
+                ("navigation agent", || {
+                    ComponentDef::NavAgent(mge_format::NavAgentDef::default())
+                }),
+                ("navigation modifier", || {
+                    ComponentDef::NavModifier(mge_format::NavModifierDef::default())
+                }),
+                ("path", || ComponentDef::Path(mge_format::PathDef::default())),
+                ("path follower", || {
+                    ComponentDef::PathFollower(mge_format::PathFollowerDef::default())
+                }),
+                ("water", || ComponentDef::Water(mge_format::WaterDef::default())),
+                ("decal", || ComponentDef::Decal(mge_format::DecalDef::default())),
             ];
             let first_image = catalog.images.first().copied().unwrap_or_default();
             let flat = [
@@ -657,7 +799,20 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
         fields::game_ui(ui, game, catalog);
         return;
     }
+    if let ComponentDef::CharacterController(controller) = component {
+        character_controller_ui(ui, controller, catalog);
+        return;
+    }
     grid(ui, "component", |ui| match component {
+        ComponentDef::CharacterController(_) => {}
+        ComponentDef::FollowCamera(camera) => follow_camera_ui(ui, camera, catalog),
+        ComponentDef::NavAgent(agent) => nav_agent_ui(ui, agent, catalog),
+        ComponentDef::NavModifier(modifier) => nav_modifier_ui(ui, modifier, catalog),
+        ComponentDef::Path(path) => path_ui(ui, path, catalog),
+        ComponentDef::PathFollower(follower) => path_follower_ui(ui, follower, catalog),
+        ComponentDef::Water(water) => super::water::water_ui(ui, water, catalog),
+        ComponentDef::Decal(decal) => super::decal::decal_ui(ui, decal, catalog),
+        ComponentDef::SpriteAnimator(animator) => sprite_animator_ui(ui, animator, catalog),
         ComponentDef::Mesh(mesh) => mesh_ui(ui, mesh, catalog),
         ComponentDef::Model(model) => model_ui(ui, model, catalog),
         ComponentDef::Light(light) => light_ui(ui, light),
@@ -675,6 +830,11 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
         ComponentDef::TilemapLayer(layer) => tilemap_ui(ui, layer, catalog),
         ComponentDef::Lod(lod) => lod_ui(ui, lod, catalog),
         ComponentDef::DepthOfField(dof) => dof_ui(ui, dof),
+        ComponentDef::AudioSource(source) => audio_source_ui(ui, source, catalog),
+        ComponentDef::ParticleEmitter(emitter) => particle_emitter_ui(ui, emitter, catalog),
+        ComponentDef::AudioListener => {
+            ui.weak("Sounds are heard from here. Without one the camera hears.");
+        }
         ComponentDef::Animator(animator) => {
             row(ui, "file", |ui| {
                 pick_required(ui, "animator", &mut animator.asset, &catalog.animators);
@@ -696,6 +856,358 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
     });
 }
 
+fn character_controller_ui(
+    ui: &mut egui::Ui,
+    controller: &mut mge_format::CharacterControllerDef,
+    catalog: &Catalog,
+) {
+    if catalog.physical {
+        ui.horizontal(|ui| {
+            ui.colored_label(theme::DANGER, "its rigid body and colliders are ignored");
+            if ui.button("Remove them").clicked() {
+                catalog.wish.set(Some(Wish::DropPhysics));
+            }
+        });
+    }
+    let part = |ui: &mut egui::Ui, title: &str| {
+        ui.add_space(4.0);
+        ui.weak(title);
+    };
+    part(ui, "Body");
+    grid(ui, "character body", |ui| {
+        row(ui, "radius", |ui| drag(ui, &mut controller.radius, 0.01, 0.05));
+        row_hint(ui, "height", "From the feet to the top of the head.", |ui| {
+            drag(ui, &mut controller.height, 0.01, 0.1);
+        });
+    });
+    // a capsule is never shorter than it is wide
+    controller.height = controller.height.max(controller.radius * 2.0);
+    part(ui, "Movement");
+    grid(ui, "character movement", |ui| {
+        row_hint(ui, "speed", "Metres a second.", |ui| {
+            drag(ui, &mut controller.speed, 0.05, 0.0);
+        });
+        row(ui, "sprint speed", |ui| drag(ui, &mut controller.sprint_speed, 0.05, 0.0));
+        row_hint(ui, "acceleration time", "Seconds to full speed.", |ui| {
+            drag(ui, &mut controller.acceleration_time, 0.005, 0.0);
+        });
+        row_hint(ui, "air control", "How much of that is left in the air.", |ui| {
+            ui.add(theme::Slider::new(&mut controller.air_control, 0.0..=1.0));
+        });
+        row_hint(
+            ui,
+            "turn speed",
+            "Degrees a second it turns to where it walks. At 0 the game sets where it looks.",
+            |ui| drag(ui, &mut controller.turn_speed, 5.0, 0.0),
+        );
+    });
+    part(ui, "Jump");
+    grid(ui, "character jump", |ui| {
+        row_hint(ui, "jump height", "Metres. At 0 it cannot jump.", |ui| {
+            drag(ui, &mut controller.jump_height, 0.01, 0.0);
+        });
+        row_hint(ui, "gravity scale", "Falling pulls half as hard again.", |ui| {
+            drag(ui, &mut controller.gravity_scale, 0.01, 0.0);
+        });
+    });
+    part(ui, "Ground");
+    grid(ui, "character ground", |ui| {
+        row_hint(ui, "max slope", "Steeper ground is slid down.", |ui| {
+            let slider = theme::Slider::new(&mut controller.max_slope, 0.0..=80.0);
+            ui.add(slider.suffix("°").fixed_decimals(0));
+        });
+        row_hint(ui, "step height", "Ledges up to this are walked onto.", |ui| {
+            drag(ui, &mut controller.step_height, 0.01, 0.0);
+        });
+    });
+    part(ui, "Physics");
+    grid(ui, "character physics", |ui| {
+        row_hint(ui, "push force", "How hard it shoves what it walks into.", |ui| {
+            drag(ui, &mut controller.push_force, 0.5, 0.0);
+        });
+        row(ui, "layers", |ui| bits(ui, &mut controller.layers.memberships));
+        row(ui, "collides with", |ui| bits(ui, &mut controller.layers.filters));
+    });
+}
+
+fn nav_agent_ui(ui: &mut egui::Ui, agent: &mut mge_format::NavAgentDef, catalog: &Catalog) {
+    if catalog.walks {
+        row(ui, "", |ui| {
+            ui.weak("walks at the speed of its character controller");
+        });
+    } else {
+        row_hint(ui, "speed", "Metres a second.", |ui| drag(ui, &mut agent.speed, 0.05, 0.0));
+    }
+    row_hint(ui, "stop distance", "How close to the goal counts as there.", |ui| {
+        drag(ui, &mut agent.stop_distance, 0.01, 0.0);
+    });
+    row_hint(ui, "separation", "How far it keeps away from other agents, 0 for not at all.", |ui| {
+        drag(ui, &mut agent.separation, 0.01, 0.0);
+    });
+}
+
+fn nav_modifier_ui(ui: &mut egui::Ui, modifier: &mut mge_format::NavModifierDef, catalog: &Catalog) {
+    use mge_format::NavEffect;
+
+    row(ui, "size", |ui| {
+        vec3(ui, &mut modifier.size, 0.05);
+        modifier.size = modifier.size.max(Vec3::splat(0.01));
+    });
+    let shown = [
+        (theme::icon::PROHIBIT, "Block: nobody walks here"),
+        (theme::icon::POLYGON, "Area: ground that costs more or less to cross"),
+    ];
+    row(ui, "effect", |ui| {
+        let now = usize::from(matches!(modifier.effect, NavEffect::Area(_)));
+        if let Some(picked) = theme::segmented(ui, "nav effect", now, &shown) {
+            modifier.effect = [NavEffect::Block, NavEffect::Area(1)][picked];
+        }
+    });
+    if let NavEffect::Area(area) = &mut modifier.effect {
+        row(ui, "area", |ui| {
+            if catalog.nav_areas.is_empty() {
+                ui.colored_label(theme::WARN, "the map settings name no areas");
+                return;
+            }
+            let name = |area: u8| (area as usize).checked_sub(1).and_then(|at| catalog.nav_areas.get(at));
+            let text = name(*area).copied().unwrap_or("missing");
+            egui::ComboBox::from_id_salt("nav area").selected_text(text).show_ui(ui, |ui| {
+                for (index, option) in catalog.nav_areas.iter().enumerate() {
+                    let number = index as u8 + 1;
+                    if ui.selectable_label(*area == number, *option).clicked() {
+                        *area = number;
+                    }
+                }
+            });
+        });
+    }
+    row(ui, "", |ui| {
+        ui.weak("counts when the navigation is baked");
+    });
+}
+
+fn path_ui(ui: &mut egui::Ui, path: &mut mge_format::PathDef, catalog: &Catalog) {
+    use mge_format::{PathCurve, PathDef};
+
+    let curves = [PathCurve::Smooth, PathCurve::Straight];
+    let shown = [
+        (theme::icon::BEZIER_CURVE, "Smooth: a curve through the points"),
+        (theme::icon::LINE_SEGMENTS, "Straight: lines from point to point"),
+    ];
+    row(ui, "curve", |ui| {
+        let now = curves.iter().position(|curve| *curve == path.curve).unwrap_or(0);
+        if let Some(picked) = theme::segmented(ui, "path curve", now, &shown) {
+            path.curve = curves[picked];
+        }
+    });
+    row_hint(ui, "closed", "The last point leads back to the first.", |ui| {
+        theme::switch(ui, &mut path.closed);
+    });
+    row_hint(ui, "colour", "Only the editor draws it.", |ui| color_opaque(ui, &mut path.color));
+    row(ui, "length", |ui| {
+        let length = mge_runtime::spline::Path::new(path.clone()).length();
+        readout(ui, format!("{length:.1} m"));
+    });
+    let mut removed = None;
+    let few = path.points.len() <= PathDef::FEWEST;
+    for (index, point) in path.points.iter_mut().enumerate() {
+        row(ui, &format!("point {}", index + 1), |ui| {
+            ui.push_id(("path point", index), |ui| {
+                ui.horizontal(|ui| {
+                    let gap = ui.spacing().item_spacing.x;
+                    let width = (ui.available_width() - theme::CONTROL - gap).max(48.0);
+                    ui.allocate_ui(egui::vec2(width, theme::CONTROL), |ui| vec3(ui, point, 0.05));
+                    ui.add_enabled_ui(!few, |ui| {
+                        if theme::icon_button(ui, theme::icon::TRASH, "Remove this point").clicked() {
+                            removed = Some(index);
+                        }
+                    });
+                });
+            });
+        });
+    }
+    if let Some(index) = removed {
+        path.remove(index);
+    }
+    row(ui, "", |ui| {
+        ui.horizontal(|ui| {
+            if theme::icon_button(ui, theme::icon::PLUS, "Add a point to the end").clicked() {
+                let point = crate::path_edit::next_point(path);
+                path.insert(path.points.len(), point);
+            }
+            let text = if catalog.editing_path { "Done" } else { "Edit points" };
+            let button = theme::primary_button(ui, theme::icon::PENCIL_SIMPLE, text)
+                .on_hover_text("Move, add and remove the points in the viewport (P)");
+            if button.clicked() {
+                catalog.wish.set(Some(Wish::EditPath));
+            }
+        });
+    });
+}
+
+fn path_follower_ui(ui: &mut egui::Ui, follower: &mut mge_format::PathFollowerDef, catalog: &Catalog) {
+    use mge_format::{PathAlign, PathEnd};
+
+    row(ui, "path", |ui| {
+        fields::entity_field_among(ui, &mut follower.path, &catalog.paths, catalog);
+    });
+    row_hint(ui, "speed", "Metres a second, negative runs backwards.", |ui| {
+        fill(ui, DragValue::new(&mut follower.speed).speed(0.05));
+    });
+    row_hint(ui, "start", "Where on the path it begins, from its start to its end.", |ui| {
+        fill(ui, egui::Slider::new(&mut follower.start, 0.0..=1.0));
+    });
+    let ends = [
+        ("stop", PathEnd::Stop),
+        ("loop", PathEnd::Loop),
+        ("ping pong", PathEnd::PingPong),
+        ("despawn", PathEnd::Despawn),
+    ];
+    row_hint(ui, "at the end", "A closed path has no end and always goes round.", |ui| {
+        let now = ends.iter().find(|(_, end)| *end == follower.end).map_or("stop", |(name, _)| *name);
+        choice(ui, now, &mut follower.end, || ends.to_vec());
+    });
+    let aligns = [PathAlign::None, PathAlign::Yaw, PathAlign::Full];
+    let shown = [
+        (theme::icon::PROHIBIT, "None: it keeps its rotation"),
+        (theme::icon::COMPASS, "Yaw: it turns the way it goes and stays upright"),
+        (theme::icon::ARROW_BEND_UP_RIGHT, "Full: it also tilts with the path"),
+    ];
+    row(ui, "align", |ui| {
+        let now = aligns.iter().position(|align| *align == follower.align).unwrap_or(1);
+        if let Some(picked) = theme::segmented(ui, "path align", now, &shown) {
+            follower.align = aligns[picked];
+        }
+    });
+    row_hint(ui, "offset", "Beside the path: x to the right, y up, z ahead.", |ui| {
+        vec3(ui, &mut follower.offset, 0.05);
+    });
+    row_hint(ui, "autoplay", "Moves as soon as it is there.", |ui| {
+        theme::switch(ui, &mut follower.autoplay);
+    });
+}
+
+fn follow_camera_ui(ui: &mut egui::Ui, camera: &mut mge_format::FollowCameraDef, catalog: &Catalog) {
+    use mge_format::FollowMode;
+
+    if !catalog.camera {
+        row(ui, "", |ui| {
+            ui.colored_label(theme::WARN, "needs a camera on this entity");
+        });
+    }
+    row(ui, "target", |ui| fields::entity_field(ui, &mut camera.target, catalog));
+    let modes = [FollowMode::Orbit, FollowMode::TopDown, FollowMode::Fixed];
+    let shown = [
+        (theme::icon::ARROWS_CLOCKWISE, "Orbit: the player turns it"),
+        (theme::icon::ARROW_DOWN, "Top down: from above, only zooms"),
+        (theme::icon::LOCK, "Fixed: always from the same angle"),
+    ];
+    row(ui, "mode", |ui| {
+        let now = modes.iter().position(|mode| *mode == camera.mode).unwrap_or(0);
+        if let Some(picked) = theme::segmented(ui, "follow mode", now, &shown) {
+            // the angle a mode starts with, unless it was set by hand
+            if camera.pitch == mge_format::FollowCameraDef::pitch_of(camera.mode) {
+                camera.pitch = mge_format::FollowCameraDef::pitch_of(modes[picked]);
+            }
+            camera.mode = modes[picked];
+        }
+    });
+    row(ui, "distance", |ui| drag(ui, &mut camera.distance, 0.05, 0.1));
+    row_hint(ui, "height", "How far above the target's origin it looks.", |ui| {
+        drag(ui, &mut camera.height, 0.01, 0.0);
+    });
+    let degrees = |ui: &mut egui::Ui, value: &mut f32, range| {
+        ui.add(theme::Slider::new(value, range).suffix("°").fixed_decimals(0));
+    };
+    row_hint(ui, "pitch", "Looking down is positive.", |ui| {
+        degrees(ui, &mut camera.pitch, -89.0..=89.0);
+    });
+    row(ui, "yaw", |ui| degrees(ui, &mut camera.yaw, -180.0..=180.0));
+    if camera.mode == FollowMode::Orbit {
+        row(ui, "min pitch", |ui| degrees(ui, &mut camera.min_pitch, -89.0..=89.0));
+        row(ui, "max pitch", |ui| degrees(ui, &mut camera.max_pitch, -89.0..=89.0));
+    }
+    row_hint(ui, "smoothing", "Seconds it lags behind the target.", |ui| {
+        drag(ui, &mut camera.smoothing, 0.005, 0.0);
+    });
+    row_hint(ui, "collide", "Comes closer instead of looking through a wall.", |ui| {
+        theme::switch(ui, &mut camera.collide);
+    });
+}
+
+fn particle_emitter_ui(
+    ui: &mut egui::Ui,
+    emitter: &mut mge_format::ParticleEmitterDef,
+    catalog: &Catalog,
+) {
+    row(ui, "effect", |ui| {
+        pick(ui, "effect", &mut emitter.effect, &catalog.effects);
+    });
+    row_hint(ui, "autoplay", "Starts with the map.", |ui| {
+        theme::switch(ui, &mut emitter.autoplay);
+    });
+    row_hint(ui, "scale", "Sizes, speeds and the shape grow with it.", |ui| {
+        drag(ui, &mut emitter.scale, 0.01, 0.01);
+    });
+    row(ui, "", |ui| {
+        let button = ui.add_enabled(emitter.effect.is_some(), egui::Button::new("Edit effect"));
+        if button.clicked()
+            && let Some(effect) = &emitter.effect
+        {
+            catalog.wish.set(Some(Wish::OpenEffect(effect.clone())));
+        }
+    });
+}
+
+fn audio_source_ui(ui: &mut egui::Ui, source: &mut mge_format::AudioSourceDef, catalog: &Catalog) {
+    row(ui, "sound", |ui| {
+        pick(ui, "sound", &mut source.sound, &catalog.sounds);
+    });
+    row_hint(ui, "autoplay", "Starts with the map.", |ui| {
+        theme::switch(ui, &mut source.autoplay);
+    });
+    row(ui, "looping", |ui| {
+        theme::switch(ui, &mut source.looping);
+    });
+    row(ui, "volume", |ui| {
+        fill(
+            ui,
+            theme::Slider::new(&mut source.volume, 0.0..=2.0).fixed_decimals(2),
+        );
+    });
+    row_hint(
+        ui,
+        "spatial",
+        "Gets quieter with distance and comes from its direction.",
+        |ui| {
+            theme::switch(ui, &mut source.spatial);
+        },
+    );
+    if source.spatial {
+        row_hint(ui, "full volume", "Full volume up to this distance.", |ui| {
+            drag(ui, &mut source.reference_distance, 0.05, 0.01);
+        });
+        row_hint(ui, "silent", "Silent from this distance on.", |ui| {
+            drag(ui, &mut source.max_distance, 0.1, 0.01);
+        });
+        source.max_distance = source.max_distance.max(source.reference_distance);
+    }
+    row(ui, "", |ui| {
+        let Some(sound) = &source.sound else {
+            ui.add_enabled(false, egui::Button::new("Play"));
+            return;
+        };
+        let playing = catalog.playing == Some(sound.as_str());
+        let text = if playing { "Stop" } else { "Play" };
+        let button = ui
+            .button(text)
+            .on_hover_text("Plays it here, not where it stands in the map.");
+        if button.clicked() {
+            catalog.wish.set(Some(Wish::Listen(sound.clone())));
+        }
+    });
+}
+
 pub(super) fn new_sprite(image: &str) -> SpriteDef {
     SpriteDef {
         image: AssetRef::new(image),
@@ -704,6 +1216,7 @@ pub(super) fn new_sprite(image: &str) -> SpriteDef {
         flip_x: false,
         flip_y: false,
         material: None,
+        ..SpriteDef::new("")
     }
 }
 
@@ -718,9 +1231,26 @@ pub(super) fn new_tilemap(tileset: &str) -> TilemapLayerDef {
 }
 
 fn sprite_ui(ui: &mut egui::Ui, sprite: &mut SpriteDef, catalog: &Catalog) {
-    row(ui, "image", |ui| {
-        pick_required(ui, "sprite image", &mut sprite.image, &catalog.images);
+    row_hint(ui, "sheet", "A sheet gives the sprite frames and animations.", |ui| {
+        pick(ui, "sprite sheet", &mut sprite.sheet, &catalog.sheets);
     });
+    match &sprite.sheet {
+        None => row(ui, "image", |ui| {
+            pick_required(ui, "sprite image", &mut sprite.image, &catalog.images);
+        }),
+        Some(sheet) => {
+            let def = catalog.sheet(sheet);
+            row(ui, "frame", |ui| {
+                let names = def.into_iter().flat_map(|def| &def.frames);
+                names_choice(ui, "sprite frame", &mut sprite.frame, names.map(|frame| frame.name.as_str()));
+            });
+            row(ui, "", |ui| {
+                if ui.button("Edit sheet").clicked() {
+                    catalog.wish.set(Some(Wish::OpenSheet(sheet.clone())));
+                }
+            });
+        }
+    }
     row(ui, "color", |ui| color(ui, &mut sprite.color));
     row(ui, "size", |ui| {
         let mut custom = sprite.size.is_some();
@@ -737,6 +1267,94 @@ fn sprite_ui(ui: &mut egui::Ui, sprite: &mut SpriteDef, catalog: &Catalog) {
     row(ui, "flip", |ui| {
         ui.checkbox(&mut sprite.flip_x, "X");
         ui.checkbox(&mut sprite.flip_y, "Y");
+    });
+    let hint = "Where the sprite is held, 0 to 1 from the bottom left. Off uses the pivot of the frame.";
+    row_hint(ui, "anchor", hint, |ui| {
+        let mut custom = sprite.anchor.is_some();
+        if ui.checkbox(&mut custom, "").changed() {
+            sprite.anchor = custom.then_some(Vec2::splat(0.5));
+        }
+        match &mut sprite.anchor {
+            Some(anchor) => {
+                vec2(ui, anchor, 0.01);
+                *anchor = anchor.clamp(Vec2::ZERO, Vec2::ONE);
+            }
+            None => {
+                ui.weak(if sprite.sheet.is_some() { "Pivot of the frame" } else { "Center" });
+            }
+        }
+    });
+    if sprite.sheet.is_none() {
+        return;
+    }
+    use mge_format::SpriteDraw;
+    row_hint(ui, "fill", "How the frame fills a size other than its own.", |ui| {
+        use theme::icon;
+        let draws = [
+            (icon::ARROWS_OUT, "Stretched"),
+            (icon::FRAME_CORNERS, "Sliced, the borders keep their size"),
+            (icon::GRID_FOUR, "Tiled"),
+        ];
+        let current = match sprite.draw {
+            SpriteDraw::Normal => 0,
+            SpriteDraw::Sliced => 1,
+            SpriteDraw::Tiled { .. } => 2,
+        };
+        if let Some(picked) = theme::segmented(ui, "sprite draw", current, &draws) {
+            sprite.draw = [SpriteDraw::Normal, SpriteDraw::Sliced, SpriteDraw::Tiled { x: true, y: true }][picked];
+        }
+    });
+    if let SpriteDraw::Tiled { x, y } = &mut sprite.draw {
+        row(ui, "repeat", |ui| {
+            ui.checkbox(x, "X");
+            ui.checkbox(y, "Y");
+        });
+    }
+}
+
+fn sprite_animator_ui(
+    ui: &mut egui::Ui,
+    animator: &mut mge_format::SpriteAnimatorDef,
+    catalog: &Catalog,
+) {
+    let Some(sheet) = catalog.sprite_sheet else {
+        row(ui, "", |ui| {
+            ui.weak("needs a sprite with a sheet");
+        });
+        return;
+    };
+    row(ui, "animation", |ui| {
+        let names = sheet.animations.iter().map(|anim| anim.name.as_str());
+        names_choice(ui, "sprite animation", &mut animator.animation, names);
+    });
+    row_hint(ui, "autoplay", "Starts with the map.", |ui| {
+        theme::switch(ui, &mut animator.autoplay);
+    });
+    row(ui, "speed", |ui| drag(ui, &mut animator.speed, 0.01, 0.0));
+    row_hint(ui, "random start", "Starts somewhere in the animation so a crowd does not move as one.", |ui| {
+        theme::switch(ui, &mut animator.random_start);
+    });
+}
+
+/// Dropdown over names, one that is gone stays shown.
+fn names_choice<'n>(
+    ui: &mut egui::Ui,
+    salt: &str,
+    value: &mut String,
+    names: impl Iterator<Item = &'n str>,
+) {
+    let text = if value.is_empty() { "none" } else { value.as_str() }.to_owned();
+    egui::ComboBox::from_id_salt(salt).selected_text(text).show_ui(ui, |ui| {
+        let mut any = false;
+        for name in names {
+            any = true;
+            if ui.selectable_label(value == name, name).clicked() {
+                *value = name.to_owned();
+            }
+        }
+        if !any {
+            ui.weak("The sheet has none");
+        }
     });
 }
 
@@ -1056,6 +1674,18 @@ fn component_name(component: &ComponentDef) -> &str {
         ComponentDef::Marker(_) => "marker",
         ComponentDef::Interactable(_) => "interactable",
         ComponentDef::Trigger(_) => "trigger",
+        ComponentDef::AudioSource(_) => "audio source",
+        ComponentDef::AudioListener => "audio listener",
+        ComponentDef::ParticleEmitter(_) => "particle emitter",
+        ComponentDef::CharacterController(_) => "character controller",
+        ComponentDef::FollowCamera(_) => "follow camera",
+        ComponentDef::NavAgent(_) => "navigation agent",
+        ComponentDef::NavModifier(_) => "navigation modifier",
+        ComponentDef::Path(_) => "path",
+        ComponentDef::PathFollower(_) => "path follower",
+        ComponentDef::Water(_) => "water",
+        ComponentDef::Decal(_) => "decal",
+        ComponentDef::SpriteAnimator(_) => "sprite animator",
     }
 }
 

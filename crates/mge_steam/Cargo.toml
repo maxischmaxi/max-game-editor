@@ -1,0 +1,12 @@
+[package]
+name = "mge_steam"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+steamworks = "0.13"
+bevy = { workspace = true, features = ["std", "bevy_log"] }
+
+[lints]
+workspace = true

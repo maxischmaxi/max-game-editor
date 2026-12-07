@@ -1,0 +1,33 @@
+[package]
+name = "mge_save"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# state of map entities, saved by their stable id
+mge = ["dep:mge_runtime"]
+
+[dependencies]
+serde.workspace = true
+# a float has to read back as it was written or the checksum breaks
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+thiserror.workspace = true
+miniz_oxide.workspace = true
+base64 = "0.23"
+bevy = { workspace = true, features = ["std", "bevy_log", "bevy_window"] }
+mge_runtime = { workspace = true, optional = true }
+
+# the browser: saves go to the storage of the page
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-sys = { version = "0.3", features = ["Window", "Storage", "Document", "EventTarget"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+
+[[test]]
+name = "entities"
+required-features = ["mge"]
+
+[lints]
+workspace = true

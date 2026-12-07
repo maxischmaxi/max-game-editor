@@ -1,11 +1,34 @@
 //! Bakes impostors: pictures of a model or prefab from a few sides, saved as a
 //! model of flat cards that stands in for it far away.
+//!
+//! How a bake goes:
+//! 1. `start` gathers the meshes of the model or prefab with their places and
+//!    spawns a [`Bake`] with them.
+//! 2. `begin` puts them on two layers of their own: one with their materials,
+//!    one with a material that draws world space normals. Custom shaders are
+//!    cloned with `MGE_BAKE` set, so they draw what does not change with time.
+//! 3. One orthographic camera per card and layer looks at the model from the
+//!    side of the card, each into its own part of one target per layer. The
+//!    colour target is sRGB and lit by [`even_light`] alone, so a matte
+//!    surface comes out in its own colour; the normal target is linear.
+//!    Both are cleared with nothing, also where the camera writes its output.
+//! 4. After `WARM_UP` frames, when shaders and textures are there, `step`
+//!    reads both targets back. A picture that is still empty is taken again.
+//! 5. `build` cuts the padding of the rows, spreads the colours into the
+//!    empty pixels around the model (straight alpha, the cards are masked),
+//!    turns the world normals into the tangent space of each card (x right,
+//!    y up, z to the viewer) and packs cards and pictures into a glb.
+//! 6. `store` writes the file next to its source and makes it the last level.
+//!
+//! `mge_editor --check-impostors <folder>` runs all of this on models made
+//! in code and compares what comes out with the models, see `impostor_check`.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
 use bevy::asset::embedded_asset;
 use bevy::camera::{
+    CameraOutputMode,
     ImageRenderTarget, RenderTarget, ScalingMode, Viewport, primitives::Aabb,
     visibility::RenderLayers,
 };
@@ -13,13 +36,14 @@ use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::gltf::GltfAssetLabel;
 use bevy::light::AmbientLight;
 use bevy::mesh::{MeshVertexBufferLayoutRef, skinning::SkinnedMesh};
-use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
+use bevy::pbr::{ExtendedMaterial, MaterialPipeline, MaterialPipelineKey};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::render::{
     gpu_readback::{ReadbackComplete, ReadbackOnce},
     render_resource::{
         AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError, TextureFormat,
+        TextureUsages,
     },
     view::Msaa,
 };
@@ -39,6 +63,20 @@ const COLOR_LAYER: usize = 31;
 const NORMAL_LAYER: usize = 30;
 
 /// Frames the cameras draw before the pictures are read, so textures are there.
+/// What Bevy's ambient light leaves of the colour of a rough surface that
+/// is no metal (`EnvBRDFApprox` at roughness 1). The bake light makes up for
+/// it, so the pictures hold the colours themselves.
+const AMBIENT_SHARE: f32 = 0.452;
+/// Light from everywhere under which a rough surface shows its colour.
+pub fn even_light() -> AmbientLight {
+    let exposure = bevy::camera::Exposure::default().exposure();
+    AmbientLight {
+        color: Color::WHITE,
+        brightness: 1.0 / (exposure * AMBIENT_SHARE),
+        ..default()
+    }
+}
+
 const WARM_UP: u32 = 40;
 
 /// Pixels the colours are spread into the empty parts of a picture.
@@ -349,7 +387,7 @@ fn step(
     server: Res<AssetServer>,
     loaded_meshes: Res<Assets<Mesh>>,
     loaded_materials: Res<Assets<MgeMaterial>>,
-    shaded: Res<Assets<MgeShaderMaterial>>,
+    mut shaded: ResMut<Assets<MgeShaderMaterial>>,
 ) {
     for (root, bake, mut progress) in &mut bakes {
         if progress.started.elapsed() > PATIENCE {
@@ -468,6 +506,22 @@ fn step(
                     .entity(entity)
                     .insert(RenderLayers::layer(COLOR_LAYER));
             }
+            // shaders of their own are drawn at rest, they leave out what moves
+            for &mesh in &meshes {
+                let Ok((.., Some(custom))) = drawn.get(mesh) else {
+                    continue;
+                };
+                let Some(resting) = shaded.get(&custom.0).cloned() else {
+                    continue;
+                };
+                let resting = ExtendedMaterial {
+                    base: resting.base,
+                    extension: resting.extension.baked(),
+                };
+                commands
+                    .entity(mesh)
+                    .insert(MeshMaterial3d(shaded.add(resting)));
+            }
             if bake.recipe.normals {
                 for &mesh in &meshes {
                     let Ok((shape, _, _, material, skin, custom)) = drawn.get(mesh) else {
@@ -509,10 +563,12 @@ fn step(
                 }
             }
 
-            let exposure = bevy::camera::Exposure::default().exposure();
             let mut made = Vec::new();
             for (pass, (format, layer)) in targets.into_iter().enumerate() {
-                let image = images.add(Image::new_target_texture(width, size, format, None));
+                let mut image = Image::new_target_texture(width, size, format, None);
+                // read back once the pictures are drawn
+                image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+                let image = images.add(image);
                 for (index, card) in cards.iter().enumerate() {
                     let distance = (card.half_width + card.half_height) * 4.0 + 1.0;
                     commands.spawn((
@@ -520,9 +576,12 @@ fn step(
                         Camera3d::default(),
                         Camera {
                             order: -100 + (pass * 10 + index) as isize,
-                            clear_color: match index {
-                                0 => ClearColorConfig::Custom(Color::NONE),
-                                _ => ClearColorConfig::None,
+                            // every card clears its own part: a camera
+                            // that clears nothing gets the window colour
+                            clear_color: ClearColorConfig::Custom(Color::NONE),
+                            output_mode: CameraOutputMode::Write {
+                                blend_state: None,
+                                clear_color: ClearColorConfig::Custom(Color::NONE),
                             },
                             viewport: Some(Viewport {
                                 physical_position: UVec2::new(index as u32 * size, 0),
@@ -547,11 +606,7 @@ fn step(
                         Transform::from_translation(card.center + card.facing * distance)
                             .looking_at(card.center, card.up),
                         // even light from everywhere, the normals bring the shading back
-                        AmbientLight {
-                            color: Color::WHITE,
-                            brightness: 1.0 / exposure,
-                            ..default()
-                        },
+                        even_light(),
                         Tonemapping::None,
                         DebandDither::Disabled,
                         Msaa::Off,
@@ -1226,6 +1281,20 @@ mod tests {
                 .iter()
                 .all(|(_, material)| material.normal_map_texture.is_some())
         );
+    }
+
+    #[test]
+    fn the_padding_of_rows_is_left_out() {
+        // two pixels a row, each row padded to twelve bytes
+        let mut data = Vec::new();
+        for row in 0..2u8 {
+            data.extend([row, 1, 2, 255, row, 4, 5, 255]);
+            data.extend([9; 4]);
+        }
+        let pixels = rows(&data, 2, 2).unwrap_or_default();
+        assert_eq!(pixels, [0, 1, 2, 255, 0, 4, 5, 255, 1, 1, 2, 255, 1, 4, 5, 255]);
+        // rows without padding come out as they are
+        assert_eq!(rows(&pixels, 2, 2).unwrap_or_default(), pixels);
     }
 
     #[test]

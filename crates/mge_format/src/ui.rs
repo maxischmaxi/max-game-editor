@@ -21,6 +21,8 @@ pub struct UiDef {
     pub nodes: Vec<UiNodeDef>,
     /// Sample values the editor shows the interface with, not exported.
     pub preview: UiPreviewDef,
+    /// The node a gamepad starts at, the first one that takes input if None.
+    pub focus: Option<u32>,
 }
 
 /// Sample values by name. Lists are a `List` of `Struct`s with an "id" entry.
@@ -82,6 +84,7 @@ impl Default for UiDef {
             styles: Vec::new(),
             nodes: Vec::new(),
             preview: UiPreviewDef::default(),
+            focus: None,
         }
     }
 }
@@ -371,22 +374,37 @@ pub enum UiWidgetDef {
     Text {
         text: String,
     },
+    /// With an input `action` it shows the glyph of what that is bound to
+    /// instead, `ui/glyphs/<glyph>.png`, and nothing when that file is missing.
     Image {
         image: AssetRef,
         tint: Rgba,
         keep_aspect: bool,
+        #[serde(default)]
+        action: String,
+        /// A sprite sheet to take `frame` from instead of `image`.
+        #[serde(default)]
+        sheet: Option<AssetRef>,
+        #[serde(default)]
+        frame: String,
     },
     /// Sends its action when pressed, again every `repeat` seconds while held
-    /// when that is above zero. Children are its content.
+    /// when that is above zero. Children are its content. The input action
+    /// named by `shortcut` presses it as well.
     Button {
         action: String,
+        #[serde(default)]
         argument: String,
+        #[serde(default)]
         repeat: f32,
+        #[serde(default)]
+        shortcut: String,
     },
     /// Filled by a number value from zero to one.
     Bar {
         value: String,
         fill: UiFill,
+        #[serde(default)]
         direction: UiDirection,
     },
     /// Repeats its single child once per item of a list value.
@@ -397,11 +415,14 @@ pub enum UiWidgetDef {
         value: String,
         min: f32,
         max: f32,
+        #[serde(default)]
         step: f32,
+        #[serde(default)]
         action: String,
     },
     Toggle {
         value: String,
+        #[serde(default)]
         action: String,
     },
     /// Shows another interface inside this node.
@@ -580,8 +601,12 @@ impl UiDef {
             let mut uses = Vec::new();
             let template = |text: &str, uses: &mut Vec<UiBinding>| {
                 for part in parse_template(text) {
-                    if let TemplatePart::Value { name, format } = part {
-                        bind(uses, &name, UiUsage::Text(format));
+                    match part {
+                        TemplatePart::Value { name, format } => {
+                            bind(uses, &name, UiUsage::Text(format));
+                        }
+                        TemplatePart::Plural { name, .. } => bind(uses, &name, UiUsage::Number),
+                        TemplatePart::Literal(_) => {}
                     }
                 }
             };
@@ -724,6 +749,23 @@ pub enum ValueFormat {
 pub enum TemplatePart {
     Literal(String),
     Value { name: String, format: ValueFormat },
+    /// `{count|one:# coin|other:# coins}`: the form of the category the
+    /// number falls in, `#` in it is the number.
+    Plural {
+        name: String,
+        format: ValueFormat,
+        forms: Vec<(String, String)>,
+    },
+}
+
+impl TemplatePart {
+    /// Name of the value a placeholder shows.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            TemplatePart::Literal(_) => None,
+            TemplatePart::Value { name, .. } | TemplatePart::Plural { name, .. } => Some(name),
+        }
+    }
 }
 
 fn value_format(text: &str) -> ValueFormat {
@@ -778,13 +820,25 @@ pub fn parse_template(text: &str) -> Vec<TemplatePart> {
                 if !literal.is_empty() {
                     parts.push(TemplatePart::Literal(std::mem::take(&mut literal)));
                 }
-                let (name, format) = match inside.split_once(':') {
-                    Some((name, format)) => (name, value_format(format)),
-                    None => (inside.as_str(), ValueFormat::Plain),
+                let (value, forms) = match inside.split_once('|') {
+                    Some((value, forms)) => (value, Some(forms)),
+                    None => (inside.as_str(), None),
                 };
-                parts.push(TemplatePart::Value {
-                    name: name.trim().to_owned(),
-                    format,
+                let (name, format) = match value.split_once(':') {
+                    Some((name, format)) => (name, value_format(format)),
+                    None => (value, ValueFormat::Plain),
+                };
+                let name = name.trim().to_owned();
+                parts.push(match forms {
+                    Some(forms) => TemplatePart::Plural {
+                        name,
+                        format,
+                        forms: (forms.split('|'))
+                            .filter_map(|form| form.split_once(':'))
+                            .map(|(category, text)| (category.trim().to_owned(), text.to_owned()))
+                            .collect(),
+                    },
+                    None => TemplatePart::Value { name, format },
                 });
             }
             other => literal.push(other),
@@ -800,5 +854,5 @@ pub fn parse_template(text: &str) -> Vec<TemplatePart> {
 pub fn has_placeholders(parts: &[TemplatePart]) -> bool {
     parts
         .iter()
-        .any(|part| matches!(part, TemplatePart::Value { .. }))
+        .any(|part| part.name().is_some())
 }

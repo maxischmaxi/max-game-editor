@@ -14,6 +14,10 @@ use crate::project::TableDoc;
 pub struct DataState {
     /// Name of the open table.
     pub table: Option<String>,
+    /// Name of the open table of texts, instead of a table.
+    pub text: Option<String>,
+    /// What the grid of texts shows and has selected.
+    pub texts: crate::text_edit::TextState,
     pub row: Option<usize>,
     pub column: Option<usize>,
     /// Filters the rows of the grid.
@@ -36,6 +40,8 @@ impl Default for DataState {
     fn default() -> Self {
         Self {
             table: None,
+            text: None,
+            texts: Default::default(),
             row: None,
             column: None,
             filter: String::new(),

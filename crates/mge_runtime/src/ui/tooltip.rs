@@ -4,11 +4,12 @@ use bevy::picking::Pickable;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use mge_format::TemplatePart;
+use mge_format::parse_template;
 
 use super::spawn::UiNode;
 use super::values::{UiInItem, UiNumberFormat, Values, render};
 use super::widgets::Fill;
+use crate::text::Texts;
 
 /// Seconds the pointer rests on a node before its tooltip shows.
 const DELAY: f32 = 0.4;
@@ -18,7 +19,8 @@ const OFFSET: Vec2 = Vec2::new(14.0, 18.0);
 /// The tooltip of a node.
 #[derive(Component, Debug, Clone)]
 pub(crate) struct Tip {
-    pub parts: Vec<TemplatePart>,
+    /// The text as the interface has it, a key included.
+    pub written: String,
     pub background: Fill,
     pub radius: f32,
     pub text: (TextFont, TextColor, TextLayout),
@@ -47,6 +49,7 @@ pub(crate) fn tooltip(
     time: Res<Time>,
     values: Values,
     format: Res<UiNumberFormat>,
+    words: Res<Texts>,
     mut state: Local<State>,
     mut buffer: Local<String>,
     mut commands: Commands,
@@ -115,7 +118,10 @@ pub(crate) fn tooltip(
         commands.entity(text).insert(tip.text.clone());
         node.border_radius = BorderRadius::all(px(tip.radius));
     }
-    render(&tip.parts, values.of(of.interface), item, &format.0, &mut buffer);
+    // only one tooltip shows, so it is read anew each frame
+    let parts = parse_template(&words.resolve(&tip.written));
+    let values = values.of(of.interface);
+    render(&parts, values, item, &format.0, Some(&words), &mut buffer);
     if let Ok(mut text) = texts.get_mut(text)
         && text.0 != *buffer
     {

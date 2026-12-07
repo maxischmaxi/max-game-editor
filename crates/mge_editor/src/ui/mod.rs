@@ -4,8 +4,10 @@ mod anim;
 mod anim_graph;
 mod assets;
 mod bones;
+mod build;
 mod clips;
 mod collider;
+mod cue;
 mod color;
 mod curves;
 mod dialogs;
@@ -16,7 +18,9 @@ mod import;
 mod inspector;
 mod lod;
 mod data;
+mod decal;
 mod material;
+mod nav;
 mod numbers;
 pub mod settings;
 mod sky;
@@ -27,8 +31,14 @@ mod ui_canvas;
 mod ui_inspector;
 mod ui_nodes;
 mod ui_preview;
+mod texts;
 mod ui_styles;
+mod sprites;
+mod vfx_curves;
+mod vfx_emitters;
+mod vfx_properties;
 mod viewport;
+mod water;
 pub mod windows;
 
 use bevy::{
@@ -79,6 +89,13 @@ pub enum Tab {
     UiInspector,
     UiStyles,
     UiPreview,
+    VfxEmitters,
+    VfxProperties,
+    SpriteFrames,
+    SpriteAnims,
+    SpriteCanvas,
+    SpriteProps,
+    SpritePreview,
 }
 
 /// One layout of panels for every workspace.
@@ -91,6 +108,8 @@ struct Dock {
     animation: DockState<Tab>,
     data: DockState<Tab>,
     interface: DockState<Tab>,
+    vfx: DockState<Tab>,
+    sprites: DockState<Tab>,
 }
 
 impl Default for Dock {
@@ -134,6 +153,17 @@ impl Default for Dock {
         let [center, _] = surface.split_right(NodeIndex::root(), 0.75, vec![Tab::UiInspector]);
         let [_, nodes] = surface.split_left(center, 0.26, vec![Tab::UiNodes]);
         surface.split_below(nodes, 0.6, vec![Tab::UiStyles, Tab::UiPreview]);
+        let mut vfx = DockState::new(vec![Tab::Viewport]);
+        let surface = vfx.main_surface_mut();
+        let [center, _] = surface.split_right(NodeIndex::root(), 0.7, vec![Tab::VfxProperties]);
+        surface.split_left(center, 0.23, vec![Tab::VfxEmitters]);
+        // the canvas draws the image itself
+        let mut sprites = DockState::new(vec![Tab::SpriteCanvas]);
+        let surface = sprites.main_surface_mut();
+        let [center, side] = surface.split_right(NodeIndex::root(), 0.76, vec![Tab::SpriteProps]);
+        surface.split_below(side, 0.6, vec![Tab::SpritePreview]);
+        let [center, _] = surface.split_left(center, 0.22, vec![Tab::SpriteFrames]);
+        surface.split_below(center, 0.68, vec![Tab::SpriteAnims]);
         Self {
             scene: state,
             terraform,
@@ -142,6 +172,8 @@ impl Default for Dock {
             animation,
             data,
             interface,
+            vfx,
+            sprites,
         }
     }
 }
@@ -158,6 +190,7 @@ pub fn plugin(app: &mut App) {
         )
         .add_systems(windows::Pass(windows::Kind::Import), import::window)
         .add_plugins((windows::plugin, settings::plugin, dialogs::plugin, game::plugin));
+    app.add_plugins(build::plugin);
 }
 
 fn ui(
@@ -231,6 +264,8 @@ fn ui(
         Workspace::Animation => &mut dock.animation,
         Workspace::Data => &mut dock.data,
         Workspace::Ui => &mut dock.interface,
+        Workspace::Vfx => &mut dock.vfx,
+        Workspace::Sprites => &mut dock.sprites,
     };
     DockArea::new(state)
         .style(theme::dock_style(root.style()))
@@ -432,6 +467,13 @@ impl TabViewer for Tabs<'_> {
             Tab::UiInspector => "Node",
             Tab::UiStyles => "Styles",
             Tab::UiPreview => "Preview",
+            Tab::VfxEmitters => "Emitters",
+            Tab::VfxProperties => "Emitter",
+            Tab::SpriteFrames => "Frames",
+            Tab::SpriteAnims => "Animations",
+            Tab::SpriteCanvas => "Sheet",
+            Tab::SpriteProps => "Properties",
+            Tab::SpritePreview => "Preview",
         }
         .into()
     }
@@ -465,6 +507,15 @@ impl TabViewer for Tabs<'_> {
                         theme::TEXT_WEAK,
                     );
                 }
+                if self.editor.editing_path() {
+                    painter.text(
+                        rect.center_bottom() - egui::vec2(0.0, 10.0),
+                        egui::Align2::CENTER_BOTTOM,
+                        crate::path_edit::HINT,
+                        egui::FontId::proportional(12.0),
+                        theme::TEXT,
+                    );
+                }
             }
             Tab::Hierarchy => hierarchy::ui(ui, self.editor),
             Tab::Inspector => inspector::ui(ui, self.editor),
@@ -490,6 +541,13 @@ impl TabViewer for Tabs<'_> {
             Tab::UiInspector => ui_inspector::ui(ui, self.editor),
             Tab::UiStyles => ui_styles::ui(ui, self.editor),
             Tab::UiPreview => ui_preview::ui(ui, self.editor),
+            Tab::VfxEmitters => vfx_emitters::ui(ui, self.editor),
+            Tab::VfxProperties => vfx_properties::ui(ui, self.editor),
+            Tab::SpriteFrames => sprites::frames(ui, self.editor),
+            Tab::SpriteAnims => sprites::anims(ui, self.editor),
+            Tab::SpriteCanvas => sprites::canvas(ui, self.editor),
+            Tab::SpriteProps => sprites::props(ui, self.editor),
+            Tab::SpritePreview => sprites::preview(ui, self.editor),
         }
     }
 
@@ -589,6 +647,7 @@ fn shortcuts(
             (Some('z'), _) => editor.undo(),
             (Some('y'), _) => editor.redo(),
             (Some('s'), _) => editor.save(),
+            (Some('b'), _) => editor.show_build = true,
             (Some('c'), _) if editor.workspace == Workspace::Animation => editor.copy_keys(),
             (Some('v'), _) if editor.workspace == Workspace::Animation => editor.paste_keys(),
             (Some('a'), _) if editor.workspace == Workspace::Animation => {
@@ -608,7 +667,17 @@ fn shortcuts(
         return;
     }
     // the grid of the tables has its own keys, so has the tree of an interface
-    if matches!(editor.workspace, Workspace::Data | Workspace::Ui) {
+    if matches!(
+        editor.workspace,
+        Workspace::Data | Workspace::Ui | Workspace::Sprites
+    ) {
+        return;
+    }
+    // an effect only has the camera to steer
+    if editor.workspace == Workspace::Vfx {
+        if keys.just_pressed(KeyCode::KeyF) {
+            editor.focus_requested = true;
+        }
         return;
     }
     if editor.terraforming() {
@@ -706,7 +775,17 @@ fn shortcuts(
                 editor.collider.picked = Picked::None;
             }
         }
+    } else if editor.editing_path() {
+        if keys.any_just_pressed([KeyCode::Delete, KeyCode::Backspace]) {
+            editor.remove_path_point();
+        }
+        if keys.any_just_pressed([KeyCode::Escape, KeyCode::KeyP]) {
+            editor.path_edit = None;
+        }
     } else {
+        if keys.just_pressed(KeyCode::KeyP) {
+            editor.toggle_path_edit();
+        }
         if keys.just_pressed(KeyCode::Delete) && editor.selection.is_some() {
             editor.delete_all(&editor.chosen());
         }
@@ -943,6 +1022,37 @@ fn game_menu(ui: &mut egui::Ui, editor: &mut Editor) {
     if item(ui, true, "Refresh Components", "") {
         editor.refresh_requested = true;
     }
+    if item(ui, true, "Open Save Folder", "") {
+        editor.status = game::open_saves(editor);
+    }
+    if item(ui, true, "Run Web Build", "") {
+        editor.status = match crate::build::serve_web(&editor.project.root) {
+            Ok(address) => {
+                ui.ctx().copy_text(address.clone());
+                format!("the web build runs at {address} (copied)")
+            }
+            Err(error) => error,
+        };
+    }
+    let walked = editor.active_prefab.is_none() && editor.map().def.nav.enabled;
+    if item(ui, walked && !editor.nav.baking(), "Bake Navigation", "") {
+        crate::nav::bake(editor);
+    }
+    if item(ui, true, "Check Texts", "") {
+        texts::check(editor);
+        editor.workspace = Workspace::Data;
+        if editor.data.text.is_none() {
+            editor.data.table = None;
+            editor.data.text = editor.project.texts.first().map(|doc| doc.name.clone());
+        }
+    }
+    ui.separator();
+    if item(ui, true, "Build…", "Ctrl+B") {
+        editor.show_build = true;
+    }
+    if item(ui, true, "Open Build Folder", "") {
+        editor.status = build::open_folder(editor);
+    }
     ui.separator();
     ui.checkbox(&mut editor.show_output, "Output");
     ui.checkbox(&mut editor.settings.live_save, "Live Save")
@@ -1173,6 +1283,10 @@ fn toolbar(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoSet
             // the tables bring their own tools
         } else if editor.workspace == Workspace::Ui {
             ui_canvas::toolbar(ui, editor);
+        } else if editor.workspace == Workspace::Vfx {
+            vfx_properties::toolbar(ui, editor);
+        } else if editor.workspace == Workspace::Sprites {
+            sprites::toolbar(ui, editor);
         } else {
             scene_tools(ui, editor, gizmo);
         }
@@ -1228,6 +1342,14 @@ fn scene_tools(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizm
         icon::BOUNDING_BOX,
         "Show colliders",
     );
+    theme::icon_toggle(
+        ui,
+        &mut editor.nav.show,
+        icon::POLYGON,
+        "Show the navigation mesh, Alt and two clicks try a way",
+    );
+    theme::icon_toggle(ui, &mut editor.show_effects, icon::SPARKLE, "Play effects");
+    theme::icon_toggle(ui, &mut editor.animate_paths, icon::PATH, "Animate paths");
     theme::icon_toggle(ui, &mut editor.show_lod, icon::STACK, "Show detail levels");
     theme::icon_toggle(
         ui,
@@ -1254,7 +1376,7 @@ pub fn add_menu(ui: &mut egui::Ui, editor: &mut Editor, parent: Option<mge_forma
         })]
     };
     let marker = || vec![ComponentDef::Marker(mge_format::MarkerDef::default())];
-    let entries: [(&str, Vec<ComponentDef>); 12] = [
+    let entries: [(&str, Vec<ComponentDef>); 20] = [
         ("empty", vec![]),
         ("cube", mesh(MeshShape::Cuboid { size: Vec3::ONE })),
         ("sphere", mesh(MeshShape::Sphere { radius: 0.5 })),
@@ -1306,7 +1428,40 @@ pub fn add_menu(ui: &mut egui::Ui, editor: &mut Editor, parent: Option<mge_forma
                 fov_y: std::f32::consts::FRAC_PI_4,
             })],
         ),
+        (
+            "follow camera",
+            vec![
+                ComponentDef::Camera(CameraDef::Perspective {
+                    fov_y: std::f32::consts::FRAC_PI_4,
+                }),
+                ComponentDef::FollowCamera(mge_format::FollowCameraDef {
+                    target: editor.selection,
+                    ..Default::default()
+                }),
+            ],
+        ),
+        (
+            "character",
+            vec![ComponentDef::CharacterController(
+                mge_format::CharacterControllerDef::default(),
+            )],
+        ),
         ("marker", marker()),
+        (
+            "navigation modifier",
+            vec![ComponentDef::NavModifier(mge_format::NavModifierDef::default())],
+        ),
+        ("path", vec![ComponentDef::Path(mge_format::PathDef::default())]),
+        ("water", vec![ComponentDef::Water(mge_format::WaterDef::default())]),
+        ("decal", vec![ComponentDef::Decal(mge_format::DecalDef::default())]),
+        (
+            "audio source",
+            vec![ComponentDef::AudioSource(mge_format::AudioSourceDef::default())],
+        ),
+        (
+            "particle effect",
+            vec![ComponentDef::ParticleEmitter(mge_format::ParticleEmitterDef::default())],
+        ),
         (
             "trigger",
             vec![
@@ -1575,6 +1730,137 @@ mod tests {
     }
 
     #[test]
+    fn the_text_panels_use_no_id_twice() {
+        use mge_format::{TextDef, TextEntry};
+
+        let root = std::env::temp_dir().join(format!("mge_editor_text_ids_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        editor.project.world.languages = vec!["en".into(), "de".into(), "ja".into()];
+        let entry = |key: &str, english: &str, german: &str| TextEntry {
+            key: key.into(),
+            texts: [("en", english), ("de", german)]
+                .into_iter()
+                .filter(|(_, text)| !text.is_empty())
+                .map(|(code, text)| (code.to_owned(), text.to_owned()))
+                .collect(),
+            ..Default::default()
+        };
+        let def = TextDef {
+            entries: vec![
+                entry("shop.title", "Shop", "Laden"),
+                entry("shop.coins", "{count} coins", "{anzahl} Münzen"),
+                entry("shop.hint", "first line\nsecond line", ""),
+                // the same key twice, as a table in the making has
+                entry("shop.hint", "", ""),
+            ],
+        };
+        editor.project.add_text("words", def).unwrap();
+        editor.project.add_text("more", TextDef::default()).unwrap();
+        editor.project.add_interface("hud").unwrap();
+        editor.workspace = Workspace::Data;
+        editor.data.text = Some("words".into());
+
+        let ctx = context();
+        let mut report = Vec::new();
+        for row in [None, Some(0), Some(1), Some(2)] {
+            editor.data.texts.row = row;
+            editor.data.texts.editing = row.map(|row| (row, 0, "typed".to_owned(), false));
+            let found = clashes(&ctx, |ui| {
+                ui.columns(3, |columns| {
+                    columns[0].push_id("tables", |ui| data::tables(ui, &mut editor));
+                    columns[1].push_id("grid", |ui| data::grid(ui, &mut editor));
+                    columns[2].push_id("row", |ui| data::row(ui, &mut editor));
+                });
+            });
+            report.extend(found.into_iter().map(|clash| format!("{row:?}: {clash}")));
+        }
+        assert!(report.is_empty(), "{}", report.join("\n"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_navigation_settings_use_no_id_twice() {
+        use mge_format::NavAreaDef;
+
+        let root = std::env::temp_dir().join(format!("mge_editor_nav_ids_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        let mut settings = editor.map().def.nav.clone();
+        settings.enabled = true;
+        // two areas of one name, as while typing
+        let area = NavAreaDef { name: "road".into(), cost: 0.5 };
+        settings.areas = vec![area.clone(), area];
+        editor.set_nav(settings);
+
+        let ctx = context();
+        let found = clashes(&ctx, |ui| nav::settings(ui, &mut editor));
+        assert!(found.is_empty(), "{}", found.join("\n"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_path_inspectors_use_no_id_twice() {
+        use mge_format::{PathDef, PathFollowerDef};
+
+        let root = std::env::temp_dir().join(format!("mge_editor_path_ids_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        // two points at one place, and two paths of one name
+        let mut path = PathDef::default();
+        path.points.push(path.points[1]);
+        let track = editor.add_entity("track", None, vec![ComponentDef::Path(path.clone())]);
+        editor.add_entity("track", None, vec![ComponentDef::Path(path.clone())]);
+        let follower = PathFollowerDef { path: Some(track), ..Default::default() };
+        let both = vec![ComponentDef::Path(path), ComponentDef::PathFollower(follower)];
+        let cart = editor.add_entity("cart", None, both);
+        editor.select(Some(cart));
+
+        let ctx = context();
+        let found = clashes(&ctx, |ui| inspector::ui(ui, &mut editor));
+        assert!(found.is_empty(), "{}", found.join("\n"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_water_panels_use_no_id_twice() {
+        use mge_format::{SeaDef, WaterDef};
+
+        let root = std::env::temp_dir().join(format!("mge_editor_water_ids_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        editor.set_sea(Some(SeaDef::default()), false);
+        let ctx = context();
+        // the sea of the map, with nothing selected
+        let found = clashes(&ctx, |ui| inspector::ui(ui, &mut editor));
+        assert!(found.is_empty(), "{}", found.join("\n"));
+        // two waters on one entity
+        let water = ComponentDef::Water(WaterDef::default());
+        let pond = editor.add_entity("pond", None, vec![water.clone(), water]);
+        editor.select(Some(pond));
+        let found = clashes(&ctx, |ui| inspector::ui(ui, &mut editor));
+        assert!(found.is_empty(), "{}", found.join("\n"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_decal_inspector_uses_no_id_twice() {
+        use mge_format::DecalDef;
+
+        let root = std::env::temp_dir().join(format!("mge_editor_decal_ids_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        // two decals on one entity
+        let decal = ComponentDef::Decal(DecalDef::default());
+        let stain = editor.add_entity("stain", None, vec![decal.clone(), decal]);
+        editor.select(Some(stain));
+        let ctx = context();
+        let found = clashes(&ctx, |ui| inspector::ui(ui, &mut editor));
+        assert!(found.is_empty(), "{}", found.join("\n"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn the_interface_panels_use_no_id_twice() {
         use mge_format::{UiLookDef, UiStyleDef, UiWidgetDef};
 
@@ -1638,6 +1924,132 @@ mod tests {
         }
         assert!(report.is_empty(), "{}", report.join("\n"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_effect_panels_use_no_id_twice() {
+        use mge_format::{AssetRef, BurstDef, EffectDef, EmitShape, EmitterDef, FrameMode};
+
+        let root = std::env::temp_dir().join(format!("mge_editor_vfx_ids_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        let shapes = [
+            EmitShape::Point,
+            EmitShape::Cone { angle: 25.0, radius: 0.1 },
+            EmitShape::Sphere { radius: 0.5, surface: true },
+            EmitShape::Box { size: bevy::math::Vec3::ONE },
+            EmitShape::Circle { radius: 0.5 },
+        ];
+        let emitters = (shapes.into_iter().enumerate())
+            .map(|(index, shape)| EmitterDef {
+                name: format!("emitter {index}"),
+                // a sheet shows every row there is
+                texture: Some(AssetRef::new("assets/textures/sheet.png")),
+                frames: bevy::math::UVec2::new(4, 2),
+                frame_mode: FrameMode::Fixed(3),
+                bursts: vec![BurstDef::default(), BurstDef::default()],
+                shape,
+                ..Default::default()
+            })
+            .collect();
+        let index = editor.project.add_effect("sparks", EffectDef { emitters }).unwrap();
+        editor.open_effect(index);
+        assert_eq!(editor.workspace, Workspace::Vfx);
+
+        let ctx = context();
+        let mut report = Vec::new();
+        for emitter in 0..5 {
+            editor.vfx.emitter = emitter;
+            let found = clashes(&ctx, |ui| {
+                ui.horizontal(|ui| vfx_properties::toolbar(ui, &mut editor));
+                ui.columns(2, |columns| {
+                    columns[0].push_id("emitters", |ui| vfx_emitters::ui(ui, &mut editor));
+                    columns[1].push_id("properties", |ui| vfx_properties::ui(ui, &mut editor));
+                });
+            });
+            report.extend(found.into_iter().map(|clash| format!("emitter {emitter}: {clash}")));
+        }
+        assert!(report.is_empty(), "{}", report.join("\n"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_sprite_panels_use_no_id_twice() {
+        use mge_format::{AssetRef, FrameDef, GridDef, SpriteAnimDef, SpriteSheetDef};
+
+        let root = std::env::temp_dir().join(format!("mge_editor_sheet_ids_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        image::RgbaImage::from_pixel(64, 32, image::Rgba([255, 255, 255, 255]))
+            .save(root.join("assets/hero.png"))
+            .unwrap();
+        let frames = (0..8u32)
+            .map(|index| FrameDef {
+                name: format!("frame_{index}"),
+                rect: [index % 4 * 16, index / 4 * 16, 16, 16],
+                border: [4, 4, 4, 4],
+                ..Default::default()
+            })
+            .collect();
+        let walk = SpriteAnimDef {
+            name: "walk".into(),
+            frames: vec![0, 1, 2, 3],
+            holds: vec![1.0, 2.0],
+            events: vec![(1, "step".into())],
+            ..Default::default()
+        };
+        let idle = SpriteAnimDef { name: "idle".into(), ..Default::default() };
+        let def = SpriteSheetDef {
+            image: AssetRef::new("assets/hero.png"),
+            image_size: bevy::math::UVec2::new(64, 32),
+            frames,
+            animations: vec![walk, idle],
+            ..Default::default()
+        };
+        let index = editor.project.add_sheet("hero", def).unwrap();
+        editor.open_sheet(index);
+        assert_eq!(editor.workspace, Workspace::Sprites);
+
+        let ctx = context();
+        let mut report = Vec::new();
+        let picks: [(&[usize], Option<usize>, Option<usize>, bool); 5] = [
+            (&[], None, None, false),
+            (&[2], None, None, true),
+            (&[1, 5, 6], Some(0), None, false),
+            (&[3], Some(0), Some(1), false),
+            (&[], Some(1), None, false),
+        ];
+        for (frames, animation, place, slice) in picks {
+            editor.sheet.frames = frames.to_vec();
+            editor.sheet.animation = animation;
+            editor.sheet.place = place;
+            editor.sheet.slice = slice.then_some(crate::sheet_edit::Slice {
+                grid: GridDef { cell: bevy::math::UVec2::splat(16), ..Default::default() },
+                skip_empty: true,
+            });
+            let found = clashes(&ctx, |ui| {
+                ui.horizontal(|ui| sprites::toolbar(ui, &mut editor));
+                ui.columns(5, |columns| {
+                    columns[0].push_id("frames", |ui| sprites::frames(ui, &mut editor));
+                    columns[1].push_id("anims", |ui| sprites::anims(ui, &mut editor));
+                    columns[2].push_id("canvas", |ui| sprites::canvas(ui, &mut editor));
+                    columns[3].push_id("props", |ui| sprites::props(ui, &mut editor));
+                    columns[4].push_id("preview", |ui| sprites::preview(ui, &mut editor));
+                });
+            });
+            let state = format!("{frames:?} {animation:?} {place:?}");
+            report.extend(found.into_iter().map(|clash| format!("{state}: {clash}")));
+        }
+        assert!(report.is_empty(), "{}", report.join("\n"));
+        assert!(editor.sheet.picture.is_some(), "the canvas reads the image");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_build_window_uses_no_id_twice() {
+        let found = clashes(&context(), build::sample);
+        assert!(found.is_empty(), "{}", found.join("\n"));
     }
 
     #[test]

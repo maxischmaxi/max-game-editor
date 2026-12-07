@@ -4,7 +4,15 @@ use bevy::asset::AssetPath;
 use mge_format::AssetRef;
 
 /// Top-level folders of a world that hold documents.
-pub const DOCUMENT_DIRS: [&str; 5] = ["maps", "prefabs", "materials", "tables", "ui"];
+pub const DOCUMENT_DIRS: [&str; 7] = [
+    "maps",
+    "prefabs",
+    "materials",
+    "tables",
+    "ui",
+    "audio",
+    "text",
+];
 
 /// Root folder of the world a document belongs to.
 ///

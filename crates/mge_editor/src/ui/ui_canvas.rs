@@ -8,6 +8,7 @@ use mge_format::UiSize;
 use crate::state::Editor;
 use crate::theme::{self, icon};
 use crate::ui_edit::{self, Forced, Zoom};
+use mge_runtime::input::Device;
 
 /// Sizes the interface can be looked at in.
 const RESOLUTIONS: [(&str, UVec2); 5] = [
@@ -85,11 +86,25 @@ pub fn toolbar(ui: &mut egui::Ui, editor: &mut Editor) {
             icon::PROHIBIT,
             "the selected node disabled",
         ),
+        (
+            Forced::Focused,
+            icon::CROSSHAIR,
+            "the selected node as a gamepad points at it",
+        ),
     ];
     let shown: Vec<(&str, &str)> = states.iter().map(|(_, icon, tip)| (*icon, *tip)).collect();
     let now = states.iter().position(|(state, ..)| *state == edit.forced);
     if let Some(picked) = theme::segmented(ui, "ui forced", now.unwrap_or(0), &shown) {
         edit.forced = states[picked].0;
+    }
+    theme::divider(ui);
+    let devices = [
+        (icon::KEYBOARD, "bindings as on keyboard and mouse"),
+        (icon::GAME_CONTROLLER, "bindings as on a gamepad"),
+    ];
+    let now = (edit.device == Device::Gamepad) as usize;
+    if let Some(picked) = theme::segmented(ui, "ui device", now, &devices) {
+        edit.device = [Device::KeyboardMouse, Device::Gamepad][picked];
     }
 }
 

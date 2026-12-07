@@ -34,6 +34,11 @@
 //!
 //! Columns are matched to fields by name. A column the struct does not have
 //! is ignored, a field without a column keeps its default.
+//!
+//! A string cell is handed over as written. One that names a text of the
+//! game (`#shop.title`) is turned into the language of the player where it
+//! is shown: interfaces do that on their own, code asks
+//! [`Texts::resolve`](crate::text::Texts::resolve).
 
 use bevy::asset::io::Reader;
 use bevy::asset::{AssetLoader, LoadContext};

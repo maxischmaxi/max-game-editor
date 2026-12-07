@@ -5,7 +5,8 @@ use std::{fs, path::Path};
 use bevy::math::IVec2;
 use mge_format::{
     AnimClipDef, AnimatorDef, AssetRef, ColliderAssetDef, Document, LodAssetDef, LodMeshesDef,
-    MapDef, PrefabDef, RigBone, RigDef, TableDef, TerrainTile, UiDef, WorldDef,
+    CueDef, EffectDef, SpriteSheetDef, MapDef, PrefabDef, RigBone, RigDef, TableDef, TerrainTile, TextDef, UiDef,
+    WorldDef,
 };
 
 use crate::{
@@ -33,6 +34,10 @@ pub enum Unit {
     Animator(AssetRef, AnimatorDef),
     Table(AssetRef, TableDef),
     Ui(AssetRef, UiDef),
+    Cue(AssetRef, CueDef),
+    Effect(AssetRef, EffectDef),
+    Sheet(AssetRef, SpriteSheetDef),
+    Text(AssetRef, TextDef),
     Rig(AssetRef, RigDef),
 }
 
@@ -48,6 +53,10 @@ pub enum Key {
     Animator(AssetRef),
     Table(AssetRef),
     Ui(AssetRef),
+    Cue(AssetRef),
+    Effect(AssetRef),
+    Sheet(AssetRef),
+    Text(AssetRef),
     Rig(AssetRef),
 }
 
@@ -116,6 +125,10 @@ fn write_unit(root: &Path, unit: Unit, saved: &mut Saved) -> Result<()> {
         Unit::Animator(path, def) => write(&at(&path), def.to_ron()?),
         Unit::Table(path, def) => write(&at(&path), def.to_ron()?),
         Unit::Ui(path, def) => write(&at(&path), def.to_ron()?),
+        Unit::Cue(path, def) => write(&at(&path), def.to_ron()?),
+        Unit::Effect(path, def) => write(&at(&path), def.to_ron()?),
+        Unit::Sheet(path, def) => write(&at(&path), def.to_ron()?),
+        Unit::Text(path, def) => write(&at(&path), def.to_ron()?),
         Unit::Rig(path, mut def) => {
             // the bones go along, a game does not read the model of a clip for them
             if let Ok(bones) = gltf_anim::rig_bones(&at(&def.model), def.scene) {

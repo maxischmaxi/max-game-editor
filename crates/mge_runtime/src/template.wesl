@@ -2,6 +2,13 @@
 //
 // params.values[i] is the i-th parameter of the material (up to 16),
 // texture_0..texture_3 are its textures in the order of the material.
+//
+// MGE_BAKE is defined while the editor draws the pictures of an impostor.
+// Leave out what moves with time there, the pictures show the model at rest:
+//
+// @if(!MGE_BAKE) {
+//     color *= 0.5 + 0.5 * sin(globals.time);
+// }
 
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},

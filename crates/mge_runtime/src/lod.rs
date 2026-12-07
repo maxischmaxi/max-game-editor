@@ -8,7 +8,8 @@ use bevy::asset::io::Reader;
 use bevy::asset::{AssetLoader, AssetPath, LoadContext, RenderAssetUsages};
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{
-    DynamicSkinnedMeshBounds, NoFrustumCulling, RenderLayers, VisibilityRange,
+    DynamicSkinnedMeshBounds, NoFrustumCulling, RenderLayers, VisibilityRange, VisibilitySystems,
+    VisibleEntities,
 };
 use bevy::gltf::GltfAssetLabel;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
@@ -327,6 +328,50 @@ impl LodApplied {
 #[derive(Component)]
 struct LodGroup;
 
+/// On a mesh of a prefab that several cameras stand around: its range is
+/// wide enough for all of them, each camera draws it only while the root of
+/// the prefab is this far away from it.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct LodPerView {
+    /// Root of the prefab.
+    pub origin: Vec3,
+    pub near: f32,
+    pub far: f32,
+}
+
+impl LodPerView {
+    /// Whether a camera at `eye` draws the mesh.
+    pub fn seen_from(&self, eye: Vec3) -> bool {
+        let distance = eye.distance(self.origin);
+        self.near <= distance && distance < self.far
+    }
+}
+
+/// Takes the meshes a camera is too near to or too far from out of what it
+/// draws. Shadows keep the wide range.
+fn per_view(
+    meshes: Query<&LodPerView>,
+    mut cameras: Query<(&GlobalTransform, &mut VisibleEntities), With<Camera3d>>,
+) {
+    if meshes.is_empty() {
+        return;
+    }
+    for (place, mut visible) in &mut cameras {
+        let eye = place.translation();
+        let hidden = |entity: &Entity| {
+            meshes
+                .get(*entity)
+                .is_ok_and(|mesh| !mesh.seen_from(eye))
+        };
+        // the list is only touched when something leaves it
+        if visible.get(std::any::TypeId::of::<Mesh3d>()).iter().any(hidden) {
+            visible
+                .get_mut(std::any::TypeId::of::<Mesh3d>())
+                .retain(|entity| !hidden(entity));
+        }
+    }
+}
+
 /// Steps the camera and the ranges of a prefab are rounded to, so a camera
 /// that barely moves does not make the renderer take all ranges again.
 const EYE_STEP: f32 = 0.25;
@@ -373,6 +418,16 @@ pub(crate) fn plugin(app: &mut App, settings: LodSettings) {
                 .chain()
                 .run_if(resource_exists::<Assets<Mesh>>),
         );
+    per_view_plugin(app);
+}
+
+/// Lets every camera draw the meshes with a [`LodPerView`] only within
+/// their distances. Part of the runtime, on its own for tools.
+pub fn per_view_plugin(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        per_view.after(VisibilitySystems::CheckVisibility),
+    );
 }
 
 /// Visibility of one level.
@@ -1169,7 +1224,11 @@ fn apply(
     mut lost_override: RemovedComponents<LodOverride>,
     mut lost_under: RemovedComponents<LodUnder>,
     nested: Query<(Entity, &LodUnder)>,
-    current: Query<(Option<&VisibilityRange>, Option<&Visibility>)>,
+    current: Query<(
+        Option<&VisibilityRange>,
+        Option<&Visibility>,
+        Option<&LodPerView>,
+    )>,
     groups: Query<(Entity, &GlobalTransform, &LodApplied), With<LodGroup>>,
     cameras: Query<&GlobalTransform, With<Camera3d>>,
     places: Query<Ref<GlobalTransform>>,
@@ -1296,7 +1355,7 @@ fn apply(
             }
             let origin = transform.translation();
             for &(entity, first, last) in &attached.meshes {
-                let Ok((range, visibility)) = current.get(entity) else {
+                let Ok((range, visibility, split)) = current.get(entity) else {
                     continue;
                 };
                 // how much further away than the root of the prefab the mesh is
@@ -1312,10 +1371,19 @@ fn apply(
                         shift = eyes.further(place.translation());
                     }
                 }
+                // what each camera cuts out of the range all of them share
+                let mut split_wanted = None;
                 let shown = match (shift != (0.0, 0.0), attached.group, now.cap) {
                     (false, ..) => span(&levels, first, last),
                     (true, true, _) => match span(&levels, first, last) {
                         Shown::Within(start, end) => {
+                            if shift.0 != shift.1 {
+                                split_wanted = Some(LodPerView {
+                                    origin,
+                                    near: start.start.max(0.0),
+                                    far: end.end,
+                                });
+                            }
                             Shown::Within(shifted(&start, shift.0), shifted(&end, shift.1))
                         }
                         shown => shown,
@@ -1357,6 +1425,12 @@ fn apply(
                     match range_wanted {
                         Some(range) => entity_commands.try_insert(range),
                         None => entity_commands.try_remove::<VisibilityRange>(),
+                    };
+                }
+                if split != split_wanted.as_ref() {
+                    match split_wanted {
+                        Some(split) => entity_commands.try_insert(split),
+                        None => entity_commands.try_remove::<LodPerView>(),
                     };
                 }
                 if !attached.foreign(entity, first) && visibility != Some(&visibility_wanted) {
@@ -1436,6 +1510,34 @@ mod tests {
                 other => panic!("expected a range, got {other:?}"),
             })
             .collect()
+    }
+
+    #[test]
+    fn each_camera_draws_its_own_level() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let split = |near: f32, far: f32| LodPerView {
+            origin: Vec3::ZERO,
+            near,
+            far,
+        };
+        let model = world.spawn(split(0.0, 50.0)).id();
+        let picture = world.spawn(split(50.0, FOREVER)).id();
+        let plain = world.spawn_empty().id();
+        let mut camera = |x: f32| {
+            let mut visible = VisibleEntities::default();
+            *visible.get_mut(std::any::TypeId::of::<Mesh3d>()) = vec![model, picture, plain];
+            let place = GlobalTransform::from_xyz(x, 0.0, 0.0);
+            world.spawn((Camera3d::default(), place, visible)).id()
+        };
+        let (near, far) = (camera(5.0), camera(200.0));
+        world.run_system_once(per_view).unwrap();
+        let drawn = |camera: Entity| {
+            let visible = world.get::<VisibleEntities>(camera).unwrap();
+            visible.get(std::any::TypeId::of::<Mesh3d>()).to_vec()
+        };
+        assert_eq!(drawn(near), [model, plain]);
+        assert_eq!(drawn(far), [picture, plain]);
     }
 
     #[test]

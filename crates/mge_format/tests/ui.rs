@@ -51,6 +51,7 @@ fn hud() -> UiDef {
         action: "buy".to_owned(),
         argument: "{id}".to_owned(),
         repeat: 0.1,
+        shortcut: "buy".to_owned(),
     };
     let fill = UiFill::Image {
         image: AssetRef::new("ui/bar.png"),

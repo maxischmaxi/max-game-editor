@@ -922,14 +922,32 @@ fn entity_icon(entity: &EntityDef) -> &'static str {
         icon::PACKAGE
     } else if has(|c| matches!(c, ComponentDef::Light { .. })) {
         icon::LIGHTBULB
+    } else if has(|c| matches!(c, ComponentDef::CharacterController { .. })) {
+        icon::PERSON_SIMPLE_WALK
     } else if has(|c| matches!(c, ComponentDef::Camera { .. })) {
         icon::VIDEO_CAMERA
     } else if has(|c| matches!(c, ComponentDef::TilemapLayer { .. })) {
         icon::GRID_FOUR
+    } else if has(|c| matches!(c, ComponentDef::SpriteAnimator { .. })) {
+        icon::FILM_STRIP
     } else if has(|c| matches!(c, ComponentDef::Sprite { .. })) {
         icon::IMAGE
     } else if has(|c| matches!(c, ComponentDef::Mesh { .. } | ComponentDef::Model { .. })) {
         icon::CUBE
+    } else if has(|c| matches!(c, ComponentDef::AudioSource { .. })) {
+        icon::SPEAKER_HIGH
+    } else if has(|c| matches!(c, ComponentDef::ParticleEmitter { .. })) {
+        icon::SPARKLE
+    } else if has(|c| matches!(c, ComponentDef::Path { .. })) {
+        icon::PATH
+    } else if has(|c| matches!(c, ComponentDef::Water { .. })) {
+        icon::WAVES
+    } else if has(|c| matches!(c, ComponentDef::Decal { .. })) {
+        icon::STAMP
+    } else if has(|c| matches!(c, ComponentDef::PathFollower { .. })) {
+        icon::ARROW_BEND_UP_RIGHT
+    } else if has(|c| matches!(c, ComponentDef::NavModifier { .. })) {
+        icon::POLYGON
     } else if has(|c| matches!(c, ComponentDef::Marker { .. })) {
         icon::MAP_PIN
     } else if has(|c| matches!(c, ComponentDef::Trigger { .. } | ComponentDef::Collider { .. })) {

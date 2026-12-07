@@ -55,6 +55,35 @@ fn build(mut editor: ResMut<Editor>, mut output: ResMut<Output>) {
     }
 }
 
+/// Shows the folder the game keeps its saves in. Answers with the status line.
+pub(super) fn open_saves(editor: &Editor) -> String {
+    let Some(folder) = game_config::of(&editor.project.root)
+        .filter(|config| !config.folder.as_os_str().is_empty())
+        .and_then(|config| config.save_folder())
+    else {
+        return "the save folder is unknown: set the game folder in the game settings".to_owned();
+    };
+    if !folder.is_dir() {
+        return format!("the game has not saved yet: {}", folder.display());
+    }
+    reveal(&folder)
+}
+
+/// Shows a folder in the file manager. Answers with the status line.
+pub(super) fn reveal(folder: &std::path::Path) -> String {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(target_os = "windows") {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    match std::process::Command::new(program).arg(folder).spawn() {
+        Ok(_) => format!("opened {}", folder.display()),
+        Err(error) => format!("could not open {}: {error}", folder.display()),
+    }
+}
+
 /// What a refresh of the game's components is waiting for.
 #[derive(Default)]
 enum Refresh {
@@ -68,11 +97,7 @@ const BUILD: &str = "Building";
 const DUMP: &str = "Reading components";
 
 /// Builds the game, lets it write its schema and reads that.
-fn refresh(
-    mut editor: ResMut<Editor>,
-    mut output: ResMut<Output>,
-    mut stage: Local<Refresh>,
-) {
+fn refresh(mut editor: ResMut<Editor>, mut output: ResMut<Output>, mut stage: Local<Refresh>) {
     let done = output.done.take();
     if std::mem::take(&mut editor.refresh_requested) {
         let config = game_config::of(&editor.project.root)
@@ -175,7 +200,9 @@ fn settings(
             view.folder = Some(Mutex::new(receiver));
         }
         Some(Action::Save) => {
-            match game_config::remember(&editor.project.root, draft.clone()) {
+            let remembered = game_config::remember(&editor.project.root, draft.clone());
+            let written = crate::steam::write_app_id(&draft.folder, draft.steam.app_id);
+            match remembered.and(written) {
                 Ok(()) => editor.status = "game settings saved".to_owned(),
                 Err(error) => editor.status = format!("could not save the game settings: {error}"),
             }
@@ -245,6 +272,21 @@ pub(super) fn settings_body(
                     }
                 });
             });
+            ui.end_row();
+
+            ui.label("Save name").on_hover_text(
+                "The name the game saves under, used to find its save folder. \
+                 Empty for the name of its package.",
+            );
+            theme::text_field(ui, &mut draft.game_name, "package name", 280.0);
+            ui.end_row();
+
+            ui.label("Steam app id").on_hover_text(
+                "0 for a game that is not on Steam, 480 is the test app of Valve. \
+                 Written as steam_appid.txt into the game folder, so the game starts \
+                 outside Steam while developing.",
+            );
+            ui.add(egui::DragValue::new(&mut draft.steam.app_id).speed(1.0));
             ui.end_row();
         });
     let rest = ui.available_height() - theme::CONTROL;

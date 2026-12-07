@@ -34,6 +34,10 @@ pub struct Settings {
     pub show_grid: bool,
     /// Kind of each marker written next to it.
     pub marker_labels: bool,
+    /// How loud sounds are played from the asset browser and the inspector.
+    pub preview_volume: f32,
+    /// Sounds placed in the map play in the viewport.
+    pub play_sounds: bool,
     pub vsync: bool,
     /// What the viewport is drawn with. The window is left to the editor.
     pub graphics: GraphicsSettings,
@@ -70,6 +74,8 @@ impl Default for Settings {
             show_coordinates: true,
             show_grid: true,
             marker_labels: true,
+            preview_volume: 0.8,
+            play_sounds: false,
             vsync: true,
             graphics: Self::default_graphics(),
             snap_translate: 0.5,

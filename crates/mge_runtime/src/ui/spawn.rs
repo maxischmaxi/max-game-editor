@@ -20,12 +20,14 @@ use super::bind::{BoundBar, BoundFlag, BoundList, BoundText, Rebind};
 use super::tooltip::Tip;
 use super::values::UiInItem;
 use super::widgets::{
+    UiSheetFrame,
     BoundSlider, BoundToggle, Fill, Paint, SliderParts, StateLook, StatePaint, TextTint,
-    ToggleParts, UiButton,
+    ToggleParts, UiButton, UiGlyph,
 };
 use crate::ActiveWorld;
 use crate::assets::{MgeLoadError, MgeWorld, read_document};
 use crate::paths::{resolve, world_root};
+use crate::sprite_anim::MgeSpriteSheet;
 
 /// Interfaces show each other this deep at most.
 const INSTANCE_DEPTH: u8 = 8;
@@ -35,6 +37,7 @@ const INSTANCE_DEPTH: u8 = 8;
 pub struct MgeUi {
     pub def: UiDef,
     pub images: HashMap<AssetRef, Handle<Image>>,
+    pub sheets: HashMap<AssetRef, Handle<MgeSpriteSheet>>,
     pub fonts: HashMap<AssetRef, Handle<Font>>,
     pub theme: Option<Handle<MgeUi>>,
     pub instances: HashMap<AssetRef, Handle<MgeUi>>,
@@ -69,6 +72,8 @@ pub struct UiFiles {
     pub fonts: Vec<AssetRef>,
     /// The interfaces its instances show.
     pub interfaces: Vec<AssetRef>,
+    /// The sprite sheets its images take frames from.
+    pub sheets: Vec<AssetRef>,
 }
 
 impl UiFiles {
@@ -78,6 +83,7 @@ impl UiFiles {
             images,
             fonts,
             interfaces,
+            sheets,
         } = &mut files;
         for style in &def.styles {
             look_files(&style.look, images, fonts);
@@ -85,6 +91,7 @@ impl UiFiles {
         for node in &def.nodes {
             look_files(&node.look, images, fonts);
             match &node.widget {
+                UiWidgetDef::Image { sheet: Some(sheet), .. } => sheets.push(sheet.clone()),
                 UiWidgetDef::Image { image, .. } => images.push(image.clone()),
                 UiWidgetDef::Bar { fill, .. } => fill_image(&Some(fill.clone()), images),
                 UiWidgetDef::Instance { ui } => interfaces.push(ui.clone()),
@@ -94,6 +101,7 @@ impl UiFiles {
         images.retain(|image| !image.0.is_empty());
         fonts.retain(|font| !font.0.is_empty());
         interfaces.retain(|other| !other.0.is_empty());
+        sheets.retain(|sheet| !sheet.0.is_empty());
         files
     }
 }
@@ -119,6 +127,7 @@ impl AssetLoader for MgeUiLoader {
             images,
             fonts,
             interfaces: mut others,
+            sheets,
         } = UiFiles::of(&def);
         // an interface that shows itself would wait for itself
         others.retain(|other| resolve(&root, other) != own);
@@ -126,6 +135,9 @@ impl AssetLoader for MgeUiLoader {
             .filter(|theme| !theme.0.is_empty() && resolve(&root, theme) != own)
             .map(|theme| ctx.load(resolve(&root, theme)));
         Ok(MgeUi {
+            sheets: (sheets.into_iter())
+                .map(|sheet| (sheet.clone(), ctx.load(resolve(&root, &sheet))))
+                .collect(),
             images: (images.into_iter())
                 .map(|image| (image.clone(), ctx.load(resolve(&root, &image))))
                 .collect(),
@@ -342,6 +354,41 @@ pub fn node_of(layout: &UiLayoutDef, parent: UiDirection) -> (Node, UiTransform)
     (node, transform)
 }
 
+/// Places a node without children by its own align and justify, which
+/// have nothing else to act on. Stretch follows what the parent says.
+pub fn place_self(node: &mut Node, layout: &UiLayoutDef, parent: UiDirection) {
+    if layout.anchor.is_some() {
+        return;
+    }
+    if node.align_self == AlignSelf::Auto {
+        node.align_self = match layout.align {
+            UiAlign::Start => AlignSelf::FlexStart,
+            UiAlign::Center => AlignSelf::Center,
+            UiAlign::End => AlignSelf::FlexEnd,
+            UiAlign::Stretch => AlignSelf::Auto,
+        };
+    }
+    // free space along the parent goes to the margins
+    let (before, after) = match parent {
+        UiDirection::Row => (&mut node.margin.left, &mut node.margin.right),
+        UiDirection::Column => (&mut node.margin.top, &mut node.margin.bottom),
+    };
+    match layout.justify {
+        UiJustify::Center => (*before, *after) = (Val::Auto, Val::Auto),
+        UiJustify::End => *before = Val::Auto,
+        _ => {}
+    }
+}
+
+/// Whether a widget lays out children of the document.
+fn holds_nodes(widget: &UiWidgetDef) -> bool {
+    use UiWidgetDef::*;
+    matches!(
+        widget,
+        Panel | Button { .. } | List { .. } | Instance { .. } | Slot
+    )
+}
+
 /// The documents a look can come from.
 struct Source<'a> {
     ui: &'a MgeUi,
@@ -462,6 +509,9 @@ pub(crate) fn spawn_node(
     let text = look.text.clone().unwrap_or_else(|| inherit.text.clone());
 
     let (mut node, transform) = node_of(&def.layout, inherit.direction);
+    if !holds_nodes(&def.widget) {
+        place_self(&mut node, &def.layout, inherit.direction);
+    }
     if let Some(border) = look.border {
         node.border = UiRect::all(px(border.width));
     }
@@ -520,7 +570,7 @@ pub(crate) fn spawn_node(
             .and_then(|style| style.background.as_ref())
             .map(|fill| source.fill(fill, 1.0));
         entity.insert(Tip {
-            parts: parse_template(&def.tooltip),
+            written: def.tooltip.clone(),
             background: background.unwrap_or(Fill::Color(Color::srgba(0.05, 0.05, 0.07, 0.95))),
             radius: style.as_ref().and_then(|style| style.radius).unwrap_or(4.0),
             text: source.text(&look, 1.0),
@@ -537,19 +587,20 @@ pub(crate) fn spawn_node(
             entity.insert(UiSlot);
         }
         UiWidgetDef::Text { text: written } => {
-            let parts = parse_template(written);
             entity.insert((
                 Text::default(),
                 source.text(&text, opacity),
                 TextTint(color(text.color, opacity)),
             ));
-            if has_placeholders(&parts) {
-                entity.insert(BoundText { parts });
+            // the text of a key depends on the language
+            let parts = parse_template(mge_format::literal_text(written));
+            if mge_format::text_key(written).is_some() || has_placeholders(&parts) {
+                entity.insert(BoundText::new(written));
             } else {
                 let literal: String = (parts.iter())
-                    .map(|part| match part {
-                        mge_format::TemplatePart::Literal(text) => text.as_str(),
-                        mge_format::TemplatePart::Value { .. } => "",
+                    .filter_map(|part| match part {
+                        mge_format::TemplatePart::Literal(text) => Some(text.as_str()),
+                        _ => None,
                     })
                     .collect();
                 entity.insert(Text::new(literal));
@@ -559,8 +610,25 @@ pub(crate) fn spawn_node(
             image,
             tint,
             keep_aspect,
+            action,
+            sheet,
+            frame,
         } => {
             seen = true;
+            if let Some(sheet) = (sheet.as_ref()).and_then(|sheet| source.ui.sheets.get(sheet)) {
+                entity.insert(UiSheetFrame {
+                    sheet: sheet.clone(),
+                    frame: frame.clone(),
+                    shown: false,
+                });
+            } else if !action.is_empty() {
+                entity.insert(UiGlyph {
+                    action: action.clone(),
+                    root: handle.path().map(world_root),
+                    tint: color(*tint, opacity),
+                    shown: String::new(),
+                });
+            }
             entity.insert(ImageNode {
                 image: source.image(image),
                 color: color(*tint, opacity),
@@ -576,6 +644,7 @@ pub(crate) fn spawn_node(
             action,
             argument,
             repeat,
+            shortcut,
         } => {
             (seen, wants_pointer) = (true, true);
             entity.insert((
@@ -585,6 +654,7 @@ pub(crate) fn spawn_node(
                     argument: parse_template(argument),
                     repeat: *repeat,
                     held: 0.0,
+                    shortcut: shortcut.clone(),
                 },
             ));
         }
@@ -832,5 +902,34 @@ pub(crate) fn reload(
             .entity(root)
             .despawn_related::<Children>()
             .remove::<Built>();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_node_without_children_places_itself() {
+        let layout = UiLayoutDef {
+            align: UiAlign::Center,
+            justify: UiJustify::Center,
+            ..Default::default()
+        };
+        let (mut node, _) = node_of(&layout, UiDirection::Column);
+        place_self(&mut node, &layout, UiDirection::Column);
+        assert_eq!(node.align_self, AlignSelf::Center);
+        assert_eq!(
+            (node.margin.top, node.margin.bottom),
+            (Val::Auto, Val::Auto)
+        );
+        assert_ne!(node.margin.left, Val::Auto);
+
+        // untouched layouts keep following the parent
+        let plain = UiLayoutDef::default();
+        let (mut node, _) = node_of(&plain, UiDirection::Row);
+        let before = node.clone();
+        place_self(&mut node, &plain, UiDirection::Row);
+        assert_eq!(node, before);
     }
 }

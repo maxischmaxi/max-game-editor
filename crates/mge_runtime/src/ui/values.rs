@@ -6,6 +6,8 @@ use bevy::prelude::*;
 use mge_format::{TemplatePart, ValueFormat};
 use mge_num::{Big, Format, Notation};
 
+use crate::text::{Category, Texts, count_of, form_of, plural};
+
 /// One value an interface shows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiValue {
@@ -239,14 +241,24 @@ fn plain(number: f64, out: &mut String) {
     out.push_str(if text == "-0" { "0" } else { text });
 }
 
-fn write(value: &UiValue, format: ValueFormat, numbers: &Format, out: &mut String) {
+fn write(
+    value: &UiValue,
+    format: ValueFormat,
+    numbers: &Format,
+    texts: Option<&Texts>,
+    out: &mut String,
+) {
     let scientific = Format {
         notation: Notation::Scientific,
         plain_below: 1000.0,
         ..*numbers
     };
     match value {
-        UiValue::Text(text) => out.push_str(text),
+        // a value can name a key like a written text does
+        UiValue::Text(text) => match texts {
+            Some(texts) => out.push_str(&texts.resolve(text)),
+            None => out.push_str(text),
+        },
         UiValue::Bool(set) => out.push_str(if *set { "yes" } else { "no" }),
         UiValue::Number(number) => match format {
             ValueFormat::Plain => plain(*number, out),
@@ -285,12 +297,14 @@ fn write(value: &UiValue, format: ValueFormat, numbers: &Format, out: &mut Strin
     }
 }
 
-/// Writes a template with its values into `out`.
+/// Writes a template with its values into `out`. With `texts`, text values
+/// that name a key are looked up and plurals follow the language.
 pub(crate) fn render(
     parts: &[TemplatePart],
     values: &UiValues,
     scope: Option<&UiInItem>,
     numbers: &Format,
+    texts: Option<&Texts>,
     out: &mut String,
 ) {
     out.clear();
@@ -298,7 +312,7 @@ pub(crate) fn render(
         match part {
             TemplatePart::Literal(text) => out.push_str(text),
             TemplatePart::Value { name, format } => match values.find(name, scope) {
-                Some(Found::Value(value)) => write(value, *format, numbers, out),
+                Some(Found::Value(value)) => write(value, *format, numbers, texts, out),
                 Some(Found::Index(place)) => out.push_str(&place.to_string()),
                 Some(Found::Id(id)) => out.push_str(id),
                 // a typo shows while developing and is quiet in a release
@@ -309,6 +323,36 @@ pub(crate) fn render(
                 }
                 None => {}
             },
+            TemplatePart::Plural {
+                name,
+                format,
+                forms,
+            } => {
+                let found = values.find(name, scope);
+                let count = match &found {
+                    Some(Found::Value(UiValue::Number(number))) => count_of(*number),
+                    Some(Found::Value(UiValue::Big(number))) => count_of(number.to_f64()),
+                    Some(Found::Index(place)) => Some(*place as u64),
+                    _ => None,
+                };
+                let category = count.map_or(Category::Other, |n| match texts {
+                    Some(texts) => texts.category(n),
+                    None => plural("en", n),
+                });
+                for piece in form_of(forms, category).split_inclusive('#') {
+                    match (piece.strip_suffix('#'), &found) {
+                        (Some(before), Some(Found::Value(value))) => {
+                            out.push_str(before);
+                            write(value, *format, numbers, texts, out);
+                        }
+                        (Some(before), Some(Found::Index(place))) => {
+                            out.push_str(before);
+                            out.push_str(&place.to_string());
+                        }
+                        _ => out.push_str(piece),
+                    }
+                }
+            }
         }
     }
 }
@@ -326,6 +370,7 @@ mod tests {
             values,
             None,
             &Format::default(),
+            None,
             &mut out,
         );
         out
@@ -365,7 +410,7 @@ mod tests {
         };
         let mut out = String::new();
         let parts = parse_template("{index} {id} {name} {rest}");
-        render(&parts, &values, Some(&scope), &Format::default(), &mut out);
+        render(&parts, &values, Some(&scope), &Format::default(), None, &mut out);
         assert_eq!(out, "1 mine Mine kept");
         assert!(values.flag("index", Some(&scope)));
         assert!(!values.flag("!name", Some(&scope)));

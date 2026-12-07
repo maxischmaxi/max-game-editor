@@ -27,7 +27,7 @@ pub fn render_plugin() -> RenderPlugin {
         ("WGPU_VALIDATION", InstanceFlags::VALIDATION),
         ("WGPU_DEBUG", InstanceFlags::DEBUG),
     ] {
-        if std::env::var_os(name).is_none() {
+        if crate::platform::var(name).is_none() {
             settings.instance_flags.remove(flag);
         }
     }

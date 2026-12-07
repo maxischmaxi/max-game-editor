@@ -76,6 +76,7 @@ pub fn plugin(app: &mut App) {
                 drive_clock,
                 draw_markers,
                 draw_colliders,
+                draw_characters,
                 hold_offset_grip,
             ),
         )
@@ -97,10 +98,13 @@ pub fn plugin(app: &mut App) {
 }
 
 fn setup(mut commands: Commands, mut maps: ResMut<Assets<MgeMap>>) {
+    // a camera that follows would run away from where it was put
+    commands.insert_resource(mge_runtime::follow::FollowPaused(true));
     let handle = maps.add(MgeMap {
         def: default(),
         deps: default(),
         sky_shader: None,
+        nav: None,
     });
     let root = commands.spawn(MapRoot(handle.clone())).id();
     commands.insert_resource(Preview { handle, root });
@@ -201,6 +205,7 @@ fn sync_preview(
     mut transforms: Query<&mut Transform>,
     mut layers: Query<&mut MgeTilemapLayer>,
     sky_shaders: Query<&MapSkyShader>,
+    seas: Query<Entity, With<mge_runtime::water::Sea>>,
     mut rebuilt: Local<Option<Instant>>,
 ) {
     let editor = editor.bypass_change_detection();
@@ -254,6 +259,18 @@ fn sync_preview(
             None => {
                 commands.entity(preview.root).remove::<MgeTerrain>();
             }
+        }
+    }
+    if std::mem::take(&mut editor.sea_changed) && sync != Sync::Rebuild {
+        // the sea is swapped in place, the map stays
+        for sea in &seas {
+            commands.entity(sea).despawn();
+        }
+        if let Some(sea) = &editor.map().def.sea {
+            let mut deps = Deps::default();
+            deps.add_water(&sea.look, &project_root(), &mut &*server);
+            let map = (sea.look.normal_map.as_ref()).and_then(|map| deps.normals.get(map).cloned());
+            commands.spawn((mge_runtime::water::Sea::new(sea, map), ChildOf(preview.root)));
         }
     }
     if std::mem::take(&mut editor.sky_changed) && sync != Sync::Rebuild {
@@ -344,6 +361,9 @@ fn sync_preview(
             if let Some(def) = &def.terrain {
                 terrain_deps(def, &terrain.tiles, &mut deps, &server);
             }
+            if let Some(sea) = &def.sea {
+                deps.add_water(&sea.look, &project_root(), &mut &*server);
+            }
             // replacing the asset makes the runtime respawn the map
             if let Some(mut map) = maps.get_mut(&preview.handle) {
                 let sky_shader = sky_shader(def.sky.as_ref(), &server);
@@ -351,6 +371,8 @@ fn sync_preview(
                     def,
                     deps,
                     sky_shader,
+                    // the editor draws the mesh itself
+                    nav: None,
                 };
             }
         }
@@ -395,7 +417,7 @@ fn focus_selection(
     let target = editor
         .selection
         .filter(|_| !editor.painting() && !editor.terraforming() && !editor.staging())
-        .filter(|_| editor.sub_selection.is_none())
+        .filter(|_| editor.sub_selection.is_none() && !editor.editing_path())
         .and_then(|id| index.0.get(&id))
         .copied();
     for entity in &focused {
@@ -520,9 +542,12 @@ fn update_palette(
     }
 }
 
-fn pick(
+pub(crate) fn pick(
     mut editor: ResMut<Editor>,
     mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    // decals are picked at their mark, not where they show
+    overlay: Query<(), Or<(With<crate::nav::NavOverlay>, With<mge_runtime::decal::DecalQuad>)>>,
     window: Single<&Window, With<PrimaryWindow>>,
     camera: Single<(&Camera, &GlobalTransform), With<ViewportCamera>>,
     gizmo: Res<TransformGizmoState>,
@@ -532,10 +557,11 @@ fn pick(
     sprites: Query<(Entity, &GlobalTransform, &Sprite)>,
     images: Res<Assets<Image>>,
     globals: Query<&GlobalTransform>,
+    paths: Query<(&MgeEntity, &mge_runtime::spline::Path, &GlobalTransform)>,
     mut ray_cast: MeshRayCast,
     mut pressed_at: Local<Option<Vec2>>,
 ) {
-    if editor.painting() || editor.terraforming() || editor.staging() {
+    if editor.painting() || editor.terraforming() || editor.staging() || editor.editing_path() {
         *pressed_at = None;
         return;
     }
@@ -543,8 +569,10 @@ fn pick(
         return;
     };
     if mouse.just_pressed(MouseButton::Left) {
+        // with alt the click tries a way over the navigation mesh
+        let probing = editor.nav.show && keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
         let free = editor.viewport_hovered && gizmo.hovered_axis.is_none() && !gizmo.active;
-        *pressed_at = free.then_some(cursor);
+        *pressed_at = (free && !probing).then_some(cursor);
     }
     if !mouse.just_released(MouseButton::Left) {
         return;
@@ -605,9 +633,10 @@ fn pick(
             inside.then_some((entity, distance))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1));
+    let solid = |entity: Entity| !overlay.contains(entity);
     let hit = sprite.or_else(|| {
         ray_cast
-            .cast_ray(ray, &MeshRayCastSettings::default())
+            .cast_ray(ray, &MeshRayCastSettings::default().with_filter(&solid))
             .first()
             .map(|(entity, hit)| (*entity, hit.distance))
     });
@@ -626,7 +655,12 @@ fn pick(
         let transform = globals.get(*index.0.get(&entity.id)?).ok()?;
         Some((entity.id, mark_hit(ray, mark, transform)?))
     });
-    let mark = marks.min_by(|a, b| a.1.total_cmp(&b.1));
+    // a path is only its line
+    let lines = paths.iter().filter_map(|(entity, path, place)| {
+        let hit = crate::path_edit::line_hit(ray, camera, camera_transform, path, place)?;
+        Some((entity.id, hit.0))
+    });
+    let mark = marks.chain(lines).min_by(|a, b| a.1.total_cmp(&b.1));
     let nearest = match (picked, mark) {
         (Some(picked), Some(mark)) if mark.1 < picked.1 => Some(mark),
         (None, mark) => mark,
@@ -641,6 +675,11 @@ enum Mark {
     Light,
     Camera,
     Marker(MarkerShape),
+    /// A sound, with the distances it is fully heard and silent at when it has a place.
+    Sound(Option<(f32, f32)>),
+    Effect,
+    /// A decal, it is picked at its middle.
+    Decal,
 }
 
 /// Radius within which a click takes the mark of a point.
@@ -657,6 +696,12 @@ fn mark_of(entity: &EntityDef) -> Option<(Mark, Color)> {
         ComponentDef::Marker(marker) => {
             let [r, g, b, _] = marker.color.0;
             Some((Mark::Marker(marker.shape), Color::srgb(r, g, b)))
+        }
+        ComponentDef::ParticleEmitter(_) => Some((Mark::Effect, Color::srgb(1.0, 0.6, 0.9))),
+        ComponentDef::Decal(_) => Some((Mark::Decal, Color::srgb(0.95, 0.6, 0.35))),
+        ComponentDef::AudioSource(source) => {
+            let reach = (source.spatial).then_some((source.reference_distance, source.max_distance));
+            Some((Mark::Sound(reach), Color::srgb(0.45, 0.9, 0.6)))
         }
         _ => None,
     })
@@ -762,7 +807,22 @@ fn draw_markers(
                 labels.0.push((place * window.scale_factor(), kind.clone()));
             }
         }
-        if !matches!(mark, Mark::Marker(MarkerShape::Box { .. } | MarkerShape::Sphere { .. })) {
+        if let Mark::Sound(reach) = mark {
+            let pose = Isometry3d::from_translation(position);
+            gizmos.sphere(pose, 0.15, color);
+            if let Some((reference, max)) = reach
+                && editor.selection == Some(entity.id)
+            {
+                gizmos.primitive_3d(&Sphere::new(reference.max(0.0)), pose, accent);
+                gizmos.primitive_3d(&Sphere::new(max.max(0.0)), pose, accent.with_alpha(0.3));
+            }
+        } else if mark == Mark::Decal {
+            let flat = transform.rotation() * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+            gizmos.rect(Isometry3d::new(position, flat), Vec2::splat(0.3), color);
+        } else if mark == Mark::Effect {
+            gizmos.sphere(Isometry3d::from_translation(position), 0.15, color);
+            gizmos.arrow(position, position + transform.up() * 0.6, color);
+        } else if !matches!(mark, Mark::Marker(MarkerShape::Box { .. } | MarkerShape::Sphere { .. })) {
             gizmos.sphere(Isometry3d::from_translation(position), 0.15, color);
             gizmos.arrow(position, position + transform.forward() * 0.6, color);
         }
@@ -854,6 +914,47 @@ type MeshEdges = HashMap<(AssetId<Mesh>, bool), Vec<[Vec3; 2]>>;
 const TRIMESH_WIRE_LIMIT: usize = 30_000;
 
 /// Draws the colliders of everything spawned, prefab instances included.
+/// The capsule of every character, the selected one with the ledge it
+/// steps onto and the steepest ground it walks.
+fn draw_characters(
+    editor: Res<Editor>,
+    index: Res<LiveIndex>,
+    characters: Query<(Entity, &GlobalTransform, &mge_runtime::controller::CharacterController)>,
+    mut gizmos: Gizmos,
+) {
+    if !editor.show_colliders || editor.staging() {
+        return;
+    }
+    let selected = editor.selection.and_then(|id| index.0.get(&id)).copied();
+    for (entity, transform, character) in &characters {
+        let def = &character.def;
+        let marked = Some(entity) == selected;
+        let color = if marked {
+            SELECTED_COLLIDER_COLOR
+        } else {
+            COLLIDER_COLOR
+        };
+        let feet = transform.translation();
+        let height = def.capsule_height();
+        let radius = def.radius.clamp(0.01, height * 0.5);
+        let capsule = Capsule3d::new(radius, (height - radius * 2.0).max(0.0));
+        gizmos.primitive_3d(&capsule, feet + Vec3::Y * height * 0.5, color);
+        if !marked {
+            continue;
+        }
+        let flat = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        let ring = Isometry3d::new(feet + Vec3::Y * def.step_height, flat);
+        gizmos.circle(ring, radius * 1.5, color);
+        // the steepest ground, as a ramp ahead of the feet
+        let ahead = transform.rotation() * Vec3::NEG_Z;
+        let ahead = Vec3::new(ahead.x, 0.0, ahead.z).normalize_or(Vec3::NEG_Z);
+        let slope = def.max_slope.clamp(0.0, 89.0).to_radians();
+        let foot = feet + ahead * radius;
+        gizmos.line(foot, foot + ahead, color);
+        gizmos.line(foot, foot + ahead * slope.cos() + Vec3::Y * slope.sin(), color);
+    }
+}
+
 fn draw_colliders(
     editor: Res<Editor>,
     index: Res<LiveIndex>,
@@ -1086,7 +1187,7 @@ fn hold_offset_grip(
     state: Res<TransformGizmoState>,
     mut grips: Query<(Entity, &ChildOf, &mut Transform), With<OffsetGrip>>,
 ) {
-    let busy = editor.painting() || editor.terraforming() || editor.staging();
+    let busy = editor.painting() || editor.terraforming() || editor.staging() || editor.editing_path();
     let wanted = editor
         .selected_collider()
         .filter(|_| !busy)

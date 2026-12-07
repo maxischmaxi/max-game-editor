@@ -14,6 +14,7 @@ mge_collider = { path = "crates/mge_collider" }
 mge_lod = { path = "crates/mge_lod" }
 mge_anim = { path = "crates/mge_anim" }
 mge_num = { path = "crates/mge_num" }
+mge_save = { path = "crates/mge_save" }
 
 bevy = { version = "0.20", default-features = false }
 bevy_math = { version = "0.20", default-features = false, features = ["std", "serialize"] }
@@ -26,10 +27,13 @@ avian2d = "0.8"
 # same version avian builds on
 parry3d = "0.31"
 bevy_egui = "0.43"
+bevy_seedling = "0.9"
 egui_dock = "0.21"
 egui-phosphor = "0.14"
 rfd = "0.18"
 miniz_oxide = "0.8"
+# navigation mesh baking, the core without its bevy integration
+rerecast = { version = "1.0.0", default-features = false, features = ["std"] }
 gltf = { version = "1.4", features = ["extras"] }
 serde_json = "1"
 ufbx = "0.11"

@@ -8,9 +8,11 @@ mod anim;
 mod anim_graph;
 mod bench;
 mod browse;
+mod build;
 mod bvh;
 mod camera;
 mod collider;
+mod decal_edit;
 mod export;
 mod fbx;
 mod game_config;
@@ -22,9 +24,14 @@ mod hit;
 mod import;
 mod import_plan;
 mod jobs;
+mod nav;
+mod nav_bake;
+mod path_edit;
 mod save;
 mod scan;
+mod serve;
 mod impostor;
+mod impostor_check;
 mod launcher;
 mod lod;
 mod preload;
@@ -33,17 +40,25 @@ mod project;
 mod quiet;
 mod recent;
 mod settings;
+mod sound;
 mod state;
+mod steam;
 mod table_edit;
 mod templates;
 mod terraform;
+mod text_edit;
 mod theme;
 mod thumbnails;
 mod ui;
 mod ui_edit;
+mod sheet_edit;
+mod vfx_edit;
+mod vfx_stage;
 mod ui_stage;
 mod undo_tree;
+mod water_presets;
 mod workspace;
+mod zip;
 
 use std::path::PathBuf;
 
@@ -104,6 +119,13 @@ fn main() {
         launcher::run(launcher::Start::Home);
         return;
     };
+    if path.as_os_str() == "--check-impostors" {
+        let Some(out) = std::env::args_os().nth(2).map(PathBuf::from) else {
+            eprintln!("usage: mge_editor --check-impostors <folder>");
+            std::process::exit(2);
+        };
+        std::process::exit(if impostor_check::run(&out) { 0 } else { 1 });
+    }
     if path.as_os_str() == "--shoot-templates" {
         let folder = std::env::args_os().nth(2).map_or_else(
             || PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/templates")),
@@ -307,8 +329,13 @@ fn main() {
         settings::plugin,
         thumbnails::plugin,
         ui_stage::plugin,
+        sound::plugin,
         ui::plugin,
     ));
+    app.add_plugins(vfx_stage::plugin);
+    app.add_plugins(nav::plugin);
+    app.add_plugins(path_edit::plugin);
+    app.add_plugins(decal_edit::plugin);
     if let Some(config) = bench {
         bench::plugin(&mut app, config);
     }

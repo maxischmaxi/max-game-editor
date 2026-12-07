@@ -12,6 +12,22 @@ pub struct SchemaDef {
     pub components: Vec<ComponentSchema>,
     /// Types the rows of tables are read into.
     pub rows: Vec<ComponentSchema>,
+    /// The input actions of the game with what they are bound to.
+    pub actions: Vec<ActionSchema>,
+}
+
+/// An input action as interfaces show it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ActionSchema {
+    pub name: String,
+    pub label: String,
+    /// The binding as text on keyboard and mouse, and on a gamepad.
+    pub keyboard: String,
+    pub gamepad: String,
+    /// Names of the glyphs, empty when the binding has none.
+    pub keyboard_glyph: String,
+    pub gamepad_glyph: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -174,6 +190,14 @@ mod tests {
                 ],
             }],
             rows: Vec::new(),
+            actions: vec![ActionSchema {
+                name: "jump".to_owned(),
+                label: "Jump".to_owned(),
+                keyboard: "Space".to_owned(),
+                gamepad: "A".to_owned(),
+                keyboard_glyph: "key_space".to_owned(),
+                gamepad_glyph: "pad_south".to_owned(),
+            }],
         };
         let back = SchemaDef::from_ron(&schema.to_ron()).unwrap();
         assert_eq!(back, schema);

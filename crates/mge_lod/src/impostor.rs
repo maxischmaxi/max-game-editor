@@ -120,6 +120,10 @@ pub struct Recipe {
     pub stamp: SourceStamp,
 }
 
+/// Counts the changes to what the pictures of an impostor hold. 2: colours
+/// as they are instead of darkened, no background behind later cards.
+pub const VERSION: u32 = 2;
+
 /// The recipe inside a file made by [`glb`].
 pub fn recipe(glb: &[u8]) -> Option<Recipe> {
     let length = u32::from_le_bytes(glb.get(12..16)?.try_into().ok()?) as usize;
@@ -132,15 +136,21 @@ pub fn recipe(glb: &[u8]) -> Option<Recipe> {
         let end = rest.find([',', '}']).unwrap_or(rest.len());
         Some(rest[..end].trim_matches('"'))
     };
+    // pictures of an older bake are not what this one draws: such a file
+    // looks as if its source had changed and is baked again
+    let current = value("v").and_then(|version| version.parse().ok()) == Some(VERSION);
     Some(Recipe {
         cards: value("cards")?.parse().ok()?,
         size: value("size")?.parse().ok()?,
         normals: value("normals")? == "true",
         // files baked before there was one
         top: value("top") == Some("true"),
-        stamp: SourceStamp {
-            len: value("len")?.parse().ok()?,
-            hash: value("hash")?.parse().ok()?,
+        stamp: match current {
+            true => SourceStamp {
+                len: value("len")?.parse().ok()?,
+                hash: value("hash")?.parse().ok()?,
+            },
+            false => SourceStamp::default(),
         },
     })
 }
@@ -306,10 +316,12 @@ pub fn glb(cards: &[Card], png: &[u8], normal_png: Option<&[u8]>, recipe: &Recip
     let mut json = format!(
         concat!(
             r#"{{"asset":{{"version":"2.0","generator":"mge","extras":{{"mge_impostor":"#,
-            r#"{{"cards":{cards},"size":{size},"normals":{baked},"top":{top},"len":"{stamp_len}","hash":"{stamp_hash}"}}}}}},"scene":0,"scenes":[{{"nodes":[0]}}],"#,
-            r#""nodes":[{{"mesh":0,"name":"impostor"}}],"#,
+            r#"{{"cards":{cards},"size":{size},"normals":{baked},"top":{top},"v":{version},"len":"{stamp_len}","hash":"{stamp_hash}"}}}}}},"scene":0,"scenes":[{{"nodes":[0]}}],"#,
+            r#""extensionsUsed":["KHR_materials_specular"],"nodes":[{{"mesh":0,"name":"impostor"}}],"#,
             r#""meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2,"TANGENT":3}},"indices":4,"material":0}}]}}],"#,
             r#""materials":[{{"name":"impostor","alphaMode":"MASK","alphaCutoff":0.5,{normal_texture}"#,
+            // the pictures hold all a surface gives back, the card adds no shine
+            r#""extensions":{{"KHR_materials_specular":{{"specularFactor":0.0}}}},"#,
             r#""pbrMetallicRoughness":{{"baseColorTexture":{{"index":0}},"metallicFactor":0.0,"roughnessFactor":1.0}}}}],"#,
             r#""textures":[{{"source":0,"sampler":0}}{normal_source}],"#,
             r#""samplers":[{{"magFilter":9729,"minFilter":9987,"wrapS":33071,"wrapT":33071}}],"#,
@@ -327,6 +339,7 @@ pub fn glb(cards: &[Card], png: &[u8], normal_png: Option<&[u8]>, recipe: &Recip
         size = recipe.size,
         baked = recipe.normals,
         top = recipe.top,
+        version = VERSION,
         stamp_len = recipe.stamp.len,
         stamp_hash = recipe.stamp.hash,
         normal_texture = normal_texture,
@@ -390,6 +403,73 @@ mod tests {
         let mut pixels = vec![0, 0, 0, 0, 200, 10, 10, 255, 0, 0, 0, 0];
         bleed(&mut pixels, 3, 1, 1);
         assert_eq!(pixels, [200, 10, 10, 0, 200, 10, 10, 255, 200, 10, 10, 0]);
+    }
+
+    #[test]
+    fn a_transparent_border_takes_the_neighbour_colour() {
+        // a blue pixel at the left end of a row of five, a green one below it
+        let mut pixels = vec![0u8; 5 * 2 * 4];
+        pixels[..4].copy_from_slice(&[10, 20, 200, 255]);
+        pixels[20..24].copy_from_slice(&[10, 200, 20, 255]);
+        bleed(&mut pixels, 5, 2, 2);
+        let pixel = |x: usize, y: usize| pixels[(y * 5 + x) * 4..][..4].to_vec();
+        // what is covered stays, what is not stays empty but takes the colour
+        assert_eq!(pixel(0, 0), [10, 20, 200, 255]);
+        assert_eq!(pixel(0, 1), [10, 200, 20, 255]);
+        assert_eq!(pixel(2, 0), [10, 20, 200, 0]);
+        assert_eq!(pixel(2, 1), [10, 200, 20, 0]);
+        // two steps reach two pixels far
+        assert_eq!(pixel(3, 0), [0, 0, 0, 0]);
+        assert_eq!(pixel(4, 1), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn cards_look_at_the_model_from_evenly_spread_sides() {
+        for count in 1..=MAX_CARDS {
+            let made = cards(Vec3::NEG_ONE, Vec3::ONE, count, true);
+            assert_eq!(made.len(), count as usize + 1);
+            for card in &made {
+                // right, up and facing are the axes of the picture
+                assert!(card.right.cross(card.up).distance(card.facing) < 1e-5);
+                assert!((card.facing.length() - 1.0).abs() < 1e-5);
+            }
+            let upright = &made[..count as usize];
+            assert!(upright.iter().all(|card| card.up == Vec3::Y));
+            // half a turn shared by all of them: the back of a card is its front mirrored
+            for pair in upright.windows(2) {
+                let angle = pair[0].facing.angle_between(pair[1].facing);
+                assert!((angle - std::f32::consts::PI / count as f32).abs() < 1e-4);
+            }
+        }
+        let two = cards(Vec3::NEG_ONE, Vec3::ONE, 2, false);
+        assert!(two[0].facing.distance(Vec3::Z) < 1e-5);
+        assert!(two[1].facing.distance(Vec3::X) < 1e-5);
+    }
+
+    #[test]
+    fn normals_survive_the_way_through_the_map() {
+        // what the bake shader writes for a world space normal
+        let encode = |normal: Vec3| {
+            let color = (normal * 0.5 + 0.5) * 255.0;
+            [color.x.round() as u8, color.y.round() as u8, color.z.round() as u8, 255]
+        };
+        let made = cards(Vec3::NEG_ONE, Vec3::ONE, 3, true);
+        for (index, card) in made.iter().enumerate() {
+            // normals on the side of the card that is seen
+            for lean in [Vec3::ZERO, card.right, -card.right, card.up, -card.up] {
+                let world = (card.facing + lean * 0.8).normalize();
+                let mut pixels = vec![0u8; made.len() * 4];
+                pixels[index * 4..][..4].copy_from_slice(&encode(world));
+                normal_map(&mut pixels, 1, &made, 0);
+                let found = &pixels[index * 4..][..4];
+                // and what a material reads out of the map of that card
+                let tangent = Vec3::new(found[0] as f32, found[1] as f32, found[2] as f32) / 127.5
+                    - Vec3::ONE;
+                let back =
+                    card.right * tangent.x + card.up * tangent.y + card.facing * tangent.z;
+                assert!(back.normalize().distance(world) < 0.03, "{world} became {back}");
+            }
+        }
     }
 
     #[test]

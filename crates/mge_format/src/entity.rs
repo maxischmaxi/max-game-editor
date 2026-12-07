@@ -44,10 +44,15 @@ impl EntityDef {
             value.visit_entities(visit);
         }
         for component in &mut self.components {
-            if let ComponentDef::Game(game) = component {
-                for value in game.fields.values_mut() {
-                    value.visit_entities(visit);
+            match component {
+                ComponentDef::Game(game) => {
+                    for value in game.fields.values_mut() {
+                        value.visit_entities(visit);
+                    }
                 }
+                ComponentDef::FollowCamera(camera) => visit(&mut camera.target),
+                ComponentDef::PathFollower(follower) => visit(&mut follower.path),
+                _ => {}
             }
         }
     }
@@ -78,6 +83,29 @@ pub enum ComponentDef {
     Interactable(InteractableDef),
     /// Reports what enters and leaves the sensor colliders of the entity.
     Trigger(TriggerDef),
+    /// Plays a sound where the entity is.
+    AudioSource(crate::AudioSourceDef),
+    /// The ears of the player. Without one the camera hears.
+    AudioListener,
+    /// Plays a particle effect where the entity is.
+    ParticleEmitter(crate::ParticleEmitterDef),
+    /// Makes the entity a body that walks. It brings its own collider.
+    CharacterController(crate::CharacterControllerDef),
+    /// Makes the camera on the same entity follow another entity.
+    FollowCamera(crate::FollowCameraDef),
+    /// Changes the navigation mesh inside a box.
+    NavModifier(crate::NavModifierDef),
+    /// Makes the entity walk the navigation mesh.
+    NavAgent(crate::NavAgentDef),
+    /// A curve through points other entities move along.
+    Path(crate::PathDef),
+    /// Moves the entity along a path.
+    PathFollower(crate::PathFollowerDef),
+    Water(crate::WaterDef),
+    /// An image projected onto what lies under the entity.
+    Decal(crate::DecalDef),
+    /// Plays the animations of the sprite's sheet.
+    SpriteAnimator(crate::SpriteAnimatorDef),
 }
 
 /// Reports what enters and leaves the sensor colliders of the entity.
@@ -240,6 +268,35 @@ pub struct SpriteDef {
     /// Custom 2d material, `None` uses the default sprite rendering.
     #[serde(default)]
     pub material: Option<AssetRef>,
+    /// The sheet the sprite takes its frame from, `image` is unused then.
+    #[serde(default)]
+    pub sheet: Option<AssetRef>,
+    /// Name of the frame in the sheet.
+    #[serde(default)]
+    pub frame: String,
+    /// Where the sprite is held instead of the pivot of its frame, 0 to 1 from the bottom left.
+    #[serde(default)]
+    pub anchor: Option<Vec2>,
+    #[serde(default)]
+    pub draw: crate::SpriteDraw,
+}
+
+impl SpriteDef {
+    /// A sprite that shows a whole image.
+    pub fn new(image: impl Into<AssetRef>) -> Self {
+        Self {
+            image: image.into(),
+            color: Rgba::WHITE,
+            size: None,
+            flip_x: false,
+            flip_y: false,
+            material: None,
+            sheet: None,
+            frame: String::new(),
+            anchor: None,
+            draw: crate::SpriteDraw::Normal,
+        }
+    }
 }
 
 /// Marks a tile slot without a tile.
@@ -430,7 +487,6 @@ pub struct PrefabDef {
 
 impl Document for PrefabDef {
     const KIND: DocumentKind = DocumentKind::Prefab;
-    const OLDEST_BINARY: u32 = 2;
 }
 
 fn default_true() -> bool {

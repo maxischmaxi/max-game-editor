@@ -153,6 +153,8 @@ fn write_map(
         documents: Vec::new(),
         default_map: Some("level".into()),
         collision_layers: vec!["default".into()],
+        languages: vec!["en".into()],
+        fallback_fonts: Vec::new(),
     };
     write(&root, "test.world.ron", world.to_ron().unwrap());
 
@@ -162,6 +164,8 @@ fn write_map(
         entities,
         terrain: None,
         sky: None,
+        nav: Default::default(),
+        sea: None,
     };
     write(&root, "maps/level.map.ron", map.to_ron().unwrap());
 
@@ -599,7 +603,29 @@ fn a_placed_prefab_switches_where_its_root_is() {
         ends(&mut app),
         [(-30, 0, 11), (-30, 10, 85), (0, 50, 9999), (30, 0, 85)]
     );
+    // the range is wide enough for both, each camera cuts its own part out
+    // of it: the one 40 away draws the model, the one 70 away the picture
+    let split = |app: &mut App| {
+        let world = app.world_mut();
+        let mut found: Vec<(i32, LodPerView)> = world
+            .query::<(&GlobalTransform, &LodPerView)>()
+            .iter(world)
+            .map(|(place, split)| (place.translation().x.round() as i32, *split))
+            .collect();
+        found.sort_by_key(|(x, _)| *x);
+        found
+    };
+    let found = split(&mut app);
+    let model = found.iter().find(|(x, _)| *x == 30).expect("no split").1;
+    assert_eq!(model.origin, Vec3::ZERO);
+    assert_eq!((model.near, model.far.round()), (0.0, 55.0));
+    assert!(model.seen_from(Vec3::new(-40.0, 0.0, 0.0)));
+    assert!(!model.seen_from(Vec3::new(70.0, 0.0, 0.0)));
+    // the picture stands at the root, every camera measures it right
+    assert!(found.iter().all(|(x, _)| *x != 0));
     app.world_mut().entity_mut(other).despawn();
+    assert_eq!(ends(&mut app).len(), 4);
+    assert_eq!(split(&mut app), []);
 
     // far away nothing has to be moved
     app.world_mut()

@@ -125,6 +125,8 @@ fn write_world(name: &str) -> PathBuf {
         documents: Vec::new(),
         default_map: Some("level".into()),
         collision_layers: vec!["default".into()],
+        languages: vec!["en".into()],
+        fallback_fonts: Vec::new(),
     };
     write(&root, "test.world.ron", world.to_ron().unwrap());
 
@@ -139,6 +141,8 @@ fn write_world(name: &str) -> PathBuf {
         entities: vec![hero],
         terrain: None,
         sky: None,
+        nav: Default::default(),
+        sea: None,
     };
     write(&root, "maps/level.map.ron", map.to_ron().unwrap());
     write_quad(&root);
@@ -275,6 +279,8 @@ fn animated(name: &str, def: &AnimatorDef) -> (App, Entity) {
         entities: vec![hero_def],
         terrain: None,
         sky: None,
+        nav: Default::default(),
+        sea: None,
     };
     write(&root, "maps/level.map.ron", map.to_ron().unwrap());
     write(&root, ANIMATOR, def.to_ron().unwrap());

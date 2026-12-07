@@ -44,6 +44,16 @@ pub enum Edit {
         before: Option<Box<SkyDef>>,
         after: Option<Box<SkyDef>>,
     },
+    /// The sea of the map, `None` is no sea.
+    Sea {
+        before: Option<Box<mge_format::SeaDef>>,
+        after: Option<Box<mge_format::SeaDef>>,
+    },
+    /// How the map is walked and where its baked mesh is.
+    Nav {
+        before: Box<mge_format::NavSettingsDef>,
+        after: Box<mge_format::NavSettingsDef>,
+    },
     /// Heights, weights, holes and objects of the touched tiles.
     Terrain(TerrainPatch),
     /// Tiles of a layer as cell, tile before and tile after. A stroke stays this
@@ -75,6 +85,8 @@ impl Edit {
             Edit::Settings { after, .. } => map.settings = *after,
             Edit::TerrainDef { after, .. } => map.terrain = after.as_deref().cloned(),
             Edit::Sky { after, .. } => map.sky = after.as_deref().cloned(),
+            Edit::Sea { after, .. } => map.sea = after.as_deref().cloned(),
+            Edit::Nav { after, .. } => map.nav = (**after).clone(),
             Edit::Terrain(patch) => field.apply(patch),
             Edit::Tiles { entity, cells } => {
                 let cells = cells.iter().map(|(cell, _, after)| (*cell, *after));
@@ -105,6 +117,8 @@ impl Edit {
             Edit::Settings { before, .. } => map.settings = *before,
             Edit::TerrainDef { before, .. } => map.terrain = before.as_deref().cloned(),
             Edit::Sky { before, .. } => map.sky = before.as_deref().cloned(),
+            Edit::Sea { before, .. } => map.sea = before.as_deref().cloned(),
+            Edit::Nav { before, .. } => map.nav = (**before).clone(),
             Edit::Terrain(patch) => field.revert(patch),
             Edit::Tiles { entity, cells } => {
                 let cells = cells.iter().rev().map(|(cell, before, _)| (*cell, *before));
@@ -149,6 +163,12 @@ impl Edit {
                 | (ComponentDef::RigidBody(_), ComponentDef::RigidBody(_))
                 | (ComponentDef::Marker(_), ComponentDef::Marker(_))
                 | (ComponentDef::Interactable(_), ComponentDef::Interactable(_)) => true,
+                // another normal map has to be loaded
+                (ComponentDef::Water(a), ComponentDef::Water(b)) => {
+                    a.look.normal_map == b.look.normal_map
+                }
+                // another image has to be loaded
+                (ComponentDef::Decal(a), ComponentDef::Decal(b)) => a.image == b.image,
                 // mesh and baked shapes load assets, those need a respawn
                 (ComponentDef::Collider(a), ComponentDef::Collider(b)) => {
                     a.shape == b.shape || (plain(&a.shape) && plain(&b.shape))
@@ -180,6 +200,24 @@ impl Edit {
         }
     }
 
+    /// True if nothing but the sea changes, the preview swaps it in place.
+    pub fn sea_only(&self) -> bool {
+        match self {
+            Edit::Sea { .. } => true,
+            Edit::Group(edits) => edits.iter().all(Edit::sea_only),
+            _ => false,
+        }
+    }
+
+    /// True if only the navigation settings change, nothing spawned shows them.
+    pub fn nav_only(&self) -> bool {
+        match self {
+            Edit::Nav { .. } => true,
+            Edit::Group(edits) => edits.iter().all(Edit::nav_only),
+            _ => false,
+        }
+    }
+
     /// Tiles the edit touches.
     pub fn tiles(&self, found: &mut Vec<IVec2>) {
         match self {
@@ -205,6 +243,13 @@ impl Edit {
                     def.visit_refs(visit);
                 }
             }
+            Edit::Sea { before, after } => {
+                for sea in [before, after].into_iter().flatten() {
+                    if let Some(map) = &mut sea.look.normal_map {
+                        visit(map);
+                    }
+                }
+            }
             Edit::Sky { before, after } => {
                 for shader in [before, after]
                     .into_iter()
@@ -218,6 +263,13 @@ impl Edit {
                 }
             }
             Edit::Group(edits) => edits.iter_mut().for_each(|edit| edit.visit_refs(visit)),
+            Edit::Nav { before, after } => {
+                for settings in [before, after] {
+                    if let Some(mesh) = &mut settings.mesh {
+                        visit(mesh);
+                    }
+                }
+            }
             Edit::Settings { .. } | Edit::Terrain(_) | Edit::Tiles { .. } => {}
         }
     }
@@ -311,6 +363,16 @@ impl History {
                     after: last_after, ..
                 }),
             ) => {
+                *last_after = after.clone();
+                true
+            }
+            (
+                Edit::Sea { after, .. },
+                Some(Edit::Sea {
+                    before: Some(_),
+                    after: last_after @ Some(_),
+                }),
+            ) if after.is_some() => {
                 *last_after = after.clone();
                 true
             }

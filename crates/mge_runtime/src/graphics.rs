@@ -30,7 +30,9 @@
 //! written directly.
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use bevy::platform::time::Instant;
 
 use bevy::anti_alias::fxaa::Fxaa;
 use bevy::anti_alias::taa::TemporalAntiAliasing;
@@ -242,6 +244,11 @@ pub struct EffectSettings {
     pub depth_of_field: DepthOfFieldQuality,
     /// Darkens creases and where things touch. Not drawn with msaa.
     pub ambient_occlusion: AmbientOcclusion,
+    /// Share of the particles that is emitted, 0 to 1.
+    pub particles: f32,
+    /// Whether water is coloured by its depth, with foam and soft edges.
+    /// Costs a depth prepass.
+    pub water_depth: bool,
 }
 
 impl Default for EffectSettings {
@@ -253,6 +260,8 @@ impl Default for EffectSettings {
             tonemapping: true,
             depth_of_field: DepthOfFieldQuality::Full,
             ambient_occlusion: AmbientOcclusion::Off,
+            particles: 1.0,
+            water_depth: true,
         }
     }
 }
@@ -305,6 +314,9 @@ pub enum GraphicsPreset {
     Medium,
     High,
     Ultra,
+    /// What a browser draws well, the start of a game in a page. Not one of
+    /// [`ALL`](Self::ALL), a desktop has no use for it.
+    Web,
 }
 
 impl GraphicsPreset {
@@ -321,6 +333,66 @@ impl GraphicsPreset {
             GraphicsPreset::Medium => "Medium",
             GraphicsPreset::High => "High",
             GraphicsPreset::Ultra => "Ultra",
+            GraphicsPreset::Web => "Web",
+        }
+    }
+}
+
+/// What the platform can draw. The options are held to it, a menu hides
+/// what is off here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capabilities {
+    pub depth_of_field: bool,
+    /// Ambient occlusion.
+    pub ssao: bool,
+    /// Reading the depth of the scene: water coloured by its depth, decals.
+    pub depth_reads: bool,
+    pub msaa: bool,
+    /// Blending frames over time, and the shadow filtering that needs it.
+    pub taa: bool,
+    pub auto_exposure: bool,
+    /// [`ShadowFiltering::Temporal`].
+    pub shadows_filtering_high: bool,
+    /// Cascades a directional light can have.
+    pub shadow_cascades: usize,
+    /// Spot and point lights that can cast shadows at once, `None` is any number.
+    pub local_shadows: Option<usize>,
+}
+
+impl Capabilities {
+    /// A desktop.
+    pub const ALL: Self = Self {
+        depth_of_field: true,
+        ssao: true,
+        depth_reads: true,
+        msaa: true,
+        taa: true,
+        auto_exposure: true,
+        shadows_filtering_high: true,
+        shadow_cascades: 4,
+        local_shadows: None,
+    };
+
+    /// A browser without webgpu: no compute shaders, the depth of the scene
+    /// cannot be copied and shadow maps are single textures.
+    pub const WEBGL2: Self = Self {
+        depth_of_field: false,
+        ssao: false,
+        depth_reads: false,
+        msaa: true,
+        taa: false,
+        auto_exposure: false,
+        shadows_filtering_high: false,
+        shadow_cascades: 1,
+        local_shadows: Some(1),
+    };
+
+    /// What this platform can do.
+    pub fn detect() -> Self {
+        if crate::platform::is_web() {
+            Self::WEBGL2
+        } else {
+            Self::ALL
         }
     }
 }
@@ -365,6 +437,8 @@ impl GraphicsSettings {
                     hdr: false,
                     bloom: false,
                     depth_of_field: DepthOfFieldQuality::Off,
+                    particles: 0.5,
+                water_depth: false,
                     ..high.effects
                 },
                 ..high
@@ -383,11 +457,33 @@ impl GraphicsSettings {
                 },
                 effects: EffectSettings {
                     depth_of_field: DepthOfFieldQuality::Fast,
+                    particles: 0.75,
                     ..high.effects
                 },
                 ..high
             },
             GraphicsPreset::High => high,
+            GraphicsPreset::Web => Self {
+                anti_aliasing: AntiAliasing::Fxaa,
+                shadows: ShadowSettings {
+                    // one cascade has to cover all of it
+                    cascades: 1,
+                    distance: 50.0,
+                    local_lights: Some(1),
+                    ..high.shadows
+                },
+                textures: TextureSettings {
+                    anisotropy: 8,
+                    ..high.textures
+                },
+                effects: EffectSettings {
+                    depth_of_field: DepthOfFieldQuality::Off,
+                    particles: 0.75,
+                    water_depth: false,
+                    ..high.effects
+                },
+                ..high
+            },
             GraphicsPreset::Ultra => Self {
                 anti_aliasing: AntiAliasing::Msaa8,
                 shadows: ShadowSettings {
@@ -416,7 +512,8 @@ impl GraphicsSettings {
 
     /// The preset these options are, the display aside. `None` is custom.
     pub fn matching_preset(&self) -> Option<GraphicsPreset> {
-        GraphicsPreset::ALL.into_iter().find(|preset| {
+        let presets = GraphicsPreset::ALL.into_iter().chain([GraphicsPreset::Web]);
+        presets.into_iter().find(|preset| {
             let preset = Self::preset(*preset);
             self.anti_aliasing == preset.anti_aliasing
                 && self.shadows == preset.shadows
@@ -427,9 +524,54 @@ impl GraphicsSettings {
         })
     }
 
-    /// The options with every value in its range and what does not go
-    /// together resolved. The runtime draws with these.
-    pub fn clamped(mut self) -> Self {
+    /// What a game starts with: high on a desktop, [`GraphicsPreset::Web`]
+    /// in a browser.
+    pub fn platform_default() -> Self {
+        if Capabilities::detect() == Capabilities::ALL {
+            Self::default()
+        } else {
+            Self::preset(GraphicsPreset::Web)
+        }
+    }
+
+    /// The options without what the platform cannot draw.
+    pub fn limited(mut self, can: &Capabilities) -> Self {
+        if !can.taa && self.anti_aliasing == AntiAliasing::Taa {
+            self.anti_aliasing = AntiAliasing::Fxaa;
+        }
+        if !can.msaa && self.anti_aliasing.is_msaa() {
+            self.anti_aliasing = AntiAliasing::Fxaa;
+        }
+        let shadows = &mut self.shadows;
+        shadows.cascades = shadows.cascades.min(can.shadow_cascades.max(1));
+        if let Some(most) = can.local_shadows {
+            shadows.local_lights = Some(shadows.local_lights.map_or(most, |lights| lights.min(most)));
+        }
+        if !can.shadows_filtering_high && shadows.filtering == ShadowFiltering::Temporal {
+            shadows.filtering = ShadowFiltering::Smooth;
+        }
+        let effects = &mut self.effects;
+        if !can.depth_of_field {
+            effects.depth_of_field = DepthOfFieldQuality::Off;
+        }
+        if !can.ssao {
+            effects.ambient_occlusion = AmbientOcclusion::Off;
+        }
+        // decals go with the depth of the water
+        effects.water_depth &= can.depth_reads;
+        self
+    }
+
+    /// The options with every value in its range, what does not go together
+    /// resolved and what the platform cannot draw taken out. The runtime
+    /// draws with these.
+    pub fn clamped(self) -> Self {
+        let mut limited = self.limited(&Capabilities::detect());
+        limited.clamp();
+        limited
+    }
+
+    fn clamp(&mut self) {
         let display = &mut self.display;
         display.frame_limit = display
             .frame_limit
@@ -460,7 +602,6 @@ impl GraphicsSettings {
         if self.anti_aliasing.is_msaa() {
             effects.ambient_occlusion = AmbientOcclusion::Off;
         }
-        self
     }
 
     /// Whether a change from `old` only shows on assets loaded after it:
@@ -472,21 +613,24 @@ impl GraphicsSettings {
     /// Reads options saved with [`save`](Self::save). Values the file does
     /// not name keep their default.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, GraphicsError> {
-        let text = std::fs::read_to_string(path)?;
+        let path = path.as_ref();
+        let text = crate::platform::read_text(path)
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
         Ok(ron::de::from_str::<Self>(&text)?.clamped())
     }
 
-    /// The saved options, the defaults if there is no file or it is broken.
+    /// The saved options, what the platform starts with if there is no file
+    /// or it is broken.
     pub fn load_or_default(path: impl AsRef<Path>) -> Self {
         let path = path.as_ref();
         match Self::load(path) {
             Ok(settings) => settings,
             Err(GraphicsError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-                Self::default()
+                Self::platform_default()
             }
             Err(error) => {
                 warn!("{}: {error}", path.display());
-                Self::default()
+                Self::platform_default()
             }
         }
     }
@@ -494,10 +638,7 @@ impl GraphicsSettings {
     pub fn save(&self, path: impl AsRef<Path>) -> Result<(), GraphicsError> {
         let path = path.as_ref();
         let text = ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())?;
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        Ok(std::fs::write(path, text)?)
+        Ok(crate::platform::write_text(path, &text)?)
     }
 }
 
@@ -856,7 +997,7 @@ fn frame_limit(
     let now = Instant::now();
     let due = next.unwrap_or(now);
     if due > now {
-        std::thread::sleep(due - now);
+        crate::platform::sleep(due - now);
     }
     // a frame that came late does not make the next ones hurry
     *next = Some(due.max(now.checked_sub(step).unwrap_or(now)) + step);
@@ -866,6 +1007,45 @@ fn frame_limit(
 mod tests {
     use super::*;
     use bevy::light::{CascadeShadowConfig, DirectionalLightShadowMap, PointLightShadowMap};
+
+    #[test]
+    fn capabilities_clamp_settings() {
+        let wanted = GraphicsSettings {
+            anti_aliasing: AntiAliasing::Taa,
+            shadows: ShadowSettings {
+                filtering: ShadowFiltering::Temporal,
+                ..default()
+            },
+            effects: EffectSettings {
+                ambient_occlusion: AmbientOcclusion::High,
+                ..default()
+            },
+            ..default()
+        };
+        // a desktop keeps everything
+        assert_eq!(wanted.clone().limited(&Capabilities::ALL), wanted);
+        let web = wanted.limited(&Capabilities::WEBGL2);
+        assert_eq!(web.anti_aliasing, AntiAliasing::Fxaa);
+        assert_eq!(web.shadows.cascades, 1);
+        assert_eq!(web.shadows.local_lights, Some(1));
+        assert_eq!(web.shadows.filtering, ShadowFiltering::Smooth);
+        assert_eq!(web.effects.depth_of_field, DepthOfFieldQuality::Off);
+        assert_eq!(web.effects.ambient_occlusion, AmbientOcclusion::Off);
+        assert!(!web.effects.water_depth);
+        // what a browser draws stays
+        assert!(web.effects.bloom && web.effects.hdr && web.shadows.enabled);
+        let msaa = GraphicsSettings::default().limited(&Capabilities::WEBGL2);
+        assert_eq!(msaa.anti_aliasing, AntiAliasing::Msaa4);
+    }
+
+    #[test]
+    fn the_web_preset_passes_its_own_clamp() {
+        let web = GraphicsSettings::preset(GraphicsPreset::Web);
+        assert_eq!(web.clone().limited(&Capabilities::WEBGL2), web);
+        assert_eq!(web.clone().clamped(), web);
+        assert_eq!(web.matching_preset(), Some(GraphicsPreset::Web));
+        assert_eq!(GraphicsSettings::platform_default(), GraphicsSettings::default());
+    }
 
     fn app(settings: GraphicsSettings, config: GraphicsConfig) -> App {
         let mut app = App::new();

@@ -78,6 +78,8 @@ fn write_world(name: &str) -> PathBuf {
             ..Default::default()
         }),
         sky: None,
+        nav: Default::default(),
+        sea: None,
     };
     write("maps/level.map.ron", map.to_ron().unwrap().into_bytes());
     let world = WorldDef {
@@ -91,6 +93,8 @@ fn write_world(name: &str) -> PathBuf {
         documents: Vec::new(),
         default_map: Some("level".into()),
         collision_layers: vec!["default".into()],
+        languages: vec!["en".into()],
+        fallback_fonts: Vec::new(),
     };
     write("test.world.ron", world.to_ron().unwrap().into_bytes());
     root

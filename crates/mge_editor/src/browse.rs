@@ -24,18 +24,26 @@ pub enum Kind {
     Model,
     Animation,
     Texture,
+    Sound,
+    Cue,
+    Effect,
+    SpriteSheet,
     Shader,
     Other,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 8] = [
+    pub const ALL: [Kind; 12] = [
         Kind::Material,
         Kind::Prefab,
         Kind::Interface,
         Kind::Model,
         Kind::Animation,
         Kind::Texture,
+        Kind::Sound,
+        Kind::Cue,
+        Kind::Effect,
+        Kind::SpriteSheet,
         Kind::Shader,
         Kind::Other,
     ];
@@ -48,6 +56,10 @@ impl Kind {
             Kind::Model => "Models",
             Kind::Animation => "Animations",
             Kind::Texture => "Textures",
+            Kind::Sound => "Sounds",
+            Kind::Cue => "Sound Cues",
+            Kind::Effect => "Effects",
+            Kind::SpriteSheet => "Sprite Sheets",
             Kind::Shader => "Shaders",
             Kind::Other => "Other",
         }
@@ -60,6 +72,8 @@ impl Kind {
             Kind::Animation
         } else if has_extension(file, &["png", "jpg", "jpeg", "webp", "ktx2", "hdr", "exr"]) {
             Kind::Texture
+        } else if project::is_sound(file) {
+            Kind::Sound
         } else if has_extension(file, &["wesl", "wgsl"]) {
             Kind::Shader
         } else {
@@ -249,6 +263,18 @@ impl Browser {
         }
         for (index, doc) in project.interfaces.iter().enumerate() {
             let item = Item::new(Kind::Interface, &doc.name, doc.path.as_str(), index);
+            self.items.push(item);
+        }
+        for (index, doc) in project.cues.iter().enumerate() {
+            let item = Item::new(Kind::Cue, &doc.name, doc.path.as_str(), index);
+            self.items.push(item);
+        }
+        for (index, doc) in project.effects.iter().enumerate() {
+            let item = Item::new(Kind::Effect, &doc.name, doc.path.as_str(), index);
+            self.items.push(item);
+        }
+        for (index, doc) in project.sheets.iter().enumerate() {
+            let item = Item::new(Kind::SpriteSheet, &doc.name, doc.path.as_str(), index);
             self.items.push(item);
         }
         for file in &project.assets {

@@ -6,13 +6,20 @@
 
 mod anim_clip;
 mod animator;
+mod audio;
+mod character;
 mod collider_asset;
 mod common;
+mod decal;
+mod effect;
 mod entity;
 mod io;
 mod lod_asset;
 mod map;
 mod material;
+mod nav;
+mod path;
+mod water;
 mod physics;
 mod refs;
 mod rig;
@@ -20,25 +27,36 @@ mod schema;
 mod sky;
 mod table;
 mod terrain;
+mod sprite_sheet;
+mod text;
 mod ui;
 mod world;
 
 pub use anim_clip::*;
 pub use animator::*;
+pub use audio::*;
+pub use character::*;
 pub use collider_asset::*;
 pub use common::*;
+pub use decal::*;
+pub use effect::*;
 pub use entity::*;
 pub use io::*;
 pub use lod_asset::*;
 pub use map::*;
 pub use material::*;
+pub use nav::*;
+pub use path::*;
+pub use water::*;
 pub use physics::*;
 pub use refs::*;
 pub use rig::*;
 pub use schema::*;
 pub use sky::*;
+pub use sprite_sheet::*;
 pub use table::*;
 pub use terrain::*;
+pub use text::*;
 pub use ui::*;
 pub use world::*;
 
@@ -46,7 +64,7 @@ pub use world::*;
 pub use mge_num as num;
 
 /// Bumped on every breaking change of the format.
-pub const FORMAT_VERSION: u32 = 7;
+pub const FORMAT_VERSION: u32 = 11;
 
 /// Oldest version whose RON files still load, their new fields take defaults.
 pub const OLDEST_RON_VERSION: u32 = 1;

@@ -41,6 +41,7 @@ fn button(action: &str, argument: &str) -> UiWidgetDef {
         action: action.into(),
         argument: argument.into(),
         repeat: 0.0,
+        shortcut: String::new(),
     }
 }
 
@@ -94,14 +95,61 @@ fn project(name: &str) -> PathBuf {
     };
     let world = WorldDef {
         name: "demo".into(),
-        documents: vec![document("hud"), document("menu")],
+        documents: vec![
+            document("hud"),
+            document("menu"),
+            NamedRef {
+                name: "words".into(),
+                path: "text/words.text.ron".into(),
+            },
+        ],
+        languages: vec!["en".into(), "de".into()],
         ..Default::default()
     };
+    let entry = |key: &str, english: &str, german: &str| TextEntry {
+        key: key.into(),
+        note: String::new(),
+        texts: [("en", english), ("de", german)]
+            .into_iter()
+            .filter(|(_, text)| !text.is_empty())
+            .map(|(code, text)| (code.to_owned(), text.to_owned()))
+            .collect(),
+    };
+    let words = TextDef {
+        entries: vec![
+            entry("menu.title", "Shop", "Laden"),
+            entry(
+                "menu.coins",
+                "{money|one:# coin|other:# coins}",
+                "{money|one:# Münze|other:# Münzen}",
+            ),
+            entry("menu.only", "English only", ""),
+            entry("mine", "Mine", "Bergwerk"),
+        ],
+    };
+    write(&root, "text/words.text.ron", words.to_ron().unwrap());
     write(&root, "demo.world.ron", world.to_ron().unwrap());
     write(&root, "ui/hud.ui.ron", hud().to_ron().unwrap());
     write(&root, "ui/theme.ui.ron", theme().to_ron().unwrap());
+    let play = UiWidgetDef::Button {
+        action: "play".into(),
+        argument: String::new(),
+        repeat: 0.0,
+        shortcut: "start".into(),
+    };
     let menu = UiDef {
-        nodes: vec![node(1, None, UiWidgetDef::Panel)],
+        nodes: vec![
+            node(1, None, UiWidgetDef::Panel),
+            node(21, Some(1), play),
+            node(22, Some(1), button("quit", "")),
+            node(23, Some(1), text("#menu.title")),
+            node(24, Some(1), text("#menu.coins")),
+            node(25, Some(1), text("#menu.only")),
+            node(26, Some(1), text("#menu.nothing")),
+            node(27, Some(1), text("##menu.title")),
+            node(28, Some(1), text("{what}")),
+        ],
+        focus: Some(22),
         ..Default::default()
     };
     write(&root, "ui/menu.ui.ron", menu.to_ron().unwrap());
@@ -119,6 +167,7 @@ fn app(name: &str) -> App {
             ..default()
         },
         bevy::ui_widgets::ButtonPlugin,
+        bevy::input::InputPlugin,
         MgePlugin::default(),
     ))
     .init_asset::<Mesh>()
@@ -379,4 +428,147 @@ fn an_override_replaces_the_shared_values() {
     app.world_mut().entity_mut(root).remove::<UiValuesOverride>();
     set(&mut app, "money", Big::from(8000.0));
     assert_eq!(shown(&mut app, 2), "8 K");
+}
+
+/// Presses a key for one frame.
+fn tap(app: &mut App, key: KeyCode) {
+    (app.world_mut().resource_mut::<ButtonInput<KeyCode>>()).press(key);
+    app.update();
+    (app.world_mut().resource_mut::<ButtonInput<KeyCode>>()).release(key);
+    app.update();
+}
+
+#[test]
+fn pressing_accept_activates_the_focused_button() {
+    let mut app = app("accept");
+    app.add_action(ActionDef::button(
+        "start",
+        "Start",
+        mge_runtime::input::MENU,
+        vec![Binding::key(KeyCode::KeyS)],
+    ));
+    app.world_mut()
+        .run_system_once(|mut ui: Ui| ui.push("menu"))
+        .unwrap();
+    let start = Instant::now();
+    while find(&mut app, 22).is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10), "no menu came");
+        app.update();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // nothing lays the nodes out here
+    let (play, quit) = (find(&mut app, 21).unwrap(), find(&mut app, 22).unwrap());
+    for (entity, y) in [(play, 0.0), (quit, 50.0)] {
+        let mut node = app.world_mut().get_mut::<ComputedNode>(entity).unwrap();
+        node.size = Vec2::new(100.0, 30.0);
+        let place = bevy::ui::UiGlobalTransform::from_translation(Vec2::new(0.0, y));
+        app.world_mut().entity_mut(entity).insert(place);
+    }
+    app.update();
+    assert_eq!(app.world().resource::<UiFocus>().entity(), Some(quit));
+    assert!(
+        !app.world().entity(quit).contains::<UiFocused>(),
+        "the mouse needs no focus"
+    );
+    // enter alone presses nothing while no focus is shown
+    tap(&mut app, KeyCode::Enter);
+    assert!(app.world().resource::<Sent>().0.is_empty());
+
+    tap(&mut app, KeyCode::ArrowUp);
+    assert_eq!(app.world().resource::<UiFocus>().entity(), Some(play));
+    assert!(app.world().entity(play).contains::<UiFocused>());
+    tap(&mut app, KeyCode::ArrowDown);
+    tap(&mut app, KeyCode::Enter);
+    let sent = |app: &App| -> Vec<String> {
+        let sent = &app.world().resource::<Sent>().0;
+        sent.iter().map(|action| action.name.clone()).collect()
+    };
+    assert_eq!(sent(&app), ["quit"]);
+
+    // the shortcut of the other button
+    tap(&mut app, KeyCode::KeyS);
+    assert_eq!(sent(&app), ["quit", "play"]);
+
+    // back closes the screen, and the game hears its actions again
+    assert_eq!(app.world().resource::<Actions>().context(), "menu");
+    tap(&mut app, KeyCode::Escape);
+    assert!(!app.world().resource::<UiBlocksGame>().0);
+    assert_ne!(app.world().resource::<Actions>().context(), "menu");
+}
+
+#[test]
+fn a_text_shows_what_an_action_is_bound_to() {
+    let mut app = app("hint");
+    app.add_action(ActionDef::button(
+        "jump",
+        "Jump",
+        mge_runtime::input::GAME,
+        vec![Binding::key(KeyCode::Space)],
+    ));
+    app.update();
+    let values = app.world().resource::<UiValues>();
+    assert_eq!(values.get("@jump"), Some(&UiValue::Text("Space".into())));
+    assert_eq!(
+        values.get("@jump.glyph"),
+        Some(&UiValue::Text("key_space".into()))
+    );
+}
+
+#[test]
+fn the_example_interfaces_are_read() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/data");
+    let read = |name: &str| {
+        let text = std::fs::read_to_string(folder.join(format!("{name}.ui.ron"))).unwrap();
+        UiDef::from_ron(&text).unwrap_or_else(|error| panic!("{name}: {error}"))
+    };
+    for name in ["hud", "menu", "bindings"] {
+        let def = read(name);
+        // the styles of a theme count as known
+        let theme = def.theme.as_ref().map(|theme| read(theme.as_str().trim_end_matches(".ui.ron")));
+        let problems = def.problems(&format!("{name}.ui.ron"), theme.as_ref());
+        assert!(problems.is_empty(), "{name}: {problems:?}");
+    }
+}
+
+#[test]
+fn switching_the_language_updates_shown_text() {
+    let mut app = app("language");
+    app.world_mut()
+        .run_system_once(|mut ui: Ui, mut texts: ResMut<Texts>| {
+            ui.show("menu");
+            texts.set_language("en");
+        })
+        .unwrap();
+    let start = Instant::now();
+    while find(&mut app, 23).is_none() || shown(&mut app, 23).is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(10), "no menu came");
+        app.update();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    set(&mut app, "money", 1.0);
+    // a value that names a key is looked up as well
+    set(&mut app, "what", "#mine");
+    assert_eq!(app.world().resource::<Texts>().language(), "en");
+    assert_eq!(shown(&mut app, 23), "Shop");
+    assert_eq!(shown(&mut app, 24), "1 coin");
+    assert_eq!(shown(&mut app, 25), "English only");
+    assert_eq!(shown(&mut app, 26), "[menu.nothing]");
+    assert_eq!(shown(&mut app, 27), "#menu.title");
+    assert_eq!(shown(&mut app, 28), "Mine");
+
+    app.world_mut().resource_mut::<Texts>().set_language("de");
+    app.update();
+    app.update();
+    assert_eq!(app.world().resource::<Texts>().language(), "de");
+    assert_eq!(shown(&mut app, 23), "Laden");
+    assert_eq!(shown(&mut app, 24), "1 Münze");
+    // what is not translated stays in the first language
+    assert_eq!(shown(&mut app, 25), "English only");
+    assert_eq!(shown(&mut app, 28), "Bergwerk");
+    set(&mut app, "money", 3.0);
+    assert_eq!(shown(&mut app, 24), "3 Münzen");
+
+    app.world_mut().resource_mut::<Texts>().pseudo = true;
+    app.update();
+    assert!(shown(&mut app, 23).starts_with("Ládén"));
 }
