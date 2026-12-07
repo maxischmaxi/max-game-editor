@@ -41,6 +41,11 @@ pub enum UiUsage {
     Number,
     /// Items with the values the repeated nodes read.
     List { fields: Vec<UiBinding> },
+    Color,
+    /// An image, or the path of one as a text.
+    Image,
+    /// Only watched for changes.
+    Any,
 }
 
 /// A value an interface reads.
@@ -67,7 +72,10 @@ fn bind(found: &mut Vec<UiBinding>, name: &str, usage: UiUsage) {
         (UiUsage::List { .. }, _) => false,
         (_, UiUsage::List { .. }) => true,
         (UiUsage::Text(ValueFormat::Plain), UiUsage::Text(_)) => true,
+        (UiUsage::Any, _) => true,
+        (_, UiUsage::Any) => false,
         (UiUsage::Text(_), UiUsage::Flag | UiUsage::Number) => true,
+        (UiUsage::Text(_), UiUsage::Color | UiUsage::Image) => true,
         _ => false,
     };
     if vague {
@@ -142,6 +150,163 @@ pub struct UiNodeDef {
     pub enabled_if: String,
     /// Shown while hovered, may hold placeholders.
     pub tooltip: String,
+    /// An interface shown while hovered instead of the text. It reads the
+    /// values this node reads, the ones of its list item included.
+    pub tooltip_ui: Option<AssetRef>,
+    /// Name of a colour value that replaces the colour of what the node
+    /// draws: its text, its image, the fill of its bar, else its background.
+    pub color: String,
+    pub motion: UiMotionDef,
+}
+
+/// How a tween gets from its start to its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum UiEase {
+    Linear,
+    /// Slow at the start.
+    In,
+    /// Slow at the end.
+    #[default]
+    Out,
+    InOut,
+    /// Goes past the end and comes back.
+    Back,
+}
+
+impl UiEase {
+    pub const ALL: [UiEase; 5] = [
+        UiEase::Linear,
+        UiEase::In,
+        UiEase::Out,
+        UiEase::InOut,
+        UiEase::Back,
+    ];
+
+    /// How far a tween is after the share `at` of its time, both from zero to one.
+    pub fn at(self, at: f32) -> f32 {
+        let at = if at.is_finite() { at.clamp(0.0, 1.0) } else { 1.0 };
+        let left = 1.0 - at;
+        match self {
+            UiEase::Linear => at,
+            UiEase::In => at * at * at,
+            UiEase::Out => 1.0 - left * left * left,
+            UiEase::InOut if at < 0.5 => 4.0 * at * at * at,
+            UiEase::InOut => 1.0 - 4.0 * left * left * left,
+            UiEase::Back => 1.0 - left * left * (2.70158 * left - 1.70158),
+        }
+    }
+}
+
+/// Where a node is while it is away from its place.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiPose {
+    /// Reference pixels, right and down.
+    pub offset: Vec2,
+    pub scale: f32,
+    pub opacity: f32,
+    /// Degrees, clockwise.
+    pub rotation: f32,
+}
+
+impl Default for UiPose {
+    fn default() -> Self {
+        Self {
+            offset: Vec2::ZERO,
+            scale: 1.0,
+            opacity: 1.0,
+            rotation: 0.0,
+        }
+    }
+}
+
+impl UiPose {
+    /// The pose this far away from rest, 0 is rest and 1 the pose itself.
+    pub fn weighted(self, weight: f32) -> UiPose {
+        UiPose {
+            offset: self.offset * weight,
+            scale: 1.0 + (self.scale - 1.0) * weight,
+            opacity: (1.0 + (self.opacity - 1.0) * weight).clamp(0.0, 1.0),
+            rotation: self.rotation * weight,
+        }
+    }
+
+    /// Both poses at once.
+    pub fn and(self, other: UiPose) -> UiPose {
+        UiPose {
+            offset: self.offset + other.offset,
+            scale: self.scale * other.scale,
+            opacity: self.opacity * other.opacity,
+            rotation: self.rotation + other.rotation,
+        }
+    }
+}
+
+/// A move between a pose and the place of a node.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiTween {
+    pub pose: UiPose,
+    pub seconds: f32,
+    /// Seconds it waits in its pose first.
+    pub delay: f32,
+    pub ease: UiEase,
+}
+
+impl Default for UiTween {
+    fn default() -> Self {
+        Self {
+            pose: UiPose::default(),
+            seconds: 0.2,
+            delay: 0.0,
+            ease: UiEase::Out,
+        }
+    }
+}
+
+impl UiTween {
+    /// The pose `time` seconds after it started in its pose and went to rest.
+    pub fn settle(&self, time: f32) -> UiPose {
+        let at = (time - self.delay.max(0.0)) / self.seconds.max(1e-4);
+        self.pose.weighted(1.0 - self.ease.at(at))
+    }
+
+    /// The pose `time` seconds into swinging to its pose and back, over and over.
+    pub fn swing(&self, time: f32) -> UiPose {
+        let at = (time / self.seconds.max(1e-4)).rem_euclid(1.0);
+        self.pose.weighted(self.ease.at(1.0 - (2.0 * at - 1.0).abs()))
+    }
+
+    /// Whether settling is over after `time` seconds.
+    pub fn settled(&self, time: f32) -> bool {
+        time >= self.delay.max(0.0) + self.seconds.max(0.0)
+    }
+}
+
+/// What moves a node without the game doing anything.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiMotionDef {
+    /// Starts in its pose when the node appears and settles.
+    pub appear: Option<UiTween>,
+    /// Name of a value, `change` plays whenever it changes.
+    pub on: String,
+    /// Jumps to its pose and settles.
+    pub change: Option<UiTween>,
+    /// Name of a bool value, `pulse` swings while it is true.
+    /// `!name` turns the value around.
+    pub pulse_if: String,
+    /// Swings to its pose and back.
+    pub pulse: Option<UiTween>,
+    /// Seconds the numbers of a text and the fill of a bar take to follow
+    /// their value, 0 jumps.
+    pub glide: f32,
+}
+
+impl UiMotionDef {
+    pub fn is_still(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -387,6 +552,10 @@ pub enum UiWidgetDef {
         sheet: Option<AssetRef>,
         #[serde(default)]
         frame: String,
+        /// Name of an image value shown instead of `image` once it is set.
+        /// A text value is the path of an image of the project.
+        #[serde(default)]
+        value: String,
     },
     /// Sends its action when pressed, again every `repeat` seconds while held
     /// when that is above zero. Children are its content. The input action
@@ -596,6 +765,11 @@ impl UiDef {
 
     /// Every value the interface reads, in the order the nodes name them.
     pub fn bindings(&self) -> Vec<UiBinding> {
+        self.bindings_with(&|_| None)
+    }
+
+    /// The same with what tooltip interfaces read, `other` finds them.
+    pub fn bindings_with(&self, other: &dyn Fn(&AssetRef) -> Option<Vec<UiBinding>>) -> Vec<UiBinding> {
         let mut found = Vec::new();
         for node in &self.nodes {
             let mut uses = Vec::new();
@@ -613,6 +787,17 @@ impl UiDef {
             template(&node.tooltip, &mut uses);
             bind(&mut uses, &node.visible_if, UiUsage::Flag);
             bind(&mut uses, &node.enabled_if, UiUsage::Flag);
+            bind(&mut uses, &node.color, UiUsage::Color);
+            bind(&mut uses, &node.motion.on, UiUsage::Any);
+            bind(&mut uses, &node.motion.pulse_if, UiUsage::Flag);
+            // a tooltip reads in the place of its node
+            let mut lists = Vec::new();
+            for binding in (node.tooltip_ui.as_ref()).and_then(other).unwrap_or_default() {
+                match binding.usage {
+                    UiUsage::List { .. } => lists.push(binding),
+                    usage => bind(&mut uses, &binding.name, usage),
+                }
+            }
             let mut own = Vec::new();
             let mut repeats = "";
             match &node.widget {
@@ -622,10 +807,14 @@ impl UiDef {
                     bind(&mut own, value, UiUsage::Number)
                 }
                 UiWidgetDef::Toggle { value, .. } => bind(&mut own, value, UiUsage::Flag),
+                UiWidgetDef::Image { value, .. } => bind(&mut own, value, UiUsage::Image),
                 UiWidgetDef::List { items } => repeats = items,
                 _ => {}
             }
             uses.extend(own);
+            for binding in lists {
+                bind(&mut found, &binding.name, binding.usage);
+            }
             let Some(list) = self.list_above(node).filter(|list| !list.is_empty()) else {
                 for binding in uses {
                     bind(&mut found, &binding.name, binding.usage);

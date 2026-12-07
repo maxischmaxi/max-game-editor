@@ -72,6 +72,7 @@ pub enum FieldKind {
     Struct(Vec<FieldSchema>),
     Big,
     Growth,
+    Modifier,
 }
 
 impl FieldKind {
@@ -95,6 +96,7 @@ impl FieldKind {
             FieldKind::Growth => PropertyValue::Growth(mge_num::Growth::Constant {
                 value: mge_num::Big::ZERO,
             }),
+            FieldKind::Modifier => PropertyValue::Modifier(Default::default()),
             FieldKind::Struct(fields) => PropertyValue::Struct(
                 fields
                     .iter()
@@ -117,7 +119,8 @@ impl FieldKind {
             | (FieldKind::Asset, PropertyValue::Asset(_))
             | (FieldKind::Entity, PropertyValue::Entity(_))
             | (FieldKind::Big, PropertyValue::Big(_))
-            | (FieldKind::Growth, PropertyValue::Growth(_)) => true,
+            | (FieldKind::Growth, PropertyValue::Growth(_))
+            | (FieldKind::Modifier, PropertyValue::Modifier(_)) => true,
             (FieldKind::Enum(names), PropertyValue::Enum(name)) => names.contains(name),
             (FieldKind::List(kind), PropertyValue::List(items)) => {
                 items.iter().all(|item| kind.fits(item))

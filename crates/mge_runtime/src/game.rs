@@ -22,7 +22,7 @@
 //! ```
 //!
 //! Fields may be `bool`, integers, floats, `String`, `Vec2`, `Vec3`, `Color`,
-//! [`FileRef`], `Entity`, `Option<Entity>`, [`Big`], [`Growth`], enums without
+//! [`FileRef`], `Entity`, `Option<Entity>`, [`Big`], [`Growth`], [`Modifier`], enums without
 //! data, `Vec`s of these and structs made of these only. A field of another type keeps its default.
 //!
 //! A range for the editor: `#[reflect(@0.0..=1.0_f64)]` on a number field.
@@ -48,7 +48,7 @@ use mge_format::{
     AssetRef, ComponentSchema, EntityId, FieldKind, FieldSchema, PropertyValue, Rgba, SchemaDef,
 };
 
-use mge_num::{Big, Growth};
+use mge_num::{Big, Growth, Modifier};
 
 use crate::assets::color_of;
 
@@ -268,6 +268,7 @@ fn plain(
         PropertyValue::Float(value) if is(TypeId::of::<Big>()) => Box::new(Big::from(*value)),
         PropertyValue::Int(value) if is(TypeId::of::<Big>()) => Box::new(Big::from(*value)),
         PropertyValue::Growth(value) if is(TypeId::of::<Growth>()) => Box::new(*value),
+        PropertyValue::Modifier(value) if is(TypeId::of::<Modifier>()) => Box::new(value.clone()),
         PropertyValue::String(value) if is(TypeId::of::<String>()) => Box::new(value.clone()),
         PropertyValue::Vec2(value) if is(TypeId::of::<Vec2>()) => Box::new(*value),
         PropertyValue::Vec3(value) if is(TypeId::of::<Vec3>()) => Box::new(*value),
@@ -321,6 +322,8 @@ fn plain_kind(target: TypeId) -> Option<FieldKind> {
         FieldKind::Big
     } else if is(&[TypeId::of::<Growth>()]) {
         FieldKind::Growth
+    } else if is(&[TypeId::of::<Modifier>()]) {
+        FieldKind::Modifier
     } else if is(&[TypeId::of::<Entity>(), TypeId::of::<Option<Entity>>()]) {
         FieldKind::Entity
     } else {
@@ -439,6 +442,9 @@ pub fn from_reflect(value: &dyn PartialReflect) -> Option<PropertyValue> {
     }
     if let Some(value) = value.try_downcast_ref::<Growth>() {
         return Some(PropertyValue::Growth(*value));
+    }
+    if let Some(value) = value.try_downcast_ref::<Modifier>() {
+        return Some(PropertyValue::Modifier(value.clone()));
     }
     if value.try_downcast_ref::<Entity>().is_some()
         || value.try_downcast_ref::<Option<Entity>>().is_some()

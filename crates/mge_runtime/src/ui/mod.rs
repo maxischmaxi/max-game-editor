@@ -20,6 +20,7 @@
 
 mod bind;
 mod fonts;
+mod motion;
 mod navigate;
 mod screens;
 mod spawn;
@@ -37,6 +38,7 @@ pub use navigate::{
     publish_bindings,
 };
 pub use fonts::UiFonts;
+pub use motion::UiMotionEnabled;
 pub use screens::{Ui, UiBlocksGame};
 pub use spawn::{MgeUi, MgeUiLoader, UiFiles, UiHandles, UiNode, UiRoot, UiSlot, node_of, place_self};
 pub use values::{UiInItem, UiItem, UiNumberFormat, UiValue, UiValues, UiValuesOverride};
@@ -80,6 +82,7 @@ impl Plugin for InterfacePlugin {
             .init_resource::<world::Floats>()
             .init_resource::<UiNavigation>()
             .init_resource::<UiFocus>()
+            .init_resource::<UiMotionEnabled>()
             .add_message::<UiAction>()
             .add_observer(widgets::activate)
             .add_observer(widgets::slide)
@@ -110,11 +113,13 @@ impl Plugin for InterfacePlugin {
                         bind::texts,
                         bind::flags,
                         bind::bars,
+                        (bind::images, widgets::colors).chain(),
                         widgets::follow,
                         widgets::show,
                         widgets::glyphs,
                         widgets::sheet_frames,
                         widgets::restyle,
+                        (motion::watch, motion::pose, motion::opacity).chain(),
                         tooltip::tooltip,
                         fonts::apply,
                         screens::scale,

@@ -16,7 +16,9 @@
 mod big;
 mod format;
 mod growth;
+mod modifier;
 
 pub use big::Big;
 pub use format::{Format, Notation, ParseBigError, duration, suffix};
 pub use growth::Growth;
+pub use modifier::{ModOp, Modifier, Total};

@@ -29,6 +29,14 @@ fn sample_map() -> MapDef {
         "tint".into(),
         PropertyValue::Color(Rgba::rgb(1.0, 0.5, 0.0)),
     );
+    crate_box.properties.insert(
+        "boost".into(),
+        PropertyValue::Modifier(mge_num::Modifier::new(
+            "production/crate",
+            mge_num::ModOp::More,
+            2.0,
+        )),
+    );
     crate_box.components = vec![
         ComponentDef::Mesh(MeshDef {
             shape: MeshShape::Cuboid { size: Vec3::ONE },

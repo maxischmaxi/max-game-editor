@@ -47,7 +47,7 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::reflect::{ReflectMut, Typed};
 use mge_format::{PropertyValue, TableDef};
-use mge_num::{Big, Growth};
+use mge_num::{Big, Growth, Modifier};
 
 use crate::ActiveWorld;
 use crate::assets::{MgeLoadError, MgeWorld, read_document};
@@ -314,6 +314,19 @@ impl<'a> Row<'a> {
     pub fn growth(&self, column: &str) -> Growth {
         match self.get(column) {
             Some(PropertyValue::Growth(value)) => *value,
+            _ => self.miss(column),
+        }
+    }
+
+    /// The modifiers of a modifier column or a list of them.
+    pub fn modifiers(&self, column: &str) -> Vec<Modifier> {
+        let modifier = |value: &PropertyValue| match value {
+            PropertyValue::Modifier(value) => Some(value.clone()),
+            _ => None,
+        };
+        match self.get(column) {
+            Some(PropertyValue::Modifier(value)) => vec![value.clone()],
+            Some(PropertyValue::List(items)) => items.iter().filter_map(modifier).collect(),
             _ => self.miss(column),
         }
     }

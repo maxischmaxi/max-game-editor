@@ -332,6 +332,7 @@ fn kind_name(kind: &ColumnKind) -> String {
         ColumnKind::Row { table } if table.is_empty() => "row".into(),
         ColumnKind::Row { table } => format!("row of {table}"),
         ColumnKind::List(item) => format!("list of {}", kind_name(item)),
+        ColumnKind::Modifier => "modifier".into(),
     }
 }
 
@@ -346,6 +347,7 @@ fn kind_menu(ui: &mut egui::Ui, current: &ColumnKind, tables: &[&str]) -> Option
         ColumnKind::Color,
         ColumnKind::Asset,
         ColumnKind::Growth,
+        ColumnKind::Modifier,
     ];
     let mut picked = None;
     for kind in &plain {
@@ -505,6 +507,19 @@ fn value_ui(
         }
         (_, PropertyValue::Growth(value)) => {
             let text = numbers::growth_summary(value);
+            let button = egui::Button::new(text).truncate();
+            if ui
+                .add_sized([width, theme::CONTROL - 4.0], button)
+                .clicked()
+            {
+                *pick = true;
+            }
+        }
+        (_, PropertyValue::Modifier(value)) if wide => {
+            ui.vertical(|ui| numbers::modifier_ui(ui, value));
+        }
+        (_, PropertyValue::Modifier(value)) => {
+            let text = numbers::modifier_summary(value);
             let button = egui::Button::new(text).truncate();
             if ui
                 .add_sized([width, theme::CONTROL - 4.0], button)
@@ -1058,6 +1073,10 @@ pub fn row(ui: &mut egui::Ui, editor: &mut Editor) {
             TableProblem::MissingRow { row, column } => {
                 let id = def.rows.get(*row).map_or("?", |row| &*row.id);
                 format!("{id}: {} points at a row that is gone", name(*column))
+            }
+            TableProblem::EmptyStat { row, column } => {
+                let id = def.rows.get(*row).map_or("?", |row| &*row.id);
+                format!("{id}: a modifier in {} names no stat", name(*column))
             }
         };
         ui.label(egui::RichText::new(text).color(theme::WARN));

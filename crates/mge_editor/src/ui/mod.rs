@@ -1678,8 +1678,10 @@ mod tests {
             ColumnKind::Enum(vec!["a".into(), "b".into()]),
             ColumnKind::Row { table: "upgrades".into() },
             ColumnKind::Row { table: String::new() },
+            ColumnKind::Modifier,
             ColumnKind::List(Box::new(ColumnKind::Int)),
             ColumnKind::List(Box::new(ColumnKind::Growth)),
+            ColumnKind::List(Box::new(ColumnKind::Modifier)),
         ];
         let doc = &mut editor.project.tables[index];
         edit::change(doc, false, |def| {
@@ -1698,9 +1700,10 @@ mod tests {
         let last = doc.def.rows.len() - 1;
         doc.def.rows[last].id = doc.def.rows[last - 1].id.clone();
         let columns = doc.def.columns.len();
-        let lists = [columns - 2, columns - 1];
+        let lists = [columns - 3, columns - 2, columns - 1];
+        let items = [ColumnKind::Int, ColumnKind::Growth, ColumnKind::Modifier];
         for row in &mut doc.def.rows {
-            for (column, kind) in lists.iter().zip([ColumnKind::Int, ColumnKind::Growth]) {
+            for (column, kind) in lists.iter().zip(&items) {
                 row.cells[*column] = mge_format::PropertyValue::List(vec![
                     kind.default_value(),
                     kind.default_value(),
@@ -1712,7 +1715,7 @@ mod tests {
 
         let ctx = context();
         let mut report = Vec::new();
-        for (row, column) in [(None, None), (Some(0), Some(6)), (Some(3), Some(3))] {
+        for (row, column) in [(None, None), (Some(0), Some(6)), (Some(3), Some(3)), (Some(1), Some(10))] {
             editor.data.row = row;
             editor.data.column = column;
             let found = clashes(&ctx, |ui| {

@@ -2,9 +2,9 @@
 
 use bevy_egui::egui;
 use mge_format::num::Big;
-use mge_format::{PropertyValue, UiBinding, UiUsage};
+use mge_format::{AssetRef, PropertyValue, Rgba, UiBinding, UiUsage};
 
-use super::inspector::{grid, row};
+use super::inspector::{color, grid, pick, row};
 use super::numbers;
 use crate::state::Editor;
 use crate::theme::{self, icon};
@@ -13,19 +13,21 @@ use crate::ui_edit;
 /// Most items a sample list holds.
 const ITEMS: usize = 200;
 
-const KINDS: [&str; 4] = ["flag", "number", "text", "big"];
+const KINDS: [&str; 6] = ["flag", "number", "text", "big", "colour", "image"];
 
 fn kind_of(value: &PropertyValue) -> usize {
     match value {
         PropertyValue::Bool(_) => 0,
         PropertyValue::Big(_) => 3,
         PropertyValue::String(_) => 2,
+        PropertyValue::Color(_) => 4,
+        PropertyValue::Asset(_) => 5,
         _ => 1,
     }
 }
 
 /// A sample with a small choice of what kind of value it is.
-fn value(ui: &mut egui::Ui, value: &mut PropertyValue) {
+fn value(ui: &mut egui::Ui, value: &mut PropertyValue, images: &[&str]) {
     ui.spacing_mut().item_spacing.x = 4.0;
     let kind = kind_of(value);
     let mut wanted = kind;
@@ -42,7 +44,9 @@ fn value(ui: &mut egui::Ui, value: &mut PropertyValue) {
             0 => PropertyValue::Bool(true),
             1 => PropertyValue::Float(1.0),
             2 => PropertyValue::String(String::new()),
-            _ => PropertyValue::Big(Big::from_f64(1.0)),
+            3 => PropertyValue::Big(Big::from_f64(1.0)),
+            4 => PropertyValue::Color(Rgba::WHITE),
+            _ => PropertyValue::Asset(AssetRef::new("")),
         };
     }
     let width = ui.available_width();
@@ -63,13 +67,25 @@ fn value(ui: &mut egui::Ui, value: &mut PropertyValue) {
         PropertyValue::Big(number) => {
             numbers::big_field(ui, "big", number, width - 16.0);
         }
+        PropertyValue::Color(rgba) => color(ui, rgba),
+        PropertyValue::Asset(image) => {
+            let mut chosen = (!image.as_str().is_empty()).then(|| image.clone());
+            pick(ui, "image", &mut chosen, images);
+            *image = chosen.unwrap_or_else(|| AssetRef::new(""));
+        }
         _ => {
             ui.weak("not a sample");
         }
     }
 }
 
-fn list(ui: &mut egui::Ui, name: &str, fields: &[UiBinding], items: &mut Vec<PropertyValue>) {
+fn list(
+    ui: &mut egui::Ui,
+    name: &str,
+    fields: &[UiBinding],
+    items: &mut Vec<PropertyValue>,
+    images: &[&str],
+) {
     let mut count = items.len();
     theme::fold(
         ui,
@@ -87,7 +103,7 @@ fn list(ui: &mut egui::Ui, name: &str, fields: &[UiBinding], items: &mut Vec<Pro
                 ui.push_id(index, |ui| {
                     grid(ui, "item", |ui| {
                         for (field, sample) in values.iter_mut() {
-                            row(ui, field, |ui| value(ui, sample));
+                            row(ui, field, |ui| value(ui, sample, images));
                         }
                     });
                 });
@@ -106,7 +122,11 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         return;
     };
     // what an input action is bound to comes from the game
-    let mut shown = ui_edit::preview_values(&doc.def);
+    let mut shown = ui_edit::preview_values_in(&doc.def, &editor.project.interfaces);
+    let images: Vec<&str> = (editor.project.kinds.images.iter())
+        .map(String::as_str)
+        .collect();
+    let images = images.as_slice();
     shown.retain(|(binding, _)| !binding.name.starts_with('@'));
     let mut stored = doc.def.preview.values.clone();
     let stale: Vec<String> = (stored.keys())
@@ -129,7 +149,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                 grid(ui, "values", |ui| {
                     for (binding, sample) in shown.iter().filter(single) {
                         let mut edited = sample.clone();
-                        row(ui, &binding.name, |ui| value(ui, &mut edited));
+                        row(ui, &binding.name, |ui| value(ui, &mut edited, images));
                         if edited != *sample {
                             stored.insert(binding.name.clone(), edited);
                         }
@@ -143,7 +163,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                     continue;
                 };
                 let mut edited = items.clone();
-                list(ui, &binding.name, fields, &mut edited);
+                list(ui, &binding.name, fields, &mut edited, images);
                 if edited != *items {
                     stored.insert(binding.name.clone(), PropertyValue::List(edited));
                 }

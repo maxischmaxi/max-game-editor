@@ -105,8 +105,15 @@ fn asset(doc: &UiDoc, docs: &HashMap<String, Handle<MgeUi>>, server: &AssetServe
     }
 }
 
-fn value(value: &PropertyValue) -> Option<UiValue> {
+fn value(value: &PropertyValue, server: &AssetServer) -> Option<UiValue> {
     Some(match value {
+        PropertyValue::Color(color) => {
+            let [red, green, blue, alpha] = color.0;
+            UiValue::Color(Color::linear_rgba(red, green, blue, alpha))
+        }
+        PropertyValue::Asset(image) if !image.as_str().is_empty() => {
+            UiValue::Image(server.load(file(image)))
+        }
         PropertyValue::Bool(on) => UiValue::Bool(*on),
         PropertyValue::Int(number) => UiValue::Number(*number as f64),
         PropertyValue::Float(number) => UiValue::Number(*number),
@@ -118,7 +125,13 @@ fn value(value: &PropertyValue) -> Option<UiValue> {
 
 /// The samples of an interface as the values its nodes read. What an input
 /// action is bound to comes from the game, by name while it is not known.
-pub fn values(def: &UiDef, schema: Option<&SchemaDef>, device: Device) -> UiValues {
+pub fn values(
+    def: &UiDef,
+    interfaces: &[UiDoc],
+    schema: Option<&SchemaDef>,
+    device: Device,
+    server: &AssetServer,
+) -> UiValues {
     let mut values = UiValues::default();
     for binding in def.bindings() {
         let Some(name) = binding.name.strip_prefix('@') else {
@@ -139,7 +152,7 @@ pub fn values(def: &UiDef, schema: Option<&SchemaDef>, device: Device) -> UiValu
         };
         values.set(&binding.name, shown);
     }
-    for (binding, sample) in ui_edit::preview_values(def) {
+    for (binding, sample) in ui_edit::preview_values_in(def, interfaces) {
         if binding.name.starts_with('@') {
             continue;
         }
@@ -155,7 +168,7 @@ pub fn values(def: &UiDef, schema: Option<&SchemaDef>, device: Device) -> UiValu
                     };
                     let mut shown = UiItem::new(id);
                     for (name, field) in fields {
-                        if let Some(field) = value(field) {
+                        if let Some(field) = value(field, server) {
                             shown.values.insert(name.clone(), field);
                         }
                     }
@@ -164,7 +177,7 @@ pub fn values(def: &UiDef, schema: Option<&SchemaDef>, device: Device) -> UiValu
                 values.set_list(&binding.name, items.iter().filter_map(item).collect());
             }
             _ => {
-                if let Some(sample) = value(&sample) {
+                if let Some(sample) = value(&sample, server) {
                     values.set(&binding.name, sample);
                 }
             }
@@ -301,7 +314,10 @@ fn stage(
     let state = (edit.forced, edit.node);
     let restyled = std::mem::replace(&mut stage.forced, state) != state;
     let rebound = std::mem::replace(&mut stage.device, edit.device) != edit.device;
-    let sampled = |def: &UiDef| values(def, project.schema.as_ref(), edit.device);
+    let sampled = |def: &UiDef| {
+        let schema = project.schema.as_ref();
+        values(def, &project.interfaces, schema, edit.device, &server)
+    };
     let mut changed = false;
     for other in &project.interfaces {
         let handle = &stage.docs[other.path.as_str()];

@@ -393,3 +393,73 @@ fn list_bindings_know_their_fields() {
     assert_eq!(names, ["affordable", "name", "cost"]);
     assert_eq!(fields[2].usage, UiUsage::Text(ValueFormat::Short));
 }
+
+#[test]
+fn colours_images_and_motions_are_bound() {
+    let image = UiWidgetDef::Image {
+        image: AssetRef::new(""),
+        tint: Rgba::WHITE,
+        keep_aspect: true,
+        action: String::new(),
+        sheet: None,
+        frame: String::new(),
+        value: "icon".into(),
+    };
+    let mut def = UiDef {
+        nodes: vec![node(1, None, image), node(2, None, text("{gold}"))],
+        ..Default::default()
+    };
+    def.nodes[0].color = "rarity".into();
+    def.nodes[0].motion.on = "gold".into();
+    def.nodes[0].motion.pulse_if = "affordable".into();
+    def.nodes[0].tooltip_ui = Some(AssetRef::new("ui/tip.ui.ron"));
+    let tip = UiDef {
+        nodes: vec![node(1, None, text("{cost:short}"))],
+        ..Default::default()
+    };
+    let bindings = def.bindings_with(&|other| {
+        (other.as_str() == "ui/tip.ui.ron").then(|| tip.bindings())
+    });
+    let usage = |name: &str| {
+        let found = bindings.iter().find(|binding| binding.name == name);
+        found.map(|binding| binding.usage.clone())
+    };
+    assert_eq!(usage("rarity"), Some(UiUsage::Color));
+    assert_eq!(usage("icon"), Some(UiUsage::Image));
+    assert_eq!(usage("affordable"), Some(UiUsage::Flag));
+    // watching a value does not say how it is shown
+    assert_eq!(usage("gold"), Some(UiUsage::Text(ValueFormat::Plain)));
+    assert_eq!(usage("cost"), Some(UiUsage::Text(ValueFormat::Short)));
+    // an interface without its tooltip still roundtrips
+    let read = UiDef::from_ron(&def.to_ron().unwrap()).unwrap();
+    assert_eq!(read, def);
+}
+
+#[test]
+fn a_tween_ends_at_rest() {
+    let tween = UiTween {
+        pose: UiPose {
+            offset: Vec2::new(0.0, 10.0),
+            scale: 2.0,
+            opacity: 0.0,
+            rotation: 90.0,
+        },
+        seconds: 0.5,
+        delay: 0.25,
+        ease: UiEase::Linear,
+    };
+    assert_eq!(tween.settle(0.0), tween.pose);
+    // it waits out the delay
+    assert_eq!(tween.settle(0.25), tween.pose);
+    let half = tween.settle(0.5);
+    assert_eq!((half.offset.y, half.scale, half.opacity), (5.0, 1.5, 0.5));
+    assert_eq!(tween.settle(0.75), UiPose::default());
+    assert!(tween.settled(0.75) && !tween.settled(0.7));
+    // a swing is back where it started after its time
+    assert_eq!(tween.swing(0.0), UiPose::default());
+    assert_eq!(tween.swing(0.5), UiPose::default());
+    assert_ne!(tween.swing(0.25), UiPose::default());
+    for ease in UiEase::ALL {
+        assert_eq!((ease.at(0.0), ease.at(1.0)), (0.0, 1.0));
+    }
+}

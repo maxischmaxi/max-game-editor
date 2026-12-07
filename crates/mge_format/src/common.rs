@@ -113,6 +113,7 @@ pub enum PropertyValue {
     Struct(BTreeMap<String, PropertyValue>),
     Big(mge_num::Big),
     Growth(mge_num::Growth),
+    Modifier(mge_num::Modifier),
 }
 
 impl PropertyValue {

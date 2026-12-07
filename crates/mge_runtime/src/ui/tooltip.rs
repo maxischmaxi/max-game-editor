@@ -4,9 +4,10 @@ use bevy::picking::Pickable;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use mge_format::parse_template;
+use mge_format::{UiDirection, UiTextLook, parse_template};
 
-use super::spawn::UiNode;
+use super::bind::Rebind;
+use super::spawn::{Inherit, MgeUi, UiNode, spawn_roots};
 use super::values::{UiInItem, UiNumberFormat, Values, render};
 use super::widgets::Fill;
 use crate::text::Texts;
@@ -21,6 +22,8 @@ const OFFSET: Vec2 = Vec2::new(14.0, 18.0);
 pub(crate) struct Tip {
     /// The text as the interface has it, a key included.
     pub written: String,
+    /// An interface shown instead of the text.
+    pub ui: Option<Handle<MgeUi>>,
     pub background: Fill,
     pub radius: f32,
     pub text: (TextFont, TextColor, TextLayout),
@@ -33,6 +36,34 @@ pub(crate) struct State {
     over: Option<Entity>,
     since: f32,
     shown: bool,
+    /// The nodes of an interface are below the tooltip.
+    filled: bool,
+}
+
+impl State {
+    /// Hides the tooltip and takes the interface it showed away.
+    fn hide(
+        &mut self,
+        nodes: &mut Query<(&mut Node, &ComputedNode, &mut Visibility)>,
+        children: &Query<&Children>,
+        commands: &mut Commands,
+    ) {
+        let Some((root, text)) = self.nodes else {
+            return;
+        };
+        if self.shown
+            && let Ok((.., mut visibility)) = nodes.get_mut(root)
+        {
+            *visibility = Visibility::Hidden;
+        }
+        if std::mem::take(&mut self.filled)
+            && let Ok(below) = children.get(root)
+        {
+            for child in below.iter().filter(|child| *child != text) {
+                commands.entity(child).try_despawn();
+            }
+        }
+    }
 }
 
 fn depth(entity: Entity, parents: &Query<&ChildOf>) -> usize {
@@ -42,6 +73,9 @@ fn depth(entity: Entity, parents: &Query<&ChildOf>) -> usize {
 pub(crate) fn tooltip(
     tips: Query<(Entity, &Tip, &Hovered, Option<&UiInItem>, &UiNode)>,
     parents: Query<&ChildOf>,
+    children: Query<&Children>,
+    assets: Res<Assets<MgeUi>>,
+    mut rebind: ResMut<Rebind>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut nodes: Query<(&mut Node, &ComputedNode, &mut Visibility)>,
     mut texts: Query<&mut Text>,
@@ -63,21 +97,12 @@ pub(crate) fn tooltip(
         Some((window.cursor_position()?, size))
     });
     let (Some((entity, tip, _, item, of)), Some((cursor, window))) = (over, cursor) else {
-        if state.shown
-            && let Some((root, _)) = state.nodes
-            && let Ok((.., mut visibility)) = nodes.get_mut(root)
-        {
-            *visibility = Visibility::Hidden;
-        }
+        state.hide(&mut nodes, &children, &mut commands);
         (state.over, state.since, state.shown) = (None, 0.0, false);
         return;
     };
     if state.over != Some(entity) {
-        if let Some((root, _)) = state.nodes
-            && let Ok((.., mut visibility)) = nodes.get_mut(root)
-        {
-            *visibility = Visibility::Hidden;
-        }
+        state.hide(&mut nodes, &children, &mut commands);
         (state.over, state.since, state.shown) = (Some(entity), 0.0, false);
     }
     state.since += time.delta_secs();
@@ -89,8 +114,7 @@ pub(crate) fn tooltip(
             .spawn((
                 Node {
                     position_type: PositionType::Absolute,
-                    padding: UiRect::axes(px(8), px(5)),
-                    max_width: px(380),
+                    flex_direction: FlexDirection::Column,
                     ..default()
                 },
                 GlobalZIndex(1000),
@@ -114,18 +138,46 @@ pub(crate) fn tooltip(
         state.shown = true;
         let mut painted = commands.entity(root);
         painted.remove::<ImageNode>();
-        tip.background.insert(&mut painted);
-        commands.entity(text).insert(tip.text.clone());
-        node.border_radius = BorderRadius::all(px(tip.radius));
+        match &tip.ui {
+            // an interface paints itself
+            Some(ui) => {
+                painted.insert(BackgroundColor(Color::NONE));
+                (node.padding, node.max_width) = (UiRect::ZERO, Val::Auto);
+                node.border_radius = BorderRadius::ZERO;
+                if let Ok(mut text) = texts.get_mut(text) {
+                    text.0.clear();
+                }
+                let inherit = Inherit {
+                    interface: of.interface,
+                    opacity: 1.0,
+                    text: UiTextLook::default(),
+                    item: item.cloned(),
+                    direction: UiDirection::Column,
+                    depth: 1,
+                    passive: true,
+                };
+                spawn_roots(&mut commands, &assets, ui, root, &inherit);
+                state.filled = true;
+                rebind.wanted = true;
+            }
+            None => {
+                tip.background.insert(&mut painted);
+                commands.entity(text).insert(tip.text.clone());
+                (node.padding, node.max_width) = (UiRect::axes(px(8), px(5)), px(380));
+                node.border_radius = BorderRadius::all(px(tip.radius));
+            }
+        }
     }
-    // only one tooltip shows, so it is read anew each frame
-    let parts = parse_template(&words.resolve(&tip.written));
-    let values = values.of(of.interface);
-    render(&parts, values, item, &format.0, Some(&words), &mut buffer);
-    if let Ok(mut text) = texts.get_mut(text)
-        && text.0 != *buffer
-    {
-        text.0.clone_from(&buffer);
+    if tip.ui.is_none() {
+        // only one tooltip shows, so it is read anew each frame
+        let parts = parse_template(&words.resolve(&tip.written));
+        let values = values.of(of.interface);
+        render(&parts, values, item, &format.0, Some(&words), &mut buffer);
+        if let Ok(mut text) = texts.get_mut(text)
+            && text.0 != *buffer
+        {
+            text.0.clone_from(&buffer);
+        }
     }
     // everything below is in the units of `Val::Px`
     let scale = scale.0.max(0.01);

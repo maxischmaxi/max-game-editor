@@ -1,5 +1,5 @@
 use mge_format::*;
-use mge_num::{Big, Growth};
+use mge_num::{Big, Growth, ModOp, Modifier};
 
 fn column(name: &str, kind: ColumnKind) -> ColumnDef {
     ColumnDef {
@@ -218,6 +218,68 @@ fn a_missing_row_reference_is_a_problem() {
     );
     // a table that is not there misses every row
     assert_eq!(upgrades.problems(&|_| None).len(), 2);
+}
+
+fn upgrades() -> TableDef {
+    let double = PropertyValue::Modifier(Modifier::new("production/farm", ModOp::More, 2.0));
+    let faster = PropertyValue::Modifier(Modifier::new("production", ModOp::Increase, 0.1));
+    TableDef {
+        columns: vec![
+            column("effect", ColumnKind::Modifier),
+            column("effects", ColumnKind::List(Box::new(ColumnKind::Modifier))),
+        ],
+        rows: vec![RowDef {
+            id: "plough".to_owned(),
+            cells: vec![double.clone(), PropertyValue::List(vec![double, faster])],
+        }],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn modifiers_round_trip() {
+    let table = upgrades();
+    let ron = table.to_ron().unwrap();
+    assert_eq!(TableDef::from_ron(&ron).unwrap(), table);
+    let bytes = table.to_bytes().unwrap();
+    assert_eq!(TableDef::decode(&bytes).unwrap(), table);
+    for (cell, column) in table.rows[0].cells.iter().zip(&table.columns) {
+        assert!(column.kind.fits(cell), "{}", column.name);
+    }
+    assert!(!ColumnKind::Modifier.fits(&PropertyValue::Int(2)));
+    // a number says nothing about the stat
+    assert_eq!(ColumnKind::Modifier.convert(&PropertyValue::Int(2)), None);
+    assert_eq!(
+        ColumnKind::Modifier.default_value(),
+        PropertyValue::Modifier(Modifier::default())
+    );
+    // a single modifier becomes a list of one
+    assert_eq!(
+        table.columns[1].kind.convert(&table.rows[0].cells[0]),
+        Some(PropertyValue::List(vec![table.rows[0].cells[0].clone()]))
+    );
+}
+
+#[test]
+fn a_modifier_without_a_stat_is_a_problem() {
+    let mut table = upgrades();
+    assert_eq!(table.problems(&|_| None), []);
+    table.rows[0].cells[0] = ColumnKind::Modifier.default_value();
+    assert_eq!(
+        table.problems(&|_| None),
+        [TableProblem::EmptyStat { row: 0, column: 0 }]
+    );
+    let PropertyValue::List(items) = &mut table.rows[0].cells[1] else {
+        panic!("not a list");
+    };
+    items.push(ColumnKind::Modifier.default_value());
+    assert_eq!(
+        table.problems(&|_| None),
+        [
+            TableProblem::EmptyStat { row: 0, column: 0 },
+            TableProblem::EmptyStat { row: 0, column: 1 },
+        ]
+    );
 }
 
 #[test]

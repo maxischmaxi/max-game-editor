@@ -1,12 +1,18 @@
 //! Keeps texts, flags, bars and lists in step with [`UiValues`].
 
+use bevy::asset::AssetPath;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::ui::InteractionDisabled;
-use mge_format::{TemplatePart, UiDirection, parse_template};
+use mge_format::{AssetRef, TemplatePart, UiDirection, UiEase, parse_template};
+use mge_num::Big;
 
+use super::motion::UiMotionEnabled;
 use super::spawn::{Inherit, MgeUi, UiNode, spawn_node};
-use super::values::{UiInItem, UiNumberFormat, UiValues, UiValuesOverride, Values, render};
+use super::values::{
+    Found, UiInItem, UiNumberFormat, UiValue, UiValues, UiValuesOverride, Values, render_with,
+};
+use super::widgets::UiSheetFrame;
 use crate::text::Texts;
 
 /// Whether the bound nodes have to look at the values again.
@@ -58,6 +64,122 @@ pub(crate) struct BoundBar {
     pub value: String,
     pub fill: Entity,
     pub direction: UiDirection,
+}
+
+/// An image that follows an image value. A text value is the path of an
+/// image, or the name of a frame while the image shows a sheet.
+#[derive(Component, Debug, Clone)]
+pub(crate) struct BoundImage {
+    pub value: String,
+    /// Shown while there is no value.
+    pub fallback: Handle<Image>,
+    /// Folder of the world the interface belongs to.
+    pub root: Option<AssetPath<'static>>,
+}
+
+/// One number on its way to its value.
+#[derive(Debug, Clone)]
+struct Gliding {
+    name: String,
+    from: Big,
+    to: Big,
+    time: f32,
+    shown: UiValue,
+}
+
+/// Numbers that take a moment to follow their values.
+#[derive(Component, Debug, Clone)]
+pub(crate) struct Glide {
+    seconds: f32,
+    /// Whole numbers stay whole on their way.
+    whole: bool,
+    numbers: Vec<Gliding>,
+    active: bool,
+}
+
+impl Glide {
+    pub fn new(seconds: f32, whole: bool) -> Self {
+        Self {
+            seconds,
+            whole,
+            numbers: Vec::new(),
+            active: false,
+        }
+    }
+
+    /// Sends the number of a name towards a value. What is not a number
+    /// is shown as it is.
+    fn aim(&mut self, name: &str, value: Option<&UiValue>, jump: bool) {
+        let place = self.numbers.iter().position(|number| number.name == name);
+        let Some(to) = value.and_then(UiValue::amount) else {
+            if let Some(place) = place {
+                self.numbers.swap_remove(place);
+            }
+            return;
+        };
+        let Some(value) = value else {
+            return;
+        };
+        match place {
+            Some(place) => {
+                let number = &mut self.numbers[place];
+                if number.to == to && !jump {
+                    return;
+                }
+                number.from = number.shown.amount().unwrap_or(to);
+                number.to = to;
+                number.time = if jump { self.seconds } else { 0.0 };
+                number.shown = if jump { value.clone() } else { number.shown.clone() };
+                // the kind of the value decides how it is written
+                if matches!(value, UiValue::Big(_)) != matches!(number.shown, UiValue::Big(_)) {
+                    number.shown = value.clone();
+                    number.time = self.seconds;
+                }
+                self.active |= !jump;
+            }
+            // the first value is simply there
+            None => self.numbers.push(Gliding {
+                name: name.to_owned(),
+                from: to,
+                to,
+                time: self.seconds,
+                shown: value.clone(),
+            }),
+        }
+    }
+
+    /// Moves the numbers on, false once all of them arrived.
+    fn step(&mut self, delta: f32) -> bool {
+        let mut active = false;
+        for number in &mut self.numbers {
+            if number.time >= self.seconds {
+                continue;
+            }
+            number.time += delta;
+            let done = number.time >= self.seconds;
+            let at = UiEase::Out.at(number.time / self.seconds.max(1e-4));
+            let mut now = if done {
+                number.to
+            } else {
+                number.from + (number.to - number.from) * f64::from(at)
+            };
+            if self.whole && number.from.floor() == number.from && number.to.floor() == number.to {
+                now = now.round();
+            }
+            number.shown = match number.shown {
+                UiValue::Big(_) => UiValue::Big(now),
+                _ => UiValue::Number(now.to_f64()),
+            };
+            active |= !done;
+        }
+        self.active = active;
+        active
+    }
+
+    fn shown(&self, name: &str) -> Option<&UiValue> {
+        let mut numbers = self.numbers.iter();
+        numbers.find(|number| number.name == name).map(|number| &number.shown)
+    }
 }
 
 /// A node that repeats a template once per item of a list value.
@@ -146,18 +268,27 @@ pub(crate) fn lists(
 }
 
 pub(crate) fn texts(
-    mut shown: Query<(&UiNode, &mut BoundText, &mut Text, Option<&UiInItem>)>,
+    mut shown: Query<(
+        &UiNode,
+        &mut BoundText,
+        &mut Text,
+        Option<&UiInItem>,
+        Option<&mut Glide>,
+    )>,
     values: Values,
     format: Res<UiNumberFormat>,
     texts: Res<Texts>,
     rebind: Res<Rebind>,
+    moving: Res<UiMotionEnabled>,
+    time: Res<Time>,
     mut buffer: Local<String>,
 ) {
-    if !rebind.now {
-        return;
-    }
     let stamp = Some((texts.revision(), texts.pseudo));
-    for (of, mut bound, mut text, item) in &mut shown {
+    for (of, mut bound, mut text, item, mut glide) in &mut shown {
+        // between two passes only the numbers on their way are written
+        if !rebind.now && !glide.as_ref().is_some_and(|glide| glide.active) {
+            continue;
+        }
         if bound.seen != stamp {
             // the language changed, the text of the key is another one
             let bound = bound.bypass_change_detection();
@@ -165,10 +296,77 @@ pub(crate) fn texts(
             bound.seen = stamp;
         }
         let values = values.of(of.interface);
-        render(&bound.parts, values, item, &format.0, Some(&texts), &mut buffer);
+        if let Some(glide) = &mut glide {
+            let glide = glide.bypass_change_detection();
+            if rebind.now {
+                for part in &bound.parts {
+                    let (TemplatePart::Value { name, .. } | TemplatePart::Plural { name, .. }) =
+                        part
+                    else {
+                        continue;
+                    };
+                    let value = match values.find(name, item) {
+                        Some(Found::Value(value)) => Some(value),
+                        _ => None,
+                    };
+                    glide.aim(name, value, !moving.0);
+                }
+            }
+            glide.step(time.delta_secs());
+        }
+        let glide = glide.as_deref();
+        let find = |name: &str| match glide.and_then(|glide| glide.shown(name)) {
+            Some(value) => Some(Found::Value(value)),
+            None => values.find(name, item),
+        };
+        render_with(&bound.parts, &find, &format.0, Some(&texts), &mut buffer);
         // writing an equal string would lay the text out again
         if text.0 != *buffer {
             text.0.clone_from(&buffer);
+        }
+    }
+}
+
+/// Shows the images their values name.
+pub(crate) fn images(
+    mut shown: Query<(
+        &UiNode,
+        &BoundImage,
+        &mut ImageNode,
+        Option<&mut UiSheetFrame>,
+        Option<&UiInItem>,
+    )>,
+    values: Values,
+    rebind: Res<Rebind>,
+    server: Res<AssetServer>,
+) {
+    if !rebind.now {
+        return;
+    }
+    for (of, bound, mut image, sheet, item) in &mut shown {
+        let found = match values.of(of.interface).find(&bound.value, item) {
+            Some(Found::Value(value)) => Some(value),
+            _ => None,
+        };
+        if let Some(mut sheet) = sheet {
+            if let Some(UiValue::Text(frame)) = found
+                && sheet.frame != *frame
+            {
+                sheet.frame.clone_from(frame);
+                sheet.shown = false;
+            }
+            continue;
+        }
+        let wanted = match found {
+            Some(UiValue::Image(handle)) => handle.clone(),
+            Some(UiValue::Text(path)) if !path.is_empty() => match &bound.root {
+                Some(root) => server.load(crate::paths::resolve(root, &AssetRef::new(path))),
+                None => server.load(path.clone()),
+            },
+            _ => bound.fallback.clone(),
+        };
+        if image.image != wanted {
+            image.image = wanted;
         }
     }
 }
@@ -210,16 +408,26 @@ pub(crate) fn flags(
 }
 
 pub(crate) fn bars(
-    bars: Query<(&UiNode, &BoundBar, Option<&UiInItem>)>,
+    mut bars: Query<(&UiNode, &BoundBar, Option<&UiInItem>, Option<&mut Glide>)>,
     mut nodes: Query<&mut Node>,
     values: Values,
     rebind: Res<Rebind>,
+    moving: Res<UiMotionEnabled>,
+    time: Res<Time>,
 ) {
-    if !rebind.now {
-        return;
-    }
-    for (of, bar, item) in &bars {
-        let part = values.of(of.interface).number(&bar.value, item).unwrap_or(0.0);
+    for (of, bar, item, mut glide) in &mut bars {
+        if !rebind.now && !glide.as_ref().is_some_and(|glide| glide.active) {
+            continue;
+        }
+        let mut part = values.of(of.interface).number(&bar.value, item).unwrap_or(0.0);
+        if let Some(glide) = &mut glide {
+            let glide = glide.bypass_change_detection();
+            if rebind.now {
+                glide.aim(&bar.value, Some(&UiValue::Number(part)), !moving.0);
+            }
+            glide.step(time.delta_secs());
+            part = glide.shown(&bar.value).and_then(UiValue::amount).map_or(part, Big::to_f64);
+        }
         let part = if part.is_finite() {
             part.clamp(0.0, 1.0)
         } else {
@@ -237,5 +445,39 @@ pub(crate) fn bars(
             *side = size;
             node.set_changed();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_number_glides_to_its_value() {
+        let mut glide = Glide::new(1.0, true);
+        glide.aim("gold", Some(&UiValue::Number(10.0)), false);
+        // the first value is there at once
+        assert!(!glide.step(0.1));
+        assert_eq!(glide.shown("gold"), Some(&UiValue::Number(10.0)));
+        glide.aim("gold", Some(&UiValue::Number(20.0)), false);
+        assert!(glide.step(0.5));
+        let Some(UiValue::Number(half)) = glide.shown("gold") else {
+            panic!("a number stays a number");
+        };
+        assert!(*half > 10.0 && *half < 20.0 && half.fract() == 0.0);
+        assert!(!glide.step(0.6));
+        assert_eq!(glide.shown("gold"), Some(&UiValue::Number(20.0)));
+        // what is not a number is left to the values
+        glide.aim("gold", Some(&UiValue::Text("many".into())), false);
+        assert_eq!(glide.shown("gold"), None);
+    }
+
+    #[test]
+    fn a_jump_does_not_glide() {
+        let mut glide = Glide::new(1.0, false);
+        glide.aim("part", Some(&UiValue::Number(0.0)), true);
+        glide.aim("part", Some(&UiValue::Number(1.0)), true);
+        assert!(!glide.step(0.1));
+        assert_eq!(glide.shown("part"), Some(&UiValue::Number(1.0)));
     }
 }

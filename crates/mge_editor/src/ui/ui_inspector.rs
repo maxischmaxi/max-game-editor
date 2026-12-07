@@ -4,8 +4,8 @@ use bevy::math::Vec2;
 use bevy_egui::egui;
 use mge_format::{
     AssetRef, Rgba, UiAlign, UiAnchorDef, UiBorder, UiCorner, UiDef, UiDirection, UiEdges, UiFill,
-    UiJustify, UiLayoutDef, UiLookDef, UiNodeDef, UiScaleMode, UiScroll, UiSize, UiStateLook,
-    UiTextAlign, UiTextLook, UiUsage, UiWidgetDef,
+    UiEase, UiJustify, UiLayoutDef, UiLookDef, UiMotionDef, UiNodeDef, UiPose, UiScaleMode,
+    UiScroll, UiSize, UiStateLook, UiTextAlign, UiTextLook, UiTween, UiUsage, UiWidgetDef,
 };
 
 use super::inspector::{color, drag, grid, pick, pick_required, row, vec2};
@@ -705,6 +705,7 @@ fn widget(ui: &mut egui::Ui, widget: &mut UiWidgetDef, own: &str, options: &Opti
                 action,
                 sheet,
                 frame,
+                value,
             } => {
                 let sheets: Vec<&str> = options.sheets.iter().map(|(path, _)| path.as_str()).collect();
                 row(ui, "sheet", |ui| {
@@ -731,6 +732,12 @@ fn widget(ui: &mut egui::Ui, widget: &mut UiWidgetDef, own: &str, options: &Opti
                             });
                     }),
                 }
+                row(ui, "from value", |ui| {
+                    text(ui, value, "none").on_hover_text(
+                        "name of a value with the image to show instead, so every item of \
+                         a list has its own: an image, the path of one or the name of a frame",
+                    );
+                });
                 row(ui, "tint", |ui| color(ui, tint));
                 row(ui, "keep aspect", |ui| {
                     theme::switch(ui, keep_aspect);
@@ -823,6 +830,88 @@ fn widget(ui: &mut egui::Ui, widget: &mut UiWidgetDef, own: &str, options: &Opti
     });
 }
 
+/// One tween of a motion with the switch that turns it on.
+fn tween(ui: &mut egui::Ui, label: &str, tip: &str, tween: &mut Option<UiTween>, from: UiPose) {
+    let mut on = tween.is_some();
+    row(ui, label, |ui| {
+        theme::switch(ui, &mut on).on_hover_text(tip);
+    });
+    match (on, tween.is_some()) {
+        (true, false) => {
+            *tween = Some(UiTween {
+                pose: from,
+                ..Default::default()
+            })
+        }
+        (false, true) => *tween = None,
+        _ => {}
+    }
+    let Some(tween) = tween else {
+        return;
+    };
+    ui.push_id(label, |ui| {
+        row(ui, "  offset", |ui| vec2(ui, &mut tween.pose.offset, 0.5));
+        row(ui, "  scale", |ui| drag(ui, &mut tween.pose.scale, 0.01, 0.0));
+        row(ui, "  opacity", |ui| {
+            ui.add(egui::Slider::new(&mut tween.pose.opacity, 0.0..=1.0));
+        });
+        row(ui, "  rotation", |ui| {
+            ui.add(egui::DragValue::new(&mut tween.pose.rotation).speed(0.5).suffix("°"));
+        });
+        row(ui, "  seconds", |ui| drag(ui, &mut tween.seconds, 0.01, 0.0));
+        row(ui, "  delay", |ui| drag(ui, &mut tween.delay, 0.01, 0.0));
+        row(ui, "  ease", |ui| {
+            let eases = UiEase::ALL.map(|ease| (ease_name(ease), ease));
+            combo(ui, "ease", 90.0, &mut tween.ease, &eases);
+        });
+    });
+}
+
+fn ease_name(ease: UiEase) -> &'static str {
+    match ease {
+        UiEase::Linear => "linear",
+        UiEase::In => "in",
+        UiEase::Out => "out",
+        UiEase::InOut => "in out",
+        UiEase::Back => "back",
+    }
+}
+
+fn motion(ui: &mut egui::Ui, motion: &mut UiMotionDef, options: &Options) {
+    theme::section(ui, "Motion");
+    grid(ui, "motion", |ui| {
+        let from = UiPose {
+            opacity: 0.0,
+            offset: Vec2::new(0.0, 8.0),
+            ..Default::default()
+        };
+        let tip = "comes from this pose whenever the node is shown";
+        tween(ui, "appear", tip, &mut motion.appear, from);
+        let pop = UiPose {
+            scale: 1.15,
+            ..Default::default()
+        };
+        let tip = "jumps to this pose and settles whenever a value changes";
+        tween(ui, "on change", tip, &mut motion.change, pop);
+        if motion.change.is_some() {
+            row(ui, "  of value", |ui| {
+                text(ui, &mut motion.on, "name of a value");
+            });
+        }
+        let tip = "swings to this pose and back while a flag is set";
+        tween(ui, "pulse", tip, &mut motion.pulse, pop);
+        if motion.pulse.is_some() {
+            row(ui, "  while", |ui| flag(ui, &mut motion.pulse_if, &options.flags));
+        }
+        row(ui, "glide", |ui| {
+            drag(ui, &mut motion.glide, 0.01, 0.0);
+            ui.response().on_hover_text(
+                "seconds the numbers of a text and the fill of a bar take to follow their value",
+            );
+        });
+    });
+}
+
 fn node(
     ui: &mut egui::Ui,
     def: &mut UiDef,
@@ -860,7 +949,23 @@ fn node(
         });
         let tip = "Shown while the pointer rests on the node, #key for a text of the game";
         shown_text(ui, "tooltip", &mut node.tooltip, "none", tip, options);
+        let others: Vec<&str> = (options.interfaces.iter())
+            .map(String::as_str)
+            .filter(|path| *path != own)
+            .collect();
+        row(ui, "tooltip interface", |ui| {
+            pick(ui, "tooltip interface", &mut node.tooltip_ui, &others);
+            ui.response().on_hover_text(
+                "an interface shown instead of the text, it reads the values this node reads",
+            );
+        });
+        row(ui, "colour value", |ui| {
+            text(ui, &mut node.color, "none").on_hover_text(
+                "name of a colour value that replaces the colour of what the node draws",
+            );
+        });
     });
+    motion(ui, &mut node.motion, options);
     def.nodes[index] = node;
 }
 

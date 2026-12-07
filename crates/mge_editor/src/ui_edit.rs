@@ -145,6 +145,7 @@ pub fn widget_of(kind: usize) -> UiWidgetDef {
             action: String::new(),
             sheet: None,
             frame: String::new(),
+            value: String::new(),
         },
         3 => UiWidgetDef::Button {
             action: String::new(),
@@ -415,7 +416,10 @@ pub fn sample(name: &str, usage: &UiUsage) -> PropertyValue {
             PropertyValue::Big(Big::from_f64(1234.0))
         }
         UiUsage::Text(ValueFormat::Percent) => PropertyValue::Float(0.5),
-        UiUsage::Text(_) => PropertyValue::Float(1.0),
+        UiUsage::Text(_) | UiUsage::Any => PropertyValue::Float(1.0),
+        UiUsage::Color => PropertyValue::Color(Rgba::WHITE),
+        // none, so the image of the node stays
+        UiUsage::Image => PropertyValue::Asset(AssetRef::new("")),
         UiUsage::List { fields } => {
             PropertyValue::List((0..3).map(|index| sample_item(index, fields)).collect())
         }
@@ -461,9 +465,14 @@ pub fn preview_value(def: &UiDef, binding: &UiBinding) -> PropertyValue {
     }
 }
 
-/// Every value the interface reads with its sample.
-pub fn preview_values(def: &UiDef) -> Vec<(UiBinding, PropertyValue)> {
-    let bindings = def.bindings();
+/// Every value the interface reads with its sample, also what the
+/// interfaces of its tooltips read.
+pub fn preview_values_in(def: &UiDef, interfaces: &[UiDoc]) -> Vec<(UiBinding, PropertyValue)> {
+    let other = |reference: &AssetRef| {
+        let doc = (interfaces.iter()).find(|doc| doc.path.as_str() == reference.as_str())?;
+        Some(doc.def.bindings())
+    };
+    let bindings = def.bindings_with(&other);
     let value = |binding: UiBinding| {
         let value = preview_value(def, &binding);
         (binding, value)
@@ -685,7 +694,7 @@ mod tests {
             .widget = UiWidgetDef::Text {
             text: "{money:short}".into(),
         };
-        let values = preview_values(&doc.def);
+        let values = preview_values_in(&doc.def, &[]);
         assert!(matches!(
             values.iter().find(|(binding, _)| binding.name == "money"),
             Some((_, PropertyValue::Big(_)))
@@ -695,7 +704,7 @@ mod tests {
             .preview
             .values
             .insert("money".into(), PropertyValue::Float(3.0));
-        let values = preview_values(&doc.def);
+        let values = preview_values_in(&doc.def, &[]);
         assert!(matches!(
             values.iter().find(|(binding, _)| binding.name == "money"),
             Some((_, PropertyValue::Float(_)))

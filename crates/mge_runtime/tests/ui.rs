@@ -56,6 +56,29 @@ fn hud() -> UiDef {
     let list = UiWidgetDef::List {
         items: "generators".into(),
     };
+    let mut score = node(10, Some(1), text("{score:int}"));
+    score.motion.glide = 1.0;
+    let mut tinted = node(11, Some(1), UiWidgetDef::Panel);
+    tinted.color = "tint".into();
+    let mut popping = node(12, Some(1), UiWidgetDef::Panel);
+    popping.motion.on = "money".into();
+    popping.motion.change = Some(UiTween {
+        pose: UiPose {
+            scale: 2.0,
+            ..Default::default()
+        },
+        seconds: 0.5,
+        ..Default::default()
+    });
+    let icon = UiWidgetDef::Image {
+        image: AssetRef::new(""),
+        tint: Rgba::WHITE,
+        keep_aspect: true,
+        action: String::new(),
+        sheet: None,
+        frame: String::new(),
+        value: "icon".into(),
+    };
     UiDef {
         theme: Some(AssetRef::new("ui/theme.ui.ron")),
         nodes: vec![
@@ -67,6 +90,10 @@ fn hud() -> UiDef {
             node(6, Some(1), list),
             node(7, Some(6), button("buy", "{id}")),
             node(8, Some(7), text("{name} {index}")),
+            score,
+            tinted,
+            popping,
+            node(13, Some(1), icon),
             node(9, Some(1), text("plain")),
         ],
         ..Default::default()
@@ -263,7 +290,7 @@ fn nodes_are_spawned_in_order() {
     let ids: Vec<u32> = (children.iter())
         .map(|child| app.world().get::<UiNode>(child).unwrap().id)
         .collect();
-    assert_eq!(ids, [2, 3, 4, 6, 9]);
+    assert_eq!(ids, [2, 3, 4, 6, 10, 11, 12, 13, 9]);
     assert_eq!(app.world().get::<Name>(root).unwrap().as_str(), "node 1");
     assert_eq!(shown(&mut app, 9), "plain");
 }
@@ -571,4 +598,74 @@ fn switching_the_language_updates_shown_text() {
     app.world_mut().resource_mut::<Texts>().pseudo = true;
     app.update();
     assert!(shown(&mut app, 23).starts_with("Ládén"));
+}
+
+/// Lets every update take a tenth of a second.
+fn steady(app: &mut App) {
+    let step = Duration::from_millis(100);
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(step));
+    app.update();
+}
+
+#[test]
+fn a_gliding_number_follows_its_value() {
+    let mut app = app("glide");
+    steady(&mut app);
+    // the first value is there at once
+    set(&mut app, "score", 100.0);
+    assert_eq!(shown(&mut app, 10), "100");
+    set(&mut app, "score", 200.0);
+    app.update();
+    let between: f64 = shown(&mut app, 10).parse().unwrap();
+    assert!(between > 100.0 && between < 200.0, "{between}");
+    for _ in 0..12 {
+        app.update();
+    }
+    assert_eq!(shown(&mut app, 10), "200");
+}
+
+#[test]
+fn a_node_takes_its_colour_from_a_value() {
+    let mut app = app("colour");
+    let node = find(&mut app, 11).unwrap();
+    let blue = Color::srgb(0.0, 0.0, 1.0);
+    set(&mut app, "tint", blue);
+    assert_eq!(app.world().get::<BackgroundColor>(node).unwrap().0, blue);
+    // a text may name the colour
+    set(&mut app, "tint", "#ff0000");
+    let shown = app.world().get::<BackgroundColor>(node).unwrap().0;
+    assert_eq!(shown.to_srgba().to_hex(), "#FF0000");
+}
+
+#[test]
+fn an_image_shows_the_image_of_a_value() {
+    let mut app = app("image");
+    let node = find(&mut app, 13).unwrap();
+    let icon = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
+    set(&mut app, "icon", icon.clone());
+    assert_eq!(app.world().get::<ImageNode>(node).unwrap().image, icon);
+}
+
+#[test]
+fn a_change_pops_the_node() {
+    let mut app = app("pop");
+    steady(&mut app);
+    let node = find(&mut app, 12).unwrap();
+    let scale = |app: &App| app.world().get::<UiTransform>(node).unwrap().scale.x;
+    // the first value is no change
+    set(&mut app, "money", 1.0);
+    app.update();
+    assert_eq!(scale(&app), 1.0);
+    set(&mut app, "money", 2.0);
+    app.update();
+    assert!(scale(&app) > 1.0);
+    for _ in 0..8 {
+        app.update();
+    }
+    assert_eq!(scale(&app), 1.0);
+    // while motion is off nothing moves
+    app.insert_resource(UiMotionEnabled(false));
+    set(&mut app, "money", 3.0);
+    app.update();
+    assert_eq!(scale(&app), 1.0);
 }

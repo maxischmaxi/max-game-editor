@@ -1532,6 +1532,7 @@ fn property_type(value: &PropertyValue) -> &'static str {
         PropertyValue::Struct(_) => "struct",
         PropertyValue::Big(_) => "big",
         PropertyValue::Growth(_) => "growth",
+        PropertyValue::Modifier(_) => "modifier",
     }
 }
 
@@ -1650,7 +1651,8 @@ fn property_value(ui: &mut egui::Ui, value: &mut PropertyValue, catalog: &Catalo
         PropertyValue::Enum(_)
         | PropertyValue::Struct(_)
         | PropertyValue::Big(_)
-        | PropertyValue::Growth(_) => {
+        | PropertyValue::Growth(_)
+        | PropertyValue::Modifier(_) => {
             ui.label(fields::summary(value));
         }
     }

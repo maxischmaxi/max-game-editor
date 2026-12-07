@@ -53,6 +53,13 @@ impl Fill {
         }
     }
 
+    /// The colour it paints or tints with.
+    pub fn color(&self) -> Color {
+        match self {
+            Fill::Color(color) | Fill::Image { tint: color, .. } => *color,
+        }
+    }
+
     fn is_image(&self) -> bool {
         matches!(self, Fill::Image { .. })
     }
@@ -124,6 +131,95 @@ impl StateLook {
             pressed,
             disabled,
             shown: Shown::Normal,
+        }
+    }
+
+    /// The scale of the state that shows.
+    pub fn scale(&self) -> f32 {
+        let state = match self.shown {
+            Shown::Normal => None,
+            Shown::Hovered => self.hovered.as_ref(),
+            Shown::Pressed => self.pressed.as_ref(),
+            Shown::Disabled => self.disabled.as_ref(),
+        };
+        state.and_then(|state| state.scale).unwrap_or(1.0)
+    }
+
+    /// Gives the look without a state another colour.
+    fn recolor(&mut self, color: Color) {
+        match &mut self.normal.background {
+            Some(Fill::Image { tint, .. }) => *tint = color,
+            background => *background = Some(Fill::Color(color)),
+        }
+    }
+}
+
+/// A node whose colour follows a colour value.
+#[derive(Component, Debug, Clone)]
+pub(crate) struct BoundColor {
+    pub value: String,
+    pub opacity: f32,
+    /// The colour while there is no value.
+    pub rest: Color,
+    /// The node that is painted, a part of this one or itself.
+    pub paints: Entity,
+    pub text: bool,
+}
+
+/// Colours nodes by the values they follow.
+pub(crate) fn colors(
+    mut bound: Query<(Entity, &UiNode, &BoundColor, Option<&UiInItem>, Option<&mut StateLook>)>,
+    mut painted: Query<(
+        Option<&mut TextColor>,
+        Option<&mut TextTint>,
+        Option<&mut ImageNode>,
+        Option<&mut BackgroundColor>,
+    )>,
+    values: Values,
+    rebind: Res<Rebind>,
+) {
+    if !rebind.now {
+        return;
+    }
+    for (entity, of, bound, item, look) in &mut bound {
+        let found = match values.of(of.interface).find(&bound.value, item) {
+            Some(super::values::Found::Value(super::UiValue::Color(color))) => Some(*color),
+            Some(super::values::Found::Value(super::UiValue::Text(hex))) => {
+                Srgba::hex(hex).ok().map(Color::from)
+            }
+            _ => None,
+        };
+        let color = found.map_or(bound.rest, |color| {
+            color.with_alpha(color.alpha() * bound.opacity)
+        });
+        let Ok((text, tint, image, background)) = painted.get_mut(bound.paints) else {
+            continue;
+        };
+        if bound.text {
+            if let (Some(mut text), Some(mut tint)) = (text, tint)
+                && tint.0 != color
+            {
+                // a state that tints the text keeps doing so
+                if text.0 == tint.0 {
+                    text.0 = color;
+                }
+                tint.0 = color;
+            }
+            continue;
+        }
+        if let Some(mut image) = image {
+            if image.color != color {
+                image.color = color;
+            }
+        } else if let Some(mut background) = background
+            && background.0 != color
+        {
+            background.0 = color;
+        }
+        if bound.paints == entity
+            && let Some(mut look) = look
+        {
+            look.bypass_change_detection().recolor(color);
         }
     }
 }

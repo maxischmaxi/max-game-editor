@@ -1,7 +1,7 @@
-//! Fields for the big numbers and growth curves of a game.
+//! Fields for the big numbers, growth curves and modifiers of a game.
 
 use bevy_egui::egui;
-use mge_format::num::{Big, Growth};
+use mge_format::num::{Big, Growth, ModOp, Modifier};
 
 use crate::theme;
 
@@ -157,6 +157,59 @@ pub fn growth_ui(ui: &mut egui::Ui, growth: &mut Growth) -> bool {
             ui.label(growth.at(level).short());
         });
     }
+    changed
+}
+
+pub const OPS: [(ModOp, &str); 3] = [
+    (ModOp::Add, "add"),
+    (ModOp::Increase, "increase"),
+    (ModOp::More, "more"),
+];
+
+fn op_name(op: ModOp) -> &'static str {
+    OPS.iter().find(|(known, _)| *known == op).map_or("", |(_, name)| name)
+}
+
+/// A modifier in a few words, for cells that only show it.
+pub fn modifier_summary(modifier: &Modifier) -> String {
+    let stat = match modifier.stat.as_str() {
+        "" => "no stat",
+        stat => stat,
+    };
+    let value = modifier.value;
+    let sign = if value.is_negative() { "" } else { "+" };
+    match modifier.op {
+        ModOp::Add => format!("{stat} {sign}{}", value.short()),
+        ModOp::Increase => format!("{stat} {sign}{}%", (value * 100.0).short()),
+        ModOp::More => format!("{stat} × {}", value.short()),
+    }
+}
+
+/// Stat, kind and value of a modifier. Returns whether it changed.
+pub fn modifier_ui(ui: &mut egui::Ui, modifier: &mut Modifier) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("stat").color(theme::TEXT_WEAK));
+        let width = ui.available_width() - 16.0;
+        let field = theme::text_field(ui, &mut modifier.stat, "production/cursor", width);
+        changed |= field.changed();
+    });
+    egui::ComboBox::from_id_salt("modifier op")
+        .selected_text(op_name(modifier.op))
+        .width(ui.available_width())
+        .show_ui(ui, |ui| {
+            for (op, name) in OPS {
+                if ui.selectable_label(op == modifier.op, name).clicked() && op != modifier.op {
+                    modifier.op = op;
+                    changed = true;
+                }
+            }
+        });
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("value").color(theme::TEXT_WEAK));
+        let width = ui.available_width() - 16.0;
+        changed |= big_field(ui, "value", &mut modifier.value, width);
+    });
     changed
 }
 

@@ -259,6 +259,7 @@ pub mod input;
 pub mod interact;
 pub mod audio;
 pub mod particles;
+pub mod stats;
 pub mod tables;
 pub mod text;
 pub mod trigger;
@@ -385,14 +386,15 @@ pub mod prelude {
     pub use crate::trigger::{Entered, Left, Occupants, Trigger};
     #[cfg(feature = "ui")]
     pub use crate::ui::{
-        MgeUi, Ui, UiAction, UiBlocksGame, UiFollow, UiFonts, UiItem, UiNode, UiNumberFormat, UiRoot,
-        UiFocus, UiFocused, UiNavigation, UiSlot, UiValue, UiValues, UiValuesOverride,
-        UiWorldCamera, handle_rebind_actions, publish_bindings,
+        MgeUi, Ui, UiAction, UiBlocksGame, UiFollow, UiFonts, UiItem, UiMotionEnabled, UiNode,
+        UiNumberFormat, UiRoot, UiFocus, UiFocused, UiNavigation, UiSlot, UiValue, UiValues,
+        UiValuesOverride, UiWorldCamera, handle_rebind_actions, publish_bindings,
     };
     pub use crate::launch::{Launch, LaunchError, LaunchFailed, LaunchPlugin, Manifest};
     #[cfg(feature = "window")]
     pub use crate::window::WindowIconPlugin;
-    pub use crate::num::{Big, Growth};
+    pub use crate::num::{Big, Growth, ModOp, Modifier, Total};
+    pub use crate::stats::Stats;
     pub use crate::lod::{
         LodBias, LodCopyOf, LodCrossfade, LodLevel, LodOf, LodOverride, LodPerView, LodSettings, ModelLod,
     };
@@ -585,6 +587,7 @@ impl Plugin for MgePlugin {
             decal::draw_plugin(app);
         }
         app.add_plugins((tables::TablePlugin, text::TextPlugin, trigger::TriggerPlugin));
+        app.init_resource::<stats::Stats>();
         audio::plugin(app);
         input::plugin(app);
         particles::plugin(app);

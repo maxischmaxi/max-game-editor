@@ -241,6 +241,7 @@ fn column_kind(kind: &FieldKind) -> Option<ColumnKind> {
         FieldKind::Asset => ColumnKind::Asset,
         FieldKind::Big => ColumnKind::Big,
         FieldKind::Growth => ColumnKind::Growth,
+        FieldKind::Modifier => ColumnKind::Modifier,
         FieldKind::Enum(names) => ColumnKind::Enum(names.clone()),
         FieldKind::List(item) => ColumnKind::List(Box::new(column_kind(item)?)),
         FieldKind::Vec2 | FieldKind::Vec3 | FieldKind::Entity | FieldKind::Struct(_) => {
@@ -326,7 +327,7 @@ pub fn read(kind: &ColumnKind, text: &str) -> Option<PropertyValue> {
         ColumnKind::Enum(names) => {
             PropertyValue::Enum(names.iter().find(|name| *name == text)?.clone())
         }
-        ColumnKind::Color | ColumnKind::Growth | ColumnKind::List(_) => {
+        ColumnKind::Color | ColumnKind::Growth | ColumnKind::Modifier | ColumnKind::List(_) => {
             let value: PropertyValue = ron::from_str(text).ok()?;
             kind.fits(&value).then_some(value)?
         }
@@ -528,6 +529,20 @@ mod tests {
         assert_eq!(doc.def.rows.len(), 2);
         assert!(matches(&doc.def.rows[0], "FARM"));
         assert!(!matches(&doc.def.rows[0], "mine"));
+    }
+
+    #[test]
+    fn modifiers_go_through_the_clipboard() {
+        use mge_format::num::{ModOp, Modifier};
+
+        let double = PropertyValue::Modifier(Modifier::new("production/farm", ModOp::More, 2.0));
+        let list = ColumnKind::List(Box::new(ColumnKind::Modifier));
+        let both = PropertyValue::List(vec![double.clone(), ColumnKind::Modifier.default_value()]);
+        assert_eq!(read(&ColumnKind::Modifier, &written(&double)), Some(double));
+        assert_eq!(read(&list, &written(&both)), Some(both));
+        assert_eq!(read(&ColumnKind::Modifier, "2"), None);
+        assert_eq!(column_kind(&FieldKind::Modifier), Some(ColumnKind::Modifier));
+        assert_eq!(column_kind(&FieldKind::List(Box::new(FieldKind::Modifier))), Some(list));
     }
 
     #[test]

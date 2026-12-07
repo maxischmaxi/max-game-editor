@@ -889,6 +889,7 @@ mod tests {
             action: "jump".into(),
             sheet: None,
             frame: String::new(),
+            value: String::new(),
         };
         let mut hud = UiDef::default();
         fs::create_dir_all(root.join("ui/glyphs")).unwrap();

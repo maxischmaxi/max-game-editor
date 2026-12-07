@@ -16,12 +16,13 @@ use mge_format::{
     has_placeholders, parse_template,
 };
 
-use super::bind::{BoundBar, BoundFlag, BoundList, BoundText, Rebind};
+use super::bind::{BoundBar, BoundFlag, BoundImage, BoundList, BoundText, Glide, Rebind};
+use super::motion::Moved;
 use super::tooltip::Tip;
 use super::values::UiInItem;
 use super::widgets::{
     UiSheetFrame,
-    BoundSlider, BoundToggle, Fill, Paint, SliderParts, StateLook, StatePaint, TextTint,
+    BoundColor, BoundSlider, BoundToggle, Fill, Paint, SliderParts, StateLook, StatePaint, TextTint,
     ToggleParts, UiButton, UiGlyph,
 };
 use crate::ActiveWorld;
@@ -90,6 +91,7 @@ impl UiFiles {
         }
         for node in &def.nodes {
             look_files(&node.look, images, fonts);
+            interfaces.extend(node.tooltip_ui.clone());
             match &node.widget {
                 UiWidgetDef::Image { sheet: Some(sheet), .. } => sheets.push(sheet.clone()),
                 UiWidgetDef::Image { image, .. } => images.push(image.clone()),
@@ -236,6 +238,8 @@ pub(crate) struct Inherit {
     /// Direction of the parent, it decides what `Fill` means.
     pub direction: UiDirection,
     pub depth: u8,
+    /// The nodes are only looked at, the pointer goes through them.
+    pub passive: bool,
 }
 
 pub(crate) fn color(rgba: Rgba, opacity: f32) -> Color {
@@ -558,7 +562,8 @@ pub(crate) fn spawn_node(
             enabled: def.enabled_if.clone(),
         });
     }
-    let tip = !def.tooltip.is_empty();
+    let tip_ui = (def.tooltip_ui.as_ref()).and_then(|other| ui.instances.get(other));
+    let tip = !def.tooltip.is_empty() || tip_ui.is_some();
     if tip {
         let style = source.style("tooltip");
         let look = style.as_ref().and_then(|style| style.text.clone());
@@ -571,6 +576,7 @@ pub(crate) fn spawn_node(
             .map(|fill| source.fill(fill, 1.0));
         entity.insert(Tip {
             written: def.tooltip.clone(),
+            ui: tip_ui.cloned(),
             background: background.unwrap_or(Fill::Color(Color::srgba(0.05, 0.05, 0.07, 0.95))),
             radius: style.as_ref().and_then(|style| style.radius).unwrap_or(4.0),
             text: source.text(&look, 1.0),
@@ -580,6 +586,9 @@ pub(crate) fn spawn_node(
     let mut wants_pointer = states || tip;
     let mut seen = painted;
     let mut children = true;
+    // what a colour value paints, the node itself unless a widget says otherwise
+    let mut tinted = (id, paint.background.as_ref().map_or(Color::NONE, Fill::color), false);
+    let glide = def.motion.glide;
 
     match &def.widget {
         UiWidgetDef::Panel => {}
@@ -592,6 +601,10 @@ pub(crate) fn spawn_node(
                 source.text(&text, opacity),
                 TextTint(color(text.color, opacity)),
             ));
+            tinted = (id, color(text.color, opacity), true);
+            if glide > 0.0 {
+                entity.insert(Glide::new(glide, true));
+            }
             // the text of a key depends on the language
             let parts = parse_template(mge_format::literal_text(written));
             if mge_format::text_key(written).is_some() || has_placeholders(&parts) {
@@ -613,8 +626,17 @@ pub(crate) fn spawn_node(
             action,
             sheet,
             frame,
+            value,
         } => {
             seen = true;
+            tinted = (id, color(*tint, opacity), false);
+            if !value.is_empty() {
+                entity.insert(BoundImage {
+                    value: value.clone(),
+                    fallback: source.image(image),
+                    root: handle.path().map(world_root),
+                });
+            }
             if let Some(sheet) = (sheet.as_ref()).and_then(|sheet| source.ui.sheets.get(sheet)) {
                 entity.insert(UiSheetFrame {
                     sheet: sheet.clone(),
@@ -682,7 +704,12 @@ pub(crate) fn spawn_node(
                 }),
                 ..default()
             };
+            let rest = fill.color();
             let fill = part(entity.commands_mut(), id, node, &fill);
+            tinted = (fill, rest, false);
+            if glide > 0.0 {
+                entity.insert(Glide::new(glide, false));
+            }
             entity.insert(BoundBar {
                 value: value.clone(),
                 fill,
@@ -806,7 +833,23 @@ pub(crate) fn spawn_node(
             }
         }
     }
-    if wants_pointer {
+    if !def.color.is_empty() {
+        let (paints, rest, text) = tinted;
+        entity.insert(BoundColor {
+            value: def.color.clone(),
+            opacity,
+            rest,
+            paints,
+            text,
+        });
+    }
+    let motion = &def.motion;
+    if motion.appear.is_some() || motion.change.is_some() || motion.pulse.is_some() {
+        entity.insert(Moved::new(motion, transform.translation));
+    }
+    if inherit.passive {
+        entity.insert(Pickable::IGNORE);
+    } else if wants_pointer {
         entity.insert(Hovered::default());
     } else if !seen || matches!(def.widget, UiWidgetDef::Text { .. }) {
         // empty containers and text never block the world behind them
@@ -879,6 +922,7 @@ pub(crate) fn build(
             item: None,
             direction: UiDirection::Column,
             depth: 0,
+            passive: false,
         };
         spawn_roots(&mut commands, &assets, &root.handle, entity, &inherit);
         commands.entity(entity).insert(Built);

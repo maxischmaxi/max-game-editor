@@ -231,6 +231,9 @@ fn scalar(ui: &mut egui::Ui, field: &FieldSchema, value: &mut PropertyValue, cat
         (_, PropertyValue::Growth(value)) => {
             ui.vertical(|ui| super::numbers::growth_ui(ui, value));
         }
+        (_, PropertyValue::Modifier(value)) => {
+            ui.vertical(|ui| super::numbers::modifier_ui(ui, value));
+        }
         (_, PropertyValue::Vec2(value)) => vec2(ui, value, 0.05),
         (_, PropertyValue::Vec3(value)) => vec3(ui, value, 0.05),
         (_, PropertyValue::Color(value)) => color(ui, value),
@@ -395,6 +398,7 @@ pub(super) fn summary(value: &PropertyValue) -> String {
         PropertyValue::Struct(fields) => format!("{} fields", fields.len()),
         PropertyValue::Big(value) => value.short(),
         PropertyValue::Growth(value) => super::numbers::growth_summary(value),
+        PropertyValue::Modifier(value) => super::numbers::modifier_summary(value),
     }
 }
 

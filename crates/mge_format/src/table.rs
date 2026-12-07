@@ -44,6 +44,8 @@ pub enum ColumnKind {
     },
     /// Several values of one kind.
     List(Box<ColumnKind>),
+    /// A change to a stat, what an upgrade does.
+    Modifier,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -69,6 +71,11 @@ pub enum TableProblem {
     },
     /// The cell names a row that is not there.
     MissingRow {
+        row: usize,
+        column: usize,
+    },
+    /// A modifier in the cell names no stat, so it changes nothing.
+    EmptyStat {
         row: usize,
         column: usize,
     },
@@ -105,6 +112,7 @@ impl ColumnKind {
                 PropertyValue::Enum(names.first().cloned().unwrap_or_default())
             }
             ColumnKind::List(_) => PropertyValue::List(Vec::new()),
+            ColumnKind::Modifier => PropertyValue::Modifier(Default::default()),
         }
     }
 
@@ -118,7 +126,8 @@ impl ColumnKind {
             | (ColumnKind::String | ColumnKind::Row { .. }, PropertyValue::String(_))
             | (ColumnKind::Color, PropertyValue::Color(_))
             | (ColumnKind::Asset, PropertyValue::Asset(_))
-            | (ColumnKind::Growth, PropertyValue::Growth(_)) => true,
+            | (ColumnKind::Growth, PropertyValue::Growth(_))
+            | (ColumnKind::Modifier, PropertyValue::Modifier(_)) => true,
             (ColumnKind::Enum(names), PropertyValue::Enum(name)) => names.contains(name),
             (ColumnKind::List(kind), PropertyValue::List(items)) => {
                 items.iter().all(|item| kind.fits(item))
@@ -248,6 +257,30 @@ impl TableDef {
                 };
                 if !fine {
                     problems.push(TableProblem::MissingRow { row, column });
+                }
+            }
+        }
+        for (column, def) in self.columns.iter().enumerate() {
+            let modifiers = match &def.kind {
+                ColumnKind::Modifier => true,
+                ColumnKind::List(kind) => **kind == ColumnKind::Modifier,
+                _ => false,
+            };
+            if !modifiers {
+                continue;
+            }
+            let named = |value: &PropertyValue| match value {
+                PropertyValue::Modifier(modifier) => !modifier.stat.is_empty(),
+                _ => true,
+            };
+            for (row, def) in self.rows.iter().enumerate() {
+                let fine = match def.cells.get(column) {
+                    Some(PropertyValue::List(items)) => items.iter().all(named),
+                    Some(cell) => named(cell),
+                    None => true,
+                };
+                if !fine {
+                    problems.push(TableProblem::EmptyStat { row, column });
                 }
             }
         }

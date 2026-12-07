@@ -220,6 +220,28 @@ impl UiValues {
     }
 }
 
+impl UiValue {
+    /// The value as a number, None for what is not one.
+    pub(crate) fn amount(&self) -> Option<Big> {
+        match self {
+            UiValue::Number(number) => Some(Big::from(*number)),
+            UiValue::Big(number) => Some(*number),
+            _ => None,
+        }
+    }
+}
+
+impl Found<'_> {
+    /// The value to keep for telling a change later.
+    pub(crate) fn kept(&self) -> UiValue {
+        match self {
+            Found::Value(value) => (*value).clone(),
+            Found::Index(place) => UiValue::Number(*place as f64),
+            Found::Id(id) => UiValue::Text((*id).to_owned()),
+        }
+    }
+}
+
 fn truth(value: &UiValue) -> bool {
     match value {
         UiValue::Bool(set) => *set,
@@ -307,11 +329,22 @@ pub(crate) fn render(
     texts: Option<&Texts>,
     out: &mut String,
 ) {
+    render_with(parts, &|name| values.find(name, scope), numbers, texts, out);
+}
+
+/// [`render`] with the values coming from `find`.
+pub(crate) fn render_with<'a>(
+    parts: &[TemplatePart],
+    find: &dyn Fn(&str) -> Option<Found<'a>>,
+    numbers: &Format,
+    texts: Option<&Texts>,
+    out: &mut String,
+) {
     out.clear();
     for part in parts {
         match part {
             TemplatePart::Literal(text) => out.push_str(text),
-            TemplatePart::Value { name, format } => match values.find(name, scope) {
+            TemplatePart::Value { name, format } => match find(name) {
                 Some(Found::Value(value)) => write(value, *format, numbers, texts, out),
                 Some(Found::Index(place)) => out.push_str(&place.to_string()),
                 Some(Found::Id(id)) => out.push_str(id),
@@ -328,7 +361,7 @@ pub(crate) fn render(
                 format,
                 forms,
             } => {
-                let found = values.find(name, scope);
+                let found = find(name);
                 let count = match &found {
                     Some(Found::Value(UiValue::Number(number))) => count_of(*number),
                     Some(Found::Value(UiValue::Big(number))) => count_of(number.to_f64()),
