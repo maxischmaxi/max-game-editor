@@ -54,6 +54,7 @@ use mge_format::{CameraDef, ComponentDef, LightDef, LightKind, MapKind, MeshDef,
 
 use crate::{
     collider::Picked,
+    keys::Command,
     recent::{Pick, ProjectDialog, Recent, display_name, relaunch},
     settings::Settings,
     state::{Editor, ImportPick, Leave, Rename, RenameTarget},
@@ -609,42 +610,7 @@ impl TabViewer for Tabs<'_> {
     }
 }
 
-/// Letter that was just pressed, as it is printed on the key.
-///
-/// Shortcuts follow the keyboard layout, on a german one Z and Y swap places.
-/// Layouts without latin letters fall back to the position of the key.
-fn pressed_letter(keys: &ButtonInput<KeyCode>, letters: &ButtonInput<Key>) -> Option<char> {
-    let mut other_script = false;
-    for key in letters.get_just_pressed() {
-        let Key::Character(text) = key else {
-            continue;
-        };
-        let mut chars = text.chars();
-        let (Some(letter), None) = (chars.next(), chars.next()) else {
-            continue;
-        };
-        if letter.is_ascii_alphabetic() {
-            return Some(letter.to_ascii_lowercase());
-        }
-        other_script |= letter.is_alphabetic();
-    }
-    if !other_script {
-        return None;
-    }
-    [
-        (KeyCode::KeyZ, 'z'),
-        (KeyCode::KeyY, 'y'),
-        (KeyCode::KeyS, 's'),
-        (KeyCode::KeyV, 'v'),
-        (KeyCode::KeyD, 'd'),
-        (KeyCode::KeyC, 'c'),
-        (KeyCode::KeyA, 'a'),
-    ]
-    .into_iter()
-    .find(|(key, _)| keys.just_pressed(*key))
-    .map(|(_, letter)| letter)
-}
-
+/// What the keys of the commands and the keys that are always the same do.
 fn shortcuts(
     editor: &mut Editor,
     gizmo: &mut TransformGizmoSettings,
@@ -652,35 +618,49 @@ fn shortcuts(
     letters: &ButtonInput<Key>,
     over_color: bool,
 ) {
+    let fired = editor.settings.keys.fired(keys, letters);
+    let hit = |command: Command| fired.contains(&command);
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    if keys.just_pressed(KeyCode::F5) {
+    // the keys nobody can change, with control they are something else
+    let fixed = |key: KeyCode| !ctrl && keys.just_pressed(key);
+    if hit(Command::Play) {
         toggle_play(editor);
     }
-    if ctrl {
-        match (pressed_letter(keys, letters), editor.selection) {
-            (Some('z'), _) if shift => editor.redo(),
-            (Some('z'), _) => editor.undo(),
-            (Some('y'), _) => editor.redo(),
-            (Some('s'), _) => editor.save(),
-            (Some('b'), _) => editor.show_build = true,
-            (Some('c'), _) if editor.workspace == Workspace::Animation => editor.copy_keys(),
-            (Some('v'), _) if editor.workspace == Workspace::Animation => editor.paste_keys(),
-            (Some('a'), _) if editor.workspace == Workspace::Animation => {
-                let anim = &editor.anim;
-                if !anim.machine.focus && !anim.graph && !anim.list_keys {
-                    editor.select_all_keys();
-                }
-            }
-            _ if editor.staging() => {}
-            // a hovered color field copies and pastes its color
-            (Some('c' | 'v'), _) if over_color => {}
-            (Some('v'), _) => editor.paste(),
-            (Some('d'), Some(_)) => editor.duplicate_all(&editor.chosen()),
-            (Some('c'), Some(_)) => editor.copy_all(&editor.chosen()),
-            _ => {}
+    if hit(Command::Undo) {
+        editor.undo();
+    }
+    if hit(Command::Redo) {
+        editor.redo();
+    }
+    if hit(Command::Save) {
+        editor.save();
+    }
+    if hit(Command::Build) {
+        editor.show_build = true;
+    }
+    if editor.workspace == Workspace::Animation {
+        if hit(Command::Copy) {
+            editor.copy_keys();
         }
-        return;
+        if hit(Command::Paste) {
+            editor.paste_keys();
+        }
+        let anim = &editor.anim;
+        if hit(Command::SelectAll) && !anim.machine.focus && !anim.graph && !anim.list_keys {
+            editor.select_all_keys();
+        }
+    } else if !editor.staging() && !over_color {
+        // a hovered color field copies and pastes its color
+        if hit(Command::Paste) {
+            editor.paste();
+        }
+        if hit(Command::Copy) && editor.selection.is_some() {
+            editor.copy_all(&editor.chosen());
+        }
+    }
+    if hit(Command::Duplicate) && !editor.staging() && editor.selection.is_some() {
+        editor.duplicate_all(&editor.chosen());
     }
     // the grid of the tables has its own keys, so has the tree of an interface
     if matches!(
@@ -691,45 +671,45 @@ fn shortcuts(
     }
     // an effect only has the camera to steer
     if editor.workspace == Workspace::Vfx {
-        if keys.just_pressed(KeyCode::KeyF) {
+        if hit(Command::Focus) {
             editor.focus_requested = true;
         }
         return;
     }
     if editor.terraforming() {
         let brush = &mut editor.terraform.brush;
-        if keys.just_pressed(KeyCode::BracketLeft) {
+        if hit(Command::BrushSmaller) {
             brush.radius = (brush.radius / 1.25).max(MIN_RADIUS);
         }
-        if keys.just_pressed(KeyCode::BracketRight) {
+        if hit(Command::BrushLarger) {
             brush.radius = (brush.radius * 1.25).min(MAX_RADIUS);
         }
-        if keys.just_pressed(KeyCode::KeyF) {
+        if hit(Command::Focus) {
             editor.focus_requested = true;
         }
         return;
     }
     if editor.workspace == Workspace::Animation && editor.anim.machine.focus {
-        if keys.just_pressed(KeyCode::Space) {
+        if hit(Command::PlayClip) {
             editor.toggle_machine();
         }
-        if keys.just_pressed(KeyCode::Escape) {
+        if fixed(KeyCode::Escape) {
             let machine = &mut editor.anim.machine;
             if machine.linking.take().is_none() {
                 machine.picked = None;
             }
         }
-        if keys.just_pressed(KeyCode::Delete) {
+        if hit(Command::Delete) {
             editor.delete_picked();
         }
     } else if editor.workspace == Workspace::Animation {
-        if keys.just_pressed(KeyCode::Space) {
+        if hit(Command::PlayClip) {
             editor.toggle_clip();
         }
-        if keys.just_pressed(KeyCode::Escape) && editor.anim.key_drag {
+        if fixed(KeyCode::Escape) && editor.anim.key_drag {
             // a drag of keys ends where it began, what is selected stays
             editor.anim.cancel_drag = true;
-        } else if keys.just_pressed(KeyCode::Escape) {
+        } else if fixed(KeyCode::Escape) {
             let anim = &mut editor.anim;
             if anim.keys.is_empty() && anim.curve_keys.is_empty() && anim.event.is_none() {
                 anim.selected = None;
@@ -738,7 +718,7 @@ fn shortcuts(
             anim.curve_keys.clear();
             anim.event = None;
         }
-        if keys.just_pressed(KeyCode::Delete) && !editor.anim.list_keys {
+        if hit(Command::Delete) && !editor.anim.list_keys {
             let keys = match editor.anim.graph {
                 true => !editor.anim.curve_keys.is_empty(),
                 false => !editor.anim.keys.is_empty(),
@@ -751,33 +731,33 @@ fn shortcuts(
                 editor.delete_keys();
             }
         }
-        if keys.just_pressed(KeyCode::KeyK) {
+        if hit(Command::KeyBone) {
             editor.key_bone();
         }
         // the playhead: a frame, a key, an end
         let (left, right) = (KeyCode::ArrowLeft, KeyCode::ArrowRight);
         if editor.anim.list_keys {
             // the list under the pointer moves its own selection with them
-        } else if keys.just_pressed(KeyCode::ArrowDown) || (shift && keys.just_pressed(left)) {
+        } else if fixed(KeyCode::ArrowDown) || (shift && fixed(left)) {
             editor.step_key(false);
-        } else if keys.just_pressed(KeyCode::ArrowUp) || (shift && keys.just_pressed(right)) {
+        } else if fixed(KeyCode::ArrowUp) || (shift && fixed(right)) {
             editor.step_key(true);
-        } else if keys.just_pressed(left) {
+        } else if fixed(left) {
             editor.step_frame(-1);
-        } else if keys.just_pressed(right) {
+        } else if fixed(right) {
             editor.step_frame(1);
         }
-        if keys.just_pressed(KeyCode::Home) && !editor.anim.list_keys {
+        if fixed(KeyCode::Home) && !editor.anim.list_keys {
             editor.anim.playing = false;
             editor.seek_clip(0.0);
         }
-        if keys.just_pressed(KeyCode::End) && !editor.anim.list_keys {
+        if fixed(KeyCode::End) && !editor.anim.list_keys {
             let end = editor.clip().map_or(0.0, |clip| clip.duration);
             editor.anim.playing = false;
             editor.seek_clip(end);
         }
     } else if editor.staging() {
-        if keys.just_pressed(KeyCode::Delete)
+        if hit(Command::Delete)
             && let Picked::Manual(shape) = editor.collider.picked
         {
             match editor.collider.vertex {
@@ -785,43 +765,48 @@ fn shortcuts(
                 None => editor.remove_manual_shape(shape),
             }
         }
-        if keys.just_pressed(KeyCode::Escape) {
+        if fixed(KeyCode::Escape) {
             // first the point, then the shape
             if editor.collider.vertex.take().is_none() {
                 editor.collider.picked = Picked::None;
             }
         }
     } else if editor.editing_path() {
-        if keys.any_just_pressed([KeyCode::Delete, KeyCode::Backspace]) {
+        if hit(Command::Delete) || fixed(KeyCode::Backspace) {
             editor.remove_path_point();
         }
-        if keys.any_just_pressed([KeyCode::Escape, KeyCode::KeyP]) {
+        if fixed(KeyCode::Escape) || hit(Command::EditPath) {
             editor.path_edit = None;
         }
     } else {
-        if keys.just_pressed(KeyCode::KeyP) {
+        if hit(Command::EditPath) {
             editor.toggle_path_edit();
         }
-        if keys.just_pressed(KeyCode::Delete) && editor.selection.is_some() {
+        if hit(Command::Delete) && editor.selection.is_some() {
             editor.delete_all(&editor.chosen());
         }
-        if keys.just_pressed(KeyCode::Escape) {
+        if fixed(KeyCode::Escape) {
             editor.sub_selection = None;
         }
     }
     // the letters fly the camera
-    if keys.just_pressed(KeyCode::Digit1) {
+    if hit(Command::Translate) {
         gizmo.mode = TransformGizmoMode::Translate;
     }
-    if keys.just_pressed(KeyCode::Digit2) {
+    if hit(Command::Rotate) {
         gizmo.mode = TransformGizmoMode::Rotate;
     }
-    if keys.just_pressed(KeyCode::Digit3) {
+    if hit(Command::Scale) {
         gizmo.mode = TransformGizmoMode::Scale;
     }
-    if keys.just_pressed(KeyCode::KeyF) {
+    if hit(Command::Focus) {
         editor.focus_requested = true;
     }
+}
+
+/// The keys of a command as a menu writes them.
+fn key(editor: &Editor, command: Command) -> String {
+    editor.settings.keys.text(command)
 }
 
 /// Menu entry with its shortcut on the right.
@@ -936,7 +921,7 @@ fn file_menu(ui: &mut egui::Ui, editor: &mut Editor) {
         }
     });
     ui.separator();
-    if item(ui, true, "Save", "Ctrl+S") {
+    if item(ui, true, "Save", &key(editor, Command::Save)) {
         editor.save();
     }
     if item(ui, true, "Export…", "") {
@@ -965,28 +950,28 @@ fn settings_item(ui: &mut egui::Ui, editor: &mut Editor) {
 fn edit_menu(ui: &mut egui::Ui, editor: &mut Editor) {
     ui.set_min_width(200.0);
     let (can_undo, can_redo) = (editor.can_undo(), editor.can_redo());
-    if item(ui, can_undo, "Undo", "Ctrl+Z") {
+    if item(ui, can_undo, "Undo", &key(editor, Command::Undo)) {
         editor.undo();
     }
-    if item(ui, can_redo, "Redo", "Ctrl+Shift+Z") {
+    if item(ui, can_redo, "Redo", &key(editor, Command::Redo)) {
         editor.redo();
     }
     ui.separator();
     let selection = editor.selection;
-    if item(ui, selection.is_some(), "Copy", "Ctrl+C")
+    if item(ui, selection.is_some(), "Copy", &key(editor, Command::Copy))
         && let Some(id) = selection
     {
         editor.copy(id);
     }
-    if item(ui, !editor.clipboard.is_empty(), "Paste", "Ctrl+V") {
+    if item(ui, !editor.clipboard.is_empty(), "Paste", &key(editor, Command::Paste)) {
         editor.paste();
     }
-    if item(ui, selection.is_some(), "Duplicate", "Ctrl+D")
+    if item(ui, selection.is_some(), "Duplicate", &key(editor, Command::Duplicate))
         && let Some(id) = selection
     {
         editor.duplicate(id);
     }
-    if item(ui, selection.is_some(), "Delete", "Del")
+    if item(ui, selection.is_some(), "Delete", &key(editor, Command::Delete))
         && let Some(id) = selection
     {
         editor.delete(id);
@@ -1027,7 +1012,7 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoS
         .on_hover_text("Fog, hdr, bloom and tonemapping the sky of the map asks for.");
     ui.checkbox(&mut editor.show_messages, "Messages");
     ui.separator();
-    if item(ui, editor.selection.is_some(), "Focus Selection", "F") {
+    if item(ui, editor.selection.is_some(), "Focus Selection", &key(editor, Command::Focus)) {
         editor.focus_requested = true;
     }
 }
@@ -1044,7 +1029,7 @@ fn toggle_play(editor: &mut Editor) {
 fn game_menu(ui: &mut egui::Ui, editor: &mut Editor) {
     ui.set_min_width(200.0);
     let play = if editor.playing { "Stop" } else { "Play" };
-    if item(ui, true, play, "F5") {
+    if item(ui, true, play, &key(editor, Command::Play)) {
         toggle_play(editor);
     }
     ui.separator();
@@ -1082,7 +1067,7 @@ fn game_menu(ui: &mut egui::Ui, editor: &mut Editor) {
         }
     }
     ui.separator();
-    if item(ui, true, "Build…", "Ctrl+B") {
+    if item(ui, true, "Build…", &key(editor, Command::Build)) {
         editor.show_build = true;
     }
     if item(ui, true, "Open Build Folder", "") {
@@ -1703,25 +1688,6 @@ mod tests {
         let ctx = context();
         let found = clashes(&ctx, |ui| import::body(ui, &mut plan));
         assert!(found.is_empty(), "{}", found.join("\n"));
-    }
-
-    #[test]
-    fn shortcuts_follow_the_letter_on_the_key() {
-        let press = |code: KeyCode, text: &str| {
-            let mut keys = ButtonInput::<KeyCode>::default();
-            let mut letters = ButtonInput::<Key>::default();
-            keys.press(code);
-            letters.press(Key::Character(text.into()));
-            pressed_letter(&keys, &letters)
-        };
-        // german layout: the key labelled z sits where y is on a us keyboard
-        assert_eq!(press(KeyCode::KeyY, "z"), Some('z'));
-        assert_eq!(press(KeyCode::KeyZ, "y"), Some('y'));
-        // shift gives the capital letter
-        assert_eq!(press(KeyCode::KeyY, "Z"), Some('z'));
-        // without latin letters the position of the key counts
-        assert_eq!(press(KeyCode::KeyZ, "я"), Some('z'));
-        assert_eq!(press(KeyCode::Digit1, "1"), None);
     }
 
     #[test]

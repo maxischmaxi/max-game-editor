@@ -13,6 +13,7 @@ use mge_runtime::{
 
 use crate::{
     browse::{Fuzzy, Sort},
+    keys::{self, Captured, Command},
     settings::Settings,
     state::{Editor, SettingsView},
     theme::{self, icon},
@@ -45,11 +46,12 @@ pub enum Category {
     Saving,
     Assets,
     Audio,
+    Keys,
     Agents,
 }
 
 impl Category {
-    pub const ALL: [Category; 9] = [
+    pub const ALL: [Category; 10] = [
         Category::Mouse,
         Category::Camera,
         Category::Viewport,
@@ -58,6 +60,7 @@ impl Category {
         Category::Saving,
         Category::Assets,
         Category::Audio,
+        Category::Keys,
         Category::Agents,
     ];
 
@@ -71,6 +74,7 @@ impl Category {
             Category::Saving => "Saving",
             Category::Assets => "Asset Browser",
             Category::Audio => "Audio",
+            Category::Keys => "Keys",
             Category::Agents => "Agents",
         }
     }
@@ -85,6 +89,7 @@ impl Category {
             Category::Saving => "When the project is saved.",
             Category::Assets => "How the asset browser lists files.",
             Category::Audio => "What the editor plays. A game has its own volumes.",
+            Category::Keys => "The keys of the commands. A letter is the one printed on the key.",
             Category::Agents => "Lets programs on this computer work in the editor.",
         }
     }
@@ -99,6 +104,7 @@ impl Category {
             Category::Saving => icon::FLOPPY_DISK,
             Category::Assets => icon::FOLDER_SIMPLE,
             Category::Audio => icon::SPEAKER_HIGH,
+            Category::Keys => icon::KEYBOARD,
             Category::Agents => icon::ROBOT,
         }
     }
@@ -145,6 +151,27 @@ macro_rules! graphics {
         Entry {
             group: $group,
             ..entry!(Graphics, graphics.$($field).+, $label, $help, $keywords, $show)
+        }
+    };
+}
+
+/// The keys of a command.
+macro_rules! key {
+    ($group:literal, $command:ident, $help:literal, $keywords:literal) => {
+        Entry {
+            category: Category::Keys,
+            group: $group,
+            label: Command::$command.label(),
+            help: $help,
+            keywords: $keywords,
+            reload: false,
+            blocked: |_| None,
+            show: |ui, s| keys_of(ui, s, Command::$command),
+            same: |a, b| a.keys.chords(Command::$command) == b.keys.chords(Command::$command),
+            reset: |s, defaults| {
+                s.keys
+                    .set(Command::$command, defaults.keys.chords(Command::$command))
+            },
         }
     };
 }
@@ -713,6 +740,30 @@ const ENTRIES: &[Entry] = &[
         "reverse order sorting",
         |ui, s| toggle(ui, &mut s.assets_descending)
     ),
+    key!("Editor", Undo, "Takes back the last change.", "shortcut hotkey keybinding back"),
+    key!("Editor", Redo, "Does again what was taken back.", "shortcut hotkey keybinding again"),
+    key!("Editor", Save, "Saves the project.", "shortcut hotkey keybinding write"),
+    key!("Editor", Build, "Opens the build of the game.", "shortcut hotkey keybinding package export"),
+    key!("Editor", Play, "Starts the game, or stops it.", "shortcut hotkey keybinding run start stop"),
+    key!(
+        "Selection",
+        Copy,
+        "Copies what is selected, in the timeline the selected keys.",
+        "shortcut hotkey keybinding clipboard"
+    ),
+    key!("Selection", Paste, "Puts in what was copied.", "shortcut hotkey keybinding clipboard insert"),
+    key!("Selection", Duplicate, "Copies what is selected next to itself.", "shortcut hotkey keybinding clone"),
+    key!("Selection", SelectAll, "Selects all keys of the timeline.", "shortcut hotkey keybinding everything"),
+    key!("Selection", Delete, "Removes what is selected.", "shortcut hotkey keybinding remove erase"),
+    key!("Selection", Focus, "Moves the camera to what is selected.", "shortcut hotkey keybinding frame look at"),
+    key!("Tools", Translate, "The gizmo moves.", "shortcut hotkey keybinding translate position gizmo"),
+    key!("Tools", Rotate, "The gizmo turns.", "shortcut hotkey keybinding rotation gizmo"),
+    key!("Tools", Scale, "The gizmo sizes.", "shortcut hotkey keybinding size gizmo"),
+    key!("Tools", EditPath, "Edits the points of the selected path.", "shortcut hotkey keybinding spline points"),
+    key!("Tools", BrushSmaller, "Shrinks the brush of the terrain.", "shortcut hotkey keybinding radius terraform"),
+    key!("Tools", BrushLarger, "Grows the brush of the terrain.", "shortcut hotkey keybinding radius terraform"),
+    key!("Tools", PlayClip, "Plays the open clip, or pauses it.", "shortcut hotkey keybinding animation pause"),
+    key!("Tools", KeyBone, "Sets a key for the selected bone.", "shortcut hotkey keybinding animation keyframe"),
     entry!(
         Agents,
         mcp_enabled,
@@ -781,6 +832,49 @@ fn connection(ui: &mut egui::Ui, _: &mut Settings) {
         (None, None) => ("off".to_owned(), ui.visuals().weak_text_color()),
     };
     ui.add(egui::Label::new(egui::RichText::new(text).color(color).small()).truncate());
+}
+
+/// The keys of a command: a click waits for the next key and takes it.
+fn keys_of(ui: &mut egui::Ui, s: &mut Settings, command: Command) {
+    let waiting = egui::Id::new("settings waits for the key of");
+    let waits = ui.data(|data| data.get_temp::<&'static str>(waiting)) == Some(command.name());
+    if waits {
+        match ui.input(keys::captured) {
+            Some(Captured::Chord(chord)) => {
+                s.keys.set(command, vec![chord]);
+                ui.data_mut(|data| data.remove::<&'static str>(waiting));
+            }
+            Some(Captured::Cancelled) => ui.data_mut(|data| data.remove::<&'static str>(waiting)),
+            None => {}
+        }
+    }
+    let text = match s.keys.all_text(command) {
+        _ if waits => "Press a key…".to_owned(),
+        text if text.is_empty() => "No keys".to_owned(),
+        text => text,
+    };
+    let button = egui::Button::new(text).selected(waits);
+    let tip = "Click and press the keys of the command. Escape leaves them as they are.";
+    if ui.add(button).on_hover_text(tip).clicked() {
+        ui.data_mut(|data| match waits {
+            true => data.remove::<&'static str>(waiting),
+            false => {
+                data.insert_temp(waiting, command.name());
+            }
+        });
+    }
+    if !s.keys.chords(command).is_empty()
+        && theme::icon_button(ui, icon::X, "Take the keys from the command").clicked()
+    {
+        s.keys.set(command, Vec::new());
+    }
+    let shared: Vec<&str> = (s.keys.shared(command).into_iter())
+        .map(Command::label)
+        .collect();
+    if !shared.is_empty() {
+        ui.label(egui::RichText::new(icon::WARNING).color(theme::WARN))
+            .on_hover_text(format!("Also the keys of: {}", shared.join(", ")));
+    }
 }
 
 fn factor(ui: &mut egui::Ui, value: &mut f32) {

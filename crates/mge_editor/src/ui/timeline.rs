@@ -1202,7 +1202,7 @@ fn key_menu(ui: &mut egui::Ui, editor: &mut Editor, menu: &Menu, frame_rate: f32
         ui.separator();
     }
     if ui
-        .add_enabled(some, egui::Button::new("Copy  (Ctrl+C)"))
+        .add_enabled(some, egui::Button::new("Copy"))
         .clicked()
     {
         editor.copy_keys();
@@ -1225,7 +1225,7 @@ fn key_menu(ui: &mut egui::Ui, editor: &mut Editor, menu: &Menu, frame_rate: f32
         ui.close();
     }
     ui.separator();
-    if ui.button("Select all  (Ctrl+A)").clicked() {
+    if ui.button("Select all").clicked() {
         editor.select_all_keys();
         ui.close();
     }

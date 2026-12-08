@@ -63,6 +63,8 @@ pub struct Settings {
     pub recent_colors: Vec<mge_format::Rgba>,
     /// Colors saved by the user in the color picker.
     pub color_palette: Vec<mge_format::Rgba>,
+    /// The keys of the commands, where they are not the ones from the start.
+    pub keys: crate::keys::Keymap,
 }
 
 impl Default for Settings {
@@ -95,6 +97,7 @@ impl Default for Settings {
             mcp_port: 0,
             recent_colors: Vec::new(),
             color_palette: Vec::new(),
+            keys: default(),
         }
     }
 }

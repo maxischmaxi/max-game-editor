@@ -116,7 +116,8 @@ above 16.7 ms and with constant memory.
 - [ ] open: a moving platform and bumping into another player are predicted wrong and corrected, the ammunition of a weapon is not put right, a correction is a jump by what was wrong, only shots that hit at once are rewound
 - [x] `examples/shooter_testbed`: a crate and an editor project in this repository: `cargo run -p shooter_testbed` hosts, `-- --connect` joins, `-- --server` serves; with `--bot --no-window --ping 100 --seconds 20` it plays and measures by itself. A server and two such clients at 100 and at 200 ms: nobody was put right but for the respawns and nobody was shown further in a frame than it can run
 - [ ] open: the players of the testbed walk through each other (their own collision layer), bumping would be corrected all the time: 66 to 99 corrections in 20 seconds of up to 1.4 m when two bots walked the same way. Nobody played it at a window with the keys and the mouse yet
-- [ ] editor: prefab apply and revert, configurable key bindings
+- [x] editor: prefab apply and revert, configurable key bindings: Apply to Prefab and Revert on an instance, the keys of 19 commands under Settings > Keys, kept in `settings.ron` where they differ from the start
+- [ ] open: the keys of the camera (W A S D, Q, E, shift), escape, the arrows and the keys inside the path tool are fixed. Nobody set a key at the window of the settings yet, the page is only tested through its parts
 
 Accepted when two or more players walk and shoot in the testbed at 100 ms of
 simulated ping without visible rubberbanding.

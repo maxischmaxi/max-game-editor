@@ -28,6 +28,7 @@ mod hit;
 mod import;
 mod import_plan;
 mod jobs;
+mod keys;
 mod mcp;
 mod nav;
 mod nav_bake;
