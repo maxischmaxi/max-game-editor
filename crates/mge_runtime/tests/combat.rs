@@ -558,3 +558,76 @@ fn only_the_weapon_in_the_hand_shoots() {
     loadout.select(7);
     assert_eq!(loadout.active, 1);
 }
+
+#[test]
+fn a_late_shot_hits_a_target_where_it_was() {
+    let mut app = app();
+    // it stood in the line of fire and has walked 3 m to the side since
+    let target = dummy(&mut app, Vec3::new(6.0, 1.0, 3.0), 50.0);
+    let behind = dummy(&mut app, Vec3::new(9.0, 1.0, 0.0), 50.0);
+    let gun = weapon(&mut app, single());
+    steps(&mut app, 4);
+    pull(&mut app, gun, true);
+    steps(&mut app, 2);
+    assert_eq!(health(&app, target), 50.0);
+    assert_eq!(health(&app, behind), 20.0);
+
+    let was = Rewind {
+        offsets: vec![(target, Vec3::new(0.0, 0.0, -3.0))],
+    };
+    app.world_mut().entity_mut(gun).insert(was);
+    pull(&mut app, gun, false);
+    steps(&mut app, 2);
+    pull(&mut app, gun, true);
+    steps(&mut app, 2);
+    assert_eq!(health(&app, target), 20.0);
+    assert_eq!(health(&app, behind), 20.0);
+    let shot = *app.world().resource::<Seen>().shots.last().unwrap();
+    assert_eq!(shot.hit, Some(target));
+    // where the shooter saw it land
+    assert!(
+        shot.end.abs_diff_eq(Vec3::new(5.5, 1.0, 0.0), 1e-3),
+        "{shot:?}"
+    );
+
+    // aimed at where it is now, it is no longer there for this shooter
+    let mut intent = app.world_mut().get_mut::<WeaponIntent>(gun).unwrap();
+    intent.fire = false;
+    intent.direction = Vec3::new(6.0, 0.0, 3.0);
+    steps(&mut app, 2);
+    pull(&mut app, gun, true);
+    steps(&mut app, 2);
+    assert_eq!(health(&app, target), 20.0);
+
+    // a wall in front of where it was still stops the shot
+    let wall = (
+        RigidBody::Static,
+        Collider::cuboid(0.2, 4.0, 1.0),
+        Transform::from_xyz(4.0, 1.0, 0.0),
+    );
+    app.world_mut().spawn(wall);
+    let mut intent = app.world_mut().get_mut::<WeaponIntent>(gun).unwrap();
+    intent.fire = false;
+    intent.direction = Vec3::X;
+    steps(&mut app, 4);
+    pull(&mut app, gun, true);
+    steps(&mut app, 2);
+    assert_eq!(health(&app, target), 20.0);
+}
+
+#[test]
+fn damage_is_left_to_somebody_else() {
+    let mut app = app();
+    let target = dummy(&mut app, Vec3::new(6.0, 1.0, 0.0), 50.0);
+    let gun = weapon(&mut app, single());
+    app.insert_resource(DamageElsewhere);
+    steps(&mut app, 4);
+    pull(&mut app, gun, true);
+    steps(&mut app, 2);
+    // the shot is seen, nobody is hurt
+    assert_eq!(app.world().resource::<Seen>().shots.len(), 1);
+    assert_eq!(health(&app, target), 50.0);
+    app.world_mut().remove_resource::<DamageElsewhere>();
+    steps(&mut app, 4);
+    assert_eq!(health(&app, target), 50.0);
+}

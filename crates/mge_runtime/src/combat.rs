@@ -110,6 +110,28 @@ pub struct Died {
     pub source: Option<Entity>,
 }
 
+/// Where targets were when the shot was aimed, for a shot that is decided
+/// later: a server puts it on the shooter, or on the weapon, with what the
+/// client saw. A target in it is hit where it was. Only shots that hit at
+/// once look at it.
+#[derive(Component, Debug, Clone, PartialEq, Default)]
+pub struct Rewind {
+    /// A target and where it was, as the way from where it is now.
+    pub offsets: Vec<(Entity, Vec3)>,
+}
+
+impl Rewind {
+    fn of(&self, target: Entity) -> Option<Vec3> {
+        let found = self.offsets.iter().find(|(entity, _)| *entity == target);
+        found.map(|(_, offset)| *offset)
+    }
+}
+
+/// While this is there no [`Damage`] is taken: somebody else decides who is
+/// hurt, like the server of a client.
+#[derive(Resource, Debug, Clone, Copy, Default)]
+pub struct DamageElsewhere;
+
 /// Shoots where its [`WeaponIntent`] aims.
 #[derive(Component, Reflect, Debug, Clone, PartialEq)]
 #[reflect(Component, Default)]
@@ -372,21 +394,54 @@ impl Targets<'_, '_> {
         (origin, direction, reach): (Vec3, Dir3, f32),
         layers: u32,
         owner: Option<Entity>,
+        rewind: Option<&Rewind>,
     ) -> Option<(Hit, Option<(Entity, f32)>)> {
         let filter = CastFilter {
             layers,
             ignore: owner.into_iter().collect(),
             sensors: true,
         };
+        let was = |target: Entity| rewind.and_then(|rewind| rewind.of(target));
+        let mut first = None;
         for hit in casts.raycast_all(origin, direction, reach, &filter) {
             match self.meet(&hit, sensors.contains(hit.collider)) {
                 Met::Nothing => {}
-                Met::Wall => return Some((hit, None)),
+                Met::Wall => {
+                    first = Some((hit, None));
+                    break;
+                }
                 Met::Target(target, _) if Some(target) == owner => {}
-                Met::Target(target, factor) => return Some((hit, Some((target, factor)))),
+                // looked for where it was
+                Met::Target(target, _) if was(target).is_some() => {}
+                Met::Target(target, factor) => {
+                    first = Some((hit, Some((target, factor))));
+                    break;
+                }
             }
         }
-        None
+        let offsets = rewind.map_or(&[][..], |rewind| &rewind.offsets);
+        for (target, offset) in offsets {
+            if Some(*target) == owner {
+                continue;
+            }
+            // moving the ray the other way is the same as moving the target
+            for mut hit in casts.raycast_all(origin - *offset, direction, reach, &filter) {
+                let Met::Target(met, factor) = self.meet(&hit, sensors.contains(hit.collider))
+                else {
+                    continue;
+                };
+                if met != *target {
+                    continue;
+                }
+                let nearer = (first.as_ref()).is_none_or(|(old, _)| hit.distance < old.distance);
+                if nearer {
+                    hit.point += *offset;
+                    first = Some((hit, Some((met, factor))));
+                }
+                break;
+            }
+        }
+        first
     }
 }
 
@@ -469,6 +524,7 @@ fn fire(
         &GlobalTransform,
     )>,
     mut inventories: Query<&mut Inventory>,
+    rewinds: Query<&Rewind>,
     mut damage: MessageWriter<Damage>,
     mut commands: Commands,
 ) {
@@ -524,6 +580,7 @@ fn fire(
             Err(_) => (place.translation(), place.forward()),
         };
         let owner = weapon.owner.or_else(|| targets.owner(entity));
+        let rewind = (targets.up(entity).chain(owner)).find_map(|above| rewinds.get(above).ok());
         if limited {
             state.ammo -= 1;
         }
@@ -557,7 +614,7 @@ fn fire(
             } else {
                 let ray = (origin, direction, reach);
                 if let Some((hit, target)) =
-                    targets.first(&casts, &sensors, ray, weapon.layers, owner)
+                    targets.first(&casts, &sensors, ray, weapon.layers, owner, rewind)
                 {
                     fired.end = hit.point;
                     fired.hit = Some(target.map_or(hit.body, |(target, _)| target));
@@ -596,9 +653,14 @@ fn fly(
         };
         let from = transform.translation;
         let ray = (from, direction, length);
-        if let Some((hit, target)) =
-            targets.first(&casts, &sensors, ray, projectile.layers, projectile.owner)
-        {
+        if let Some((hit, target)) = targets.first(
+            &casts,
+            &sensors,
+            ray,
+            projectile.layers,
+            projectile.owner,
+            None,
+        ) {
             if let Some((target, factor)) = target {
                 damage.write(Damage {
                     target,
@@ -628,8 +690,13 @@ fn fly(
 fn hurt(
     mut damage: MessageReader<Damage>,
     mut targets: Query<&mut Health>,
+    elsewhere: Option<Res<DamageElsewhere>>,
     mut commands: Commands,
 ) {
+    if elsewhere.is_some() {
+        damage.clear();
+        return;
+    }
     for hit in damage.read() {
         let Ok(mut health) = targets.get_mut(hit.target) else {
             continue;

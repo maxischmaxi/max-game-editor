@@ -26,6 +26,7 @@
 
 use bevy::prelude::*;
 pub use mge_format::CharacterControllerDef;
+use serde::{Deserialize, Serialize};
 
 /// Seconds a jump wish waits for ground.
 pub const JUMP_BUFFER: f32 = 0.12;
@@ -124,6 +125,39 @@ impl Default for CharacterState {
             air_time: 0.0,
             yaw: 0.0,
         }
+    }
+}
+
+/// The controller does not move this body by itself, somebody else calls
+/// [`CharacterSim::step_with`] for it: a server that waits for the input of a
+/// client, or a client that shows what the server decided.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Puppet;
+
+/// Everything the next step of a body depends on. Taken with
+/// [`CharacterSim::snapshot`] and put back with [`CharacterSim::restore`].
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct CharacterSnapshot {
+    /// Of the feet.
+    pub position: Vec3,
+    pub yaw: f32,
+    pub velocity: Vec3,
+    pub grounded: bool,
+    pub ground_normal: Vec3,
+    pub air_time: f32,
+    legs: Vec3,
+    rise: f32,
+    wish: f32,
+    pause: f32,
+    platform: Vec3,
+}
+
+impl CharacterSnapshot {
+    /// How far two of them are apart, metres and metres a second.
+    pub fn distance(&self, other: &Self) -> f32 {
+        let place = self.position.distance(other.position);
+        let speed = (self.legs + Vec3::Y * self.rise).distance(other.legs + Vec3::Y * other.rise);
+        place.max(speed * 0.1)
     }
 }
 
@@ -296,6 +330,8 @@ pub fn drive_animator(
 }
 
 #[cfg(feature = "avian3d")]
+pub use physics::CharacterSim;
+#[cfg(feature = "avian3d")]
 pub(crate) use physics::plugin;
 
 #[cfg(feature = "avian3d")]
@@ -303,6 +339,7 @@ mod physics {
     use std::time::Duration;
 
     use avian3d::prelude::*;
+    use bevy::ecs::system::SystemParam;
 
     use super::*;
 
@@ -410,33 +447,131 @@ mod physics {
         Some(hit.normal)
     }
 
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    /// Steps bodies by hand. The controller itself goes through this for
+    /// every body that is no [`Puppet`].
+    #[derive(SystemParam)]
+    pub struct CharacterSim<'w, 's> {
+        gravity: Res<'w, Gravity>,
+        slide: MoveAndSlide<'w, 's>,
+        bodies: Query<
+            'w,
+            's,
+            (
+                &'static Body,
+                &'static mut CharacterState,
+                &'static mut Motion,
+                &'static mut Transform,
+                Option<&'static Fling>,
+            ),
+        >,
+        holders: Query<'w, 's, &'static ColliderOf>,
+        platforms: Query<
+            'w,
+            's,
+            (
+                &'static Position,
+                &'static LinearVelocity,
+                &'static AngularVelocity,
+            ),
+        >,
+        pushes: ResMut<'w, Pushes>,
+        commands: Commands<'w, 's>,
+    }
+
     fn tick(
         time: Res<Time>,
-        gravity: Res<Gravity>,
-        slide: MoveAndSlide,
-        mut bodies: Query<(
-            Entity,
-            &Body,
-            &mut MoveIntent,
-            &mut CharacterState,
-            &mut Motion,
-            &mut Transform,
-            Option<&Fling>,
-        )>,
-        holders: Query<&ColliderOf>,
-        platforms: Query<(&Position, &LinearVelocity, &AngularVelocity)>,
-        mut pushes: ResMut<Pushes>,
-        mut commands: Commands,
+        mut sim: CharacterSim,
+        mut bodies: Query<(Entity, &mut MoveIntent), (With<Body>, Without<Puppet>)>,
     ) {
         let dt = time.delta_secs();
-        if dt <= 0.0 {
-            return;
+        for (entity, mut intent) in &mut bodies {
+            let wanted = *intent;
+            if intent.jump {
+                intent.jump = false;
+            }
+            sim.step_with(entity, wanted, dt, false);
         }
-        let pull = gravity.0.length();
-        let config = MoveAndSlideConfig::default();
-        let skin = config.skin_width;
-        for (entity, body, mut intent, mut state, mut motion, mut transform, fling) in &mut bodies {
+    }
+
+    impl CharacterSim<'_, '_> {
+        /// What the next step of the body depends on, none before it has a
+        /// capsule.
+        pub fn snapshot(&self, entity: Entity) -> Option<CharacterSnapshot> {
+            let (_, state, motion, transform, _) = self.bodies.get(entity).ok()?;
+            Some(CharacterSnapshot {
+                position: transform.translation,
+                yaw: motion.yaw,
+                velocity: state.velocity,
+                grounded: state.grounded,
+                ground_normal: state.ground_normal,
+                air_time: state.air_time,
+                legs: motion.horizontal,
+                rise: motion.vertical,
+                wish: motion.wish.left,
+                pause: motion.pause,
+                platform: motion.platform,
+            })
+        }
+
+        /// Puts the body where a snapshot was taken. False before it has a
+        /// capsule.
+        pub fn restore(&mut self, entity: Entity, snapshot: &CharacterSnapshot) -> bool {
+            let Ok((_, mut state, mut motion, mut transform, _)) = self.bodies.get_mut(entity)
+            else {
+                return false;
+            };
+            let (_, pitch, roll) = transform.rotation.to_euler(EulerRot::YXZ);
+            transform.translation = snapshot.position;
+            transform.rotation = Quat::from_euler(EulerRot::YXZ, snapshot.yaw, pitch, roll);
+            state.velocity = snapshot.velocity;
+            state.grounded = snapshot.grounded;
+            state.ground_normal = snapshot.ground_normal;
+            state.air_time = snapshot.air_time;
+            state.yaw = snapshot.yaw;
+            if !snapshot.grounded {
+                state.ground_entity = None;
+            }
+            motion.horizontal = snapshot.legs;
+            motion.vertical = snapshot.rise;
+            motion.wish.left = snapshot.wish;
+            motion.pause = snapshot.pause;
+            motion.platform = snapshot.platform;
+            motion.yaw = snapshot.yaw;
+            true
+        }
+
+        /// Moves the body by one step of `dt` seconds with this intent, the
+        /// one on the entity is not looked at. A quiet step tells nobody: no
+        /// [`Jumped`], no [`Landed`], nothing is pushed and a [`Fling`]
+        /// waits. False when the body has no capsule yet.
+        pub fn step_with(
+            &mut self,
+            entity: Entity,
+            intent: MoveIntent,
+            dt: f32,
+            quiet: bool,
+        ) -> bool {
+            let Self {
+                gravity,
+                slide,
+                bodies,
+                holders,
+                platforms,
+                pushes,
+                commands,
+            } = self;
+            let slide = &*slide;
+            let Ok((body, mut state, mut motion, mut transform, fling)) = bodies.get_mut(entity)
+            else {
+                return false;
+            };
+            if dt <= 0.0 {
+                return false;
+            }
+            let fling = fling.filter(|_| !quiet);
+            let pull = gravity.0.length();
+            let config = MoveAndSlideConfig::default();
+            let skin = config.skin_width;
             let def = &body.def;
             let half = Vec3::Y * def.capsule_height() * 0.5;
             let filter = SpatialQueryFilter::from_mask(def.layers.filters)
@@ -447,7 +582,7 @@ mod physics {
 
             motion.pause = (motion.pause - dt).max(0.0);
             motion.wish.tick(dt);
-            if std::mem::take(&mut intent.jump) {
+            if intent.jump {
                 motion.wish.press();
             }
 
@@ -493,7 +628,9 @@ mod physics {
                 motion.pause = PROBE_PAUSE;
                 // no second jump out of the time a late one is allowed in
                 state.air_time = COYOTE_TIME;
-                commands.trigger(Jumped { entity });
+                if !quiet {
+                    commands.trigger(Jumped { entity });
+                }
             }
 
             let velocity = if grounded {
@@ -522,7 +659,7 @@ mod physics {
                 &filter,
                 |hit| {
                     let normal = **hit.normal;
-                    if def.push_force > 0.0 {
+                    if def.push_force > 0.0 && !quiet {
                         let push = velocity.normalize_or_zero() * def.push_force * dt;
                         pushes.0.push((hit.entity, push, hit.point));
                     }
@@ -586,7 +723,7 @@ mod physics {
                     );
                     if let Some(hit) = landing {
                         let stepped = over.position - Vec3::Y * hit.distance;
-                        let ground = face_normal(&slide, hit.point1, stepped, &filter);
+                        let ground = face_normal(slide, hit.point1, stepped, &filter);
                         let further = (stepped - start - carried * dt).dot(heading) > made + 1e-3;
                         if further && ground.is_some_and(|normal| walkable(normal, def.max_slope)) {
                             centre = stepped;
@@ -612,7 +749,7 @@ mod physics {
                     let normal = if walkable(hit.normal1, def.max_slope) {
                         Some(hit.normal1)
                     } else {
-                        face_normal(&slide, hit.point1, centre, &filter)
+                        face_normal(slide, hit.point1, centre, &filter)
                             .filter(|normal| walkable(*normal, def.max_slope))
                     };
                     if let Some(normal) = normal.filter(|_| near) {
@@ -624,10 +761,12 @@ mod physics {
             match found {
                 Some((normal, ground)) => {
                     if !was_grounded {
-                        commands.trigger(Landed {
-                            entity,
-                            speed: -fall.min(0.0),
-                        });
+                        if !quiet {
+                            commands.trigger(Landed {
+                                entity,
+                                speed: -fall.min(0.0),
+                            });
+                        }
                         // what it lands on carries it from now on
                         motion.platform = Vec3::ZERO;
                     }
@@ -684,6 +823,7 @@ mod physics {
             let feet = centre - half;
             state.velocity = (feet - transform.translation) / dt;
             transform.translation = feet;
+            true
         }
     }
 

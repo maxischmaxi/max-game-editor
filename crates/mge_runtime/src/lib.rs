@@ -340,15 +340,17 @@ pub mod prelude {
     pub use crate::bones::MgeBoneFollow;
     pub use crate::components::*;
     pub use crate::controller::{
-        CharacterController, CharacterControllerDef, CharacterState, Fling, Jumped, Landed,
-        MoveIntent, drive_animator,
+        CharacterController, CharacterControllerDef, CharacterSnapshot, CharacterState, Fling,
+        Jumped, Landed, MoveIntent, Puppet, drive_animator,
     };
+    #[cfg(feature = "avian3d")]
+    pub use crate::controller::CharacterSim;
     #[cfg(feature = "avian3d")]
     pub use crate::cast::{CastFilter, Casts, Hit};
     #[cfg(feature = "avian3d")]
     pub use crate::combat::{
-        Damage, Damaged, Died, Health, HitZone, HitZones, Inventory, ItemStack, Loadout,
-        Projectile, ProjectileHit, ShotFired, Weapon, WeaponIntent, WeaponState,
+        Damage, DamageElsewhere, Damaged, Died, Health, HitZone, HitZones, Inventory, ItemStack,
+        Loadout, Projectile, ProjectileHit, Rewind, ShotFired, Weapon, WeaponIntent, WeaponState,
     };
     pub use crate::dof::{DofSettings, MgeDepthOfField};
     pub use crate::origin::{OriginShifted, WorldOrigin};

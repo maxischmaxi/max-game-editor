@@ -511,3 +511,65 @@ fn a_sensor_notices_it() {
     );
     assert!(seen.lock().unwrap().contains(&(zone, Some(hero))));
 }
+
+#[test]
+fn a_puppet_moves_only_when_stepped_and_a_replay_ends_where_the_steps_did() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = app();
+    floor(&mut app);
+    // something to run into on the way
+    block(
+        &mut app,
+        Vec3::new(3.0, 2.0, 0.5),
+        Vec3::new(1.0, 2.0, 2.0),
+        Quat::from_rotation_y(0.5),
+    );
+    let start = Vec3::new(0.0, 0.3, 0.0);
+    let body = character(&mut app, start);
+    app.world_mut().entity_mut(body).insert(Puppet);
+    walk(&mut app, body, Vec3::X);
+    run(&mut app, 0.5);
+    // nobody stepped it: it hangs where it was put, whatever it wants
+    assert_eq!(place(&app, body), start);
+
+    let intent = |step: usize| MoveIntent {
+        direction: Vec3::new(1.0, 0.0, if step > 40 { 0.6 } else { 0.0 }),
+        sprint: step > 70,
+        jump: step == 30 || step == 90,
+        face: None,
+    };
+    let ends = app
+        .world_mut()
+        .run_system_once(move |mut sim: CharacterSim| {
+            assert!(sim.snapshot(body).is_some());
+            let mut kept = Vec::new();
+            for step in 0..120 {
+                assert!(sim.step_with(body, intent(step), TICK, false));
+                // on the ground, in the air and after the wall
+                if [20, 36, 100].contains(&step) {
+                    kept.push((step, sim.snapshot(body).unwrap()));
+                }
+            }
+            let end = sim.snapshot(body).unwrap();
+            let mut again = Vec::new();
+            for (from, snapshot) in kept {
+                assert!(sim.restore(body, &snapshot));
+                assert_eq!(sim.snapshot(body).unwrap(), snapshot);
+                for step in from + 1..120 {
+                    sim.step_with(body, intent(step), TICK, true);
+                }
+                again.push(sim.snapshot(body).unwrap());
+            }
+            (end, again)
+        })
+        .unwrap();
+    let (end, again) = ends;
+    // it did walk, jump and come down again
+    assert!(end.position.x > 3.0, "{end:?}");
+    assert!(end.grounded || end.position.y > 0.0, "{end:?}");
+    for replayed in again {
+        assert!(end.distance(&replayed) < 1e-4, "{end:?}\n{replayed:?}");
+    }
+    assert_eq!(place(&app, body), end.position);
+}
