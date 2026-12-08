@@ -124,7 +124,12 @@ simulated ping without visible rubberbanding.
 
 ### m5 — rendering
 
-- [ ] env maps, ibl and reflection probes, ssr, volumetric fog, auto exposure, color grading
+- [x] the look of a map: auto exposure, color grading and fog the sun shines through, set per map (`MapSettings.look`), put on the cameras by `LookSettings`, each with a switch in the graphics settings
+  - auto exposure needs hdr and is off on the web and the low preset, the fog is too
+  - bevy 0.20 sorts directional lights so that one without shadows keeps the others out of the fog; `scatter_past_plain_lights` in `look.rs` works around it and can go once bevy sorts them the other way
+  - the fog is one box that follows the camera, as dense everywhere; no height falloff and no local volumes
+- [ ] env maps, ibl and reflection probes
+- [ ] reflections on screen: bevy's need deferred drawing, the materials of the engine draw forward, so they come with the probes or not at all
 - [ ] occlusion culling: indirect drawing as the default
 - [ ] gpu texture compression (bcn, ktx2) in builds
 - [ ] wind, grass and vegetation shaders for scatter

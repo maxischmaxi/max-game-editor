@@ -1928,6 +1928,7 @@ impl Editor {
     pub fn set_settings(&mut self, after: MapSettings) {
         let before = self.map().def.settings;
         if before != after {
+            let (before, after) = (Box::new(before), Box::new(after));
             self.apply(Edit::Settings { before, after }, false);
         }
     }

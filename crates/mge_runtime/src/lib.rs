@@ -271,6 +271,7 @@ pub mod window;
 mod graphics;
 mod ik;
 pub mod launch;
+mod look;
 pub mod platform;
 mod lod;
 pub mod mipmaps;
@@ -324,6 +325,7 @@ pub use lod::{
 };
 pub use render::{RenderSettings, render_plugin};
 pub use shader_material::{BAKE_DEF, MgeShaderExt, MgeShaderMaterial, TEMPLATE_SHADER};
+pub use look::{LookSettings, LookSystems, MapLookCamera, NoMapLook};
 pub use sky::{
     MapSky, MapSkyShader, MgeSkyMaterial, NoSkyCamera, SKY_TEMPLATE_SHADER, SkyBodyUniform,
     SkyCamera, SkyCameraSettings, SkyConfig, SkyMoon, SkyMotion, SkyStatus, SkySun, SkySystems,
@@ -353,6 +355,7 @@ pub mod prelude {
         Loadout, Projectile, ProjectileHit, Rewind, ShotFired, Weapon, WeaponIntent, WeaponState,
     };
     pub use crate::dof::{DofSettings, MgeDepthOfField};
+    pub use crate::look::{LookSettings, LookSystems, MapLookCamera, NoMapLook};
     pub use crate::origin::{OriginShifted, WorldOrigin};
     pub use crate::stream::StreamAnchor;
     pub use crate::spline::{
@@ -617,9 +620,16 @@ impl Plugin for MgePlugin {
         tilemap::plugin(app);
         terrain::sync::plugin(app);
         sky::plugin(app, self.sky.clone());
+        look::plugin(app);
         graphics::plugin(app, self.graphics.clone(), self.graphics_config.clone());
         if rendered {
+            // the default plugins leave it out, a map can ask for it
+            use bevy::post_process::auto_exposure::AutoExposurePlugin;
+            if !platform::is_web() && !app.is_plugin_added::<AutoExposurePlugin>() {
+                app.add_plugins(AutoExposurePlugin);
+            }
             render::plugin(app, self.render.clone());
+            look::render_plugin(app);
             dof::plugin(app, self.depth_of_field.clone());
             terrain::material::plugin(app);
             sky::material::plugin(app);

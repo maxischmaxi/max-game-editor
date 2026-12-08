@@ -30,8 +30,8 @@ pub enum Edit {
     /// Puts entities at their index, in ascending order.
     Insert(Vec<(usize, EntityDef)>),
     Settings {
-        before: MapSettings,
-        after: MapSettings,
+        before: Box<MapSettings>,
+        after: Box<MapSettings>,
     },
     /// Layers, scatter kinds and size of the terrain, `None` is no terrain.
     /// The list of tiles is not part of it, it follows the tiles themselves.
@@ -82,7 +82,7 @@ impl Edit {
                     map.entities.insert(index, entity.clone());
                 }
             }
-            Edit::Settings { after, .. } => map.settings = *after,
+            Edit::Settings { after, .. } => map.settings = **after,
             Edit::TerrainDef { after, .. } => map.terrain = after.as_deref().cloned(),
             Edit::Sky { after, .. } => map.sky = after.as_deref().cloned(),
             Edit::Sea { after, .. } => map.sea = after.as_deref().cloned(),
@@ -114,7 +114,7 @@ impl Edit {
                     map.entities.remove(index);
                 }
             }
-            Edit::Settings { before, .. } => map.settings = *before,
+            Edit::Settings { before, .. } => map.settings = **before,
             Edit::TerrainDef { before, .. } => map.terrain = before.as_deref().cloned(),
             Edit::Sky { before, .. } => map.sky = before.as_deref().cloned(),
             Edit::Sea { before, .. } => map.sea = before.as_deref().cloned(),

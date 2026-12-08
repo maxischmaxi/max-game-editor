@@ -2,12 +2,13 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 
 use bevy::math::{EulerRot, Quat, UVec2, Vec2, Vec3};
 use bevy_egui::egui::{self, DragValue};
 use mge_format::{
     AssetRef, BodyKind, CameraDef, ColliderAssetDef, ColliderDef, ColliderShape, ComponentDef,
-    DepthOfFieldDef, DofMode, EMPTY_TILE, EntityDef, EntityId, LightDef, LightKind, LodAssetDef, LodDef,
+    DepthOfFieldDef, DofMode, EMPTY_TILE, EntityDef, EntityId, LightDef, LightKind, LodAssetDef, LodDef, LookDef, MapKind,
     InteractCursor, InteractShape, InteractableDef, MarkerDef, MarkerShape, MassDef, MeshDef, MeshShape, ModelDef, OverridePatch, PrefabInstanceDef, PrefabOverride, TriggerDef,
     PropertyValue, Rgba, RigidBodyDef, SchemaDef, SpriteDef, TilemapLayerDef, TransformDef,
 };
@@ -533,6 +534,9 @@ fn map_settings(ui: &mut egui::Ui, editor: &mut Editor) {
             );
         }
     });
+    if editor.map().def.kind == MapKind::D3 {
+        look(ui, &mut after.look);
+    }
     if after != before {
         editor.set_settings(after);
     }
@@ -541,6 +545,124 @@ fn map_settings(ui: &mut egui::Ui, editor: &mut Editor) {
         super::water::sea(ui, editor);
         super::nav::settings(ui, editor);
     }
+}
+
+/// What the map asks of the cameras showing it.
+fn look(ui: &mut egui::Ui, look: &mut LookDef) {
+    let ranged = |ui: &mut egui::Ui, value: &mut f32, speed: f64, range: RangeInclusive<f32>| {
+        fill(ui, DragValue::new(value).speed(speed).range(range));
+    };
+    ui.heading("Look");
+    grid(ui, "look", |ui| {
+        row_hint(
+            ui,
+            "auto exposure",
+            "The picture gets brighter in the dark and darker in the light, like an eye does. \
+             Only on cameras with HDR.",
+            |ui| {
+                let mut on = look.auto_exposure.is_some();
+                theme::switch(ui, &mut on);
+                if on != look.auto_exposure.is_some() {
+                    look.auto_exposure = on.then(Default::default);
+                }
+            },
+        );
+        if let Some(exposure) = &mut look.auto_exposure {
+            row_hint(
+                ui,
+                "darkest",
+                "The darkest picture the exposure still follows, in stops.",
+                |ui| ranged(ui, &mut exposure.darkest, 0.1, -16.0..=16.0),
+            );
+            row_hint(
+                ui,
+                "brightest",
+                "The brightest picture the exposure still follows, in stops.",
+                |ui| ranged(ui, &mut exposure.brightest, 0.1, -16.0..=16.0),
+            );
+            row_hint(
+                ui,
+                "brighten",
+                "Stops per second when the picture gets brighter.",
+                |ui| ranged(ui, &mut exposure.brighten, 0.05, 0.01..=100.0),
+            );
+            row_hint(
+                ui,
+                "darken",
+                "Stops per second when the picture gets darker.",
+                |ui| ranged(ui, &mut exposure.darken, 0.05, 0.01..=100.0),
+            );
+        }
+        let grading = &mut look.grading;
+        row_hint(ui, "exposure", "Stops the picture is brighter by.", |ui| {
+            ranged(ui, &mut grading.exposure, 0.02, -16.0..=16.0);
+        });
+        row_hint(
+            ui,
+            "temperature",
+            "-1 is cold and blue, 1 warm and orange.",
+            |ui| ranged(ui, &mut grading.temperature, 0.01, -1.0..=1.0),
+        );
+        row_hint(ui, "tint", "-1 is green, 1 magenta.", |ui| {
+            ranged(ui, &mut grading.tint, 0.01, -1.0..=1.0);
+        });
+        row_hint(
+            ui,
+            "hue",
+            "Turns every color around the color wheel, in degrees.",
+            |ui| ranged(ui, &mut grading.hue, 1.0, -180.0..=180.0),
+        );
+        row_hint(ui, "saturation", "0 is gray, 1 as drawn.", |ui| {
+            ranged(ui, &mut grading.saturation, 0.01, 0.0..=4.0);
+        });
+        row(ui, "contrast", |ui| {
+            ranged(ui, &mut grading.contrast, 0.01, 0.0..=4.0);
+        });
+        row(ui, "gamma", |ui| {
+            ranged(ui, &mut grading.gamma, 0.01, 0.05..=8.0);
+        });
+        row_hint(
+            ui,
+            "light shafts",
+            "Fog around the camera that the directional lights with shadows shine through.",
+            |ui| {
+                let mut on = look.volumetric_fog.is_some();
+                theme::switch(ui, &mut on);
+                if on != look.volumetric_fog.is_some() {
+                    look.volumetric_fog = on.then(Default::default);
+                }
+            },
+        );
+        if let Some(fog) = &mut look.volumetric_fog {
+            row(ui, "fog color", |ui| color_opaque(ui, &mut fog.color));
+            row_hint(
+                ui,
+                "fog density",
+                "How much of the light a metre of fog holds back.",
+                |ui| ranged(ui, &mut fog.density, 0.001, 0.0..=10.0),
+            );
+            row_hint(
+                ui,
+                "fog ambient",
+                "Light the fog has without any light shining into it.",
+                |ui| ranged(ui, &mut fog.ambient, 0.01, 0.0..=100.0),
+            );
+            row_hint(
+                ui,
+                "fog reach",
+                "How far around the camera the fog reaches.",
+                |ui| ranged(ui, &mut fog.reach, 1.0, 1.0..=100_000.0),
+            );
+            row_hint(
+                ui,
+                "fog steps",
+                "Steps through the fog, more look smoother and cost more.",
+                |ui| {
+                    fill(ui, DragValue::new(&mut fog.steps).range(1..=256));
+                },
+            );
+        }
+    });
 }
 
 /// How much of the terrain the game holds at once.

@@ -149,7 +149,7 @@ pub const OPS: &[OpSpec] = &[
             object(
                 json!({
                     "doc": doc_property(),
-                    "settings": {"type": "object", "description": "clear_color, ambient_color, ambient_brightness, gravity, streaming, origin_distance."},
+                    "settings": {"type": "object", "description": "clear_color, ambient_color, ambient_brightness, gravity, streaming, origin_distance, look (auto_exposure, grading, volumetric_fog; maps in 3d only)."},
                     "sea": {"type": ["object", "null"], "description": "The sea, null removes it."},
                     "nav": {"type": "object", "description": "How the navigation mesh is baked."},
                     "sky": {"type": ["object", "null"], "description": "The sky, null removes it. Maps in 3d only."},

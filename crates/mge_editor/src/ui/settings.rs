@@ -540,6 +540,33 @@ const ENTRIES: &[Entry] = &[
         "sea shore foam prepass",
         |ui, s| toggle(ui, &mut s.graphics.effects.water_depth)
     ),
+    Entry {
+        blocked: |s| (!s.graphics.effects.hdr).then_some("Needs HDR."),
+        ..graphics!(
+            "Effects",
+            effects.auto_exposure,
+            "Auto exposure",
+            "The exposure follows the picture on maps that ask for it.",
+            "eye adaptation brightness look",
+            |ui, s| toggle(ui, &mut s.graphics.effects.auto_exposure)
+        )
+    },
+    graphics!(
+        "Effects",
+        effects.color_grading,
+        "Color grading",
+        "The colors a map asks for: temperature, saturation, contrast.",
+        "look colors saturation contrast",
+        |ui, s| toggle(ui, &mut s.graphics.effects.color_grading)
+    ),
+    graphics!(
+        "Effects",
+        effects.volumetric_fog,
+        "Light shafts",
+        "The fog of a map that the sun shines through. One of the costlier effects.",
+        "volumetric fog god rays look performance",
+        |ui, s| toggle(ui, &mut s.graphics.effects.volumetric_fog)
+    ),
     graphics!(
         "Effects",
         effects.fog,
@@ -1786,6 +1813,8 @@ mod tests {
         settings.graphics.apply_preset(GraphicsPreset::Low);
         assert!((find("Bloom").blocked)(&settings).is_some());
         assert_eq!((find("Ambient occlusion").blocked)(&settings), None);
+        assert!((find("Auto exposure").blocked)(&settings).is_some());
+        assert_eq!((find("Light shafts").blocked)(&settings), None);
         settings.graphics.shadows.enabled = false;
         assert!((find("Shadow resolution").blocked)(&settings).is_some());
         // every graphics setting sits in a group, groups are not torn apart

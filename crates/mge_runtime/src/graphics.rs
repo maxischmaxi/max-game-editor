@@ -48,6 +48,7 @@ use mge_format::DofMode;
 use serde::{Deserialize, Serialize};
 
 use crate::dof::DofSettings;
+use crate::look::LookSettings;
 use crate::lod::{LodCrossfade, LodSettings};
 use crate::render::RenderSettings;
 use crate::sky::SkyConfig;
@@ -249,6 +250,13 @@ pub struct EffectSettings {
     /// Whether water is coloured by its depth, with foam and soft edges.
     /// Costs a depth prepass.
     pub water_depth: bool,
+    /// Whether the exposure follows the picture on maps that ask for it.
+    /// Needs hdr.
+    pub auto_exposure: bool,
+    /// Whether the color grading of a map is applied.
+    pub color_grading: bool,
+    /// Whether the fog of a map that the sun shines through is drawn.
+    pub volumetric_fog: bool,
 }
 
 impl Default for EffectSettings {
@@ -262,6 +270,9 @@ impl Default for EffectSettings {
             ambient_occlusion: AmbientOcclusion::Off,
             particles: 1.0,
             water_depth: true,
+            auto_exposure: true,
+            color_grading: true,
+            volumetric_fog: true,
         }
     }
 }
@@ -351,6 +362,8 @@ pub struct Capabilities {
     /// Blending frames over time, and the shadow filtering that needs it.
     pub taa: bool,
     pub auto_exposure: bool,
+    /// Fog that lights shine through in shafts.
+    pub volumetric_fog: bool,
     /// [`ShadowFiltering::Temporal`].
     pub shadows_filtering_high: bool,
     /// Cascades a directional light can have.
@@ -368,6 +381,7 @@ impl Capabilities {
         msaa: true,
         taa: true,
         auto_exposure: true,
+        volumetric_fog: true,
         shadows_filtering_high: true,
         shadow_cascades: 4,
         local_shadows: None,
@@ -382,6 +396,7 @@ impl Capabilities {
         msaa: true,
         taa: false,
         auto_exposure: false,
+        volumetric_fog: false,
         shadows_filtering_high: false,
         shadow_cascades: 1,
         local_shadows: Some(1),
@@ -438,7 +453,9 @@ impl GraphicsSettings {
                     bloom: false,
                     depth_of_field: DepthOfFieldQuality::Off,
                     particles: 0.5,
-                water_depth: false,
+                    water_depth: false,
+                    auto_exposure: false,
+                    volumetric_fog: false,
                     ..high.effects
                 },
                 ..high
@@ -480,6 +497,8 @@ impl GraphicsSettings {
                     depth_of_field: DepthOfFieldQuality::Off,
                     particles: 0.75,
                     water_depth: false,
+                    auto_exposure: false,
+                    volumetric_fog: false,
                     ..high.effects
                 },
                 ..high
@@ -559,6 +578,8 @@ impl GraphicsSettings {
         }
         // decals go with the depth of the water
         effects.water_depth &= can.depth_reads;
+        effects.auto_exposure &= can.auto_exposure;
+        effects.volumetric_fog &= can.volumetric_fog;
         self
     }
 
@@ -598,6 +619,7 @@ impl GraphicsSettings {
         }
         let effects = &mut self.effects;
         effects.bloom &= effects.hdr;
+        effects.auto_exposure &= effects.hdr;
         // the anti-aliasing that was picked stays, the effect gives way
         if self.anti_aliasing.is_msaa() {
             effects.ambient_occlusion = AmbientOcclusion::Off;
@@ -724,6 +746,7 @@ fn resources(
     mut lod: Option<ResMut<LodSettings>>,
     mut dof: Option<ResMut<DofSettings>>,
     mut sky: Option<ResMut<SkyConfig>>,
+    mut look: Option<ResMut<LookSettings>>,
 ) {
     if !settings.is_changed() {
         return;
@@ -758,6 +781,11 @@ fn resources(
             sky.cameras.bloom = effects.bloom;
             sky.cameras.fog = effects.fog;
             sky.cameras.tonemapping = effects.tonemapping;
+        }
+        if let Some(look) = &mut look {
+            look.auto_exposure = effects.auto_exposure;
+            look.grading = effects.color_grading;
+            look.volumetric_fog = effects.volumetric_fog;
         }
         if let Some(dof) = &mut dof {
             dof.enabled = effects.depth_of_field != DepthOfFieldQuality::Off;
