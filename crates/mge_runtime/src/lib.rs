@@ -280,6 +280,8 @@ pub mod water;
 #[cfg(feature = "avian2d")]
 mod physics2d;
 #[cfg(feature = "avian3d")]
+pub mod cast;
+#[cfg(feature = "avian3d")]
 mod physics3d;
 mod render;
 pub mod shader_material;
@@ -339,6 +341,8 @@ pub mod prelude {
         CharacterController, CharacterControllerDef, CharacterState, Fling, Jumped, Landed,
         MoveIntent, drive_animator,
     };
+    #[cfg(feature = "avian3d")]
+    pub use crate::cast::{CastFilter, Casts, Hit};
     pub use crate::dof::{DofSettings, MgeDepthOfField};
     pub use crate::origin::{OriginShifted, WorldOrigin};
     pub use crate::stream::StreamAnchor;
