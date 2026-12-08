@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use bevy::asset::{AssetId, LoadState, RenderAssetUsages, UntypedAssetId};
+use bevy::asset::{AssetId, AssetPath, LoadState, RenderAssetUsages, UntypedAssetId};
 use bevy::camera::visibility::VisibilityRange;
 use bevy::ecs::system::SystemParam;
 use bevy::mesh::morph::{MeshMorphWeights, MorphWeights};
@@ -26,6 +26,7 @@ use crate::lod::{
     generated, largest_scale, level_data, level_mesh, plan, quantize,
 };
 use crate::spawn::transform_of;
+use crate::stream::StreamAnchor;
 use mge_format::LodSource;
 
 /// Detail levels of a tile, each one halves the resolution.
@@ -40,6 +41,9 @@ pub const TERRAIN_LODS: usize = 3;
 pub struct MgeTerrain {
     pub def: TerrainDef,
     pub tiles: HashMap<IVec2, Handle<MgeTerrainTile>>,
+    /// Files of the tiles of a terrain that loads by distance: `tiles` then
+    /// holds the ones near a [`StreamAnchor`] only, or near a camera if there is none.
+    pub paths: HashMap<IVec2, AssetPath<'static>>,
     /// Material of every layer, in the order of `def.layers`.
     pub materials: Vec<Option<Handle<MgeMaterial>>>,
     /// What every scatter kind spawns, in the order of `def.scatter`.
@@ -90,6 +94,11 @@ impl MgeTerrain {
         Self {
             def: def.clone(),
             tiles: deps.tiles.clone(),
+            paths: if def.load_distance > 0.0 {
+                deps.tile_paths.clone()
+            } else {
+                HashMap::default()
+            },
             materials,
             scatter,
             lods,
@@ -98,6 +107,11 @@ impl MgeTerrain {
 
     pub fn layout(&self) -> TileLayout {
         TileLayout::of(&self.def)
+    }
+
+    /// Whether the tiles come and go by distance.
+    pub fn streams(&self) -> bool {
+        !self.paths.is_empty()
     }
 }
 
@@ -114,6 +128,8 @@ pub struct TerrainTiles {
     late: HashSet<IVec2>,
     /// Meshes that threads are building, by tile.
     building: HashMap<IVec2, Task<Vec<Mesh>>>,
+    /// Tiles were taken up or let go by distance since the last look.
+    streamed: bool,
 }
 
 /// Up to this many changed tiles get their meshes within the frame, so a brush shows at once.
@@ -323,6 +339,9 @@ pub(crate) fn plugin(app: &mut App) {
         .add_systems(
             PostUpdate,
             (
+                stream_tiles
+                    .after(TransformSystems::Propagate)
+                    .before(sync_terrain),
                 sync_terrain,
                 stream_scatter
                     .after(sync_terrain)
@@ -1541,6 +1560,73 @@ fn lod_range(layout: TileLayout, lod: usize, lods: usize) -> Option<VisibilityRa
     })
 }
 
+/// How far a point is from the square of a tile, on the ground.
+fn tile_distance(layout: TileLayout, coord: IVec2, point: Vec3) -> f32 {
+    let center = layout.center(coord);
+    let half = layout.tile_size * 0.5;
+    let x = ((point.x - center.x).abs() - half).max(0.0);
+    let z = ((point.z - center.z).abs() - half).max(0.0);
+    x.hypot(z)
+}
+
+/// Loads the tiles near a camera and lets go of the far ones.
+pub(crate) fn stream_tiles(
+    server: Res<AssetServer>,
+    anchors: Query<&GlobalTransform, With<StreamAnchor>>,
+    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    mut terrains: Query<(&mut MgeTerrain, &mut TerrainTiles, &GlobalTransform)>,
+) {
+    // as the scenery of a map: anchors come before the cameras
+    let mut eyes: Vec<Vec3> = anchors.iter().map(GlobalTransform::translation).collect();
+    if eyes.is_empty() {
+        eyes.extend(cameras.iter().map(GlobalTransform::translation));
+    }
+    // nobody to load for, a server marks its players as anchors
+    if eyes.is_empty() {
+        return;
+    }
+    for (mut terrain, mut state, place) in &mut terrains {
+        if !terrain.streams() {
+            continue;
+        }
+        let layout = terrain.layout();
+        let reach = terrain.def.load_distance;
+        // a tile at the edge must not come and go with every step
+        let keep = reach + layout.tile_size * 0.5;
+        let inverse = place.affine().inverse();
+        let points: Vec<Vec3> = (eyes.iter())
+            .map(|eye| inverse.transform_point3(*eye))
+            .collect();
+        let nearest = |coord: IVec2| {
+            let distances = points
+                .iter()
+                .map(|point| tile_distance(layout, coord, *point));
+            distances.fold(f32::INFINITY, f32::min)
+        };
+        let wanted: Vec<IVec2> = (terrain.paths.keys())
+            .filter(|coord| !terrain.tiles.contains_key(*coord) && nearest(**coord) <= reach)
+            .copied()
+            .collect();
+        let gone: Vec<IVec2> = (terrain.tiles.keys())
+            .filter(|coord| terrain.paths.contains_key(*coord) && nearest(**coord) > keep)
+            .copied()
+            .collect();
+        if wanted.is_empty() && gone.is_empty() {
+            continue;
+        }
+        // not a change of the terrain itself: its material stays as it is
+        let terrain = terrain.bypass_change_detection();
+        for coord in gone {
+            terrain.tiles.remove(&coord);
+        }
+        for coord in wanted {
+            let handle = server.load(terrain.paths[&coord].clone());
+            terrain.tiles.insert(coord, handle);
+        }
+        state.streamed = true;
+    }
+}
+
 pub(crate) fn sync_terrain(
     mut commands: Commands,
     mut events: MessageReader<AssetEvent<MgeTerrainTile>>,
@@ -1588,7 +1674,8 @@ pub(crate) fn sync_terrain(
                     && assets.contains(handle)
             });
         let settle = !draft && !state.late.is_empty();
-        if !terrain.is_changed() && !waiting && !settle && changed.is_empty() {
+        let streamed = std::mem::take(&mut state.streamed);
+        if !terrain.is_changed() && !waiting && !settle && !streamed && changed.is_empty() {
             continue;
         }
         let layout = terrain.layout();
@@ -1724,7 +1811,8 @@ pub(crate) fn sync_terrain(
             .into_iter()
             .filter(|coord| state.tiles.contains_key(coord) && tile_at(*coord).is_some())
             .collect();
-        if dirty.len() <= INLINE_TILES {
+        // tiles that arrive on the way are never worth a long frame
+        if dirty.len() <= INLINE_TILES && !terrain.streams() {
             for coord in dirty {
                 let (Some(tile_state), Some(tile)) = (state.tiles.get(&coord), tile_at(coord))
                 else {

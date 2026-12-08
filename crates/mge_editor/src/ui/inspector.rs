@@ -520,9 +520,27 @@ fn map_settings(ui: &mut egui::Ui, editor: &mut Editor) {
         editor.set_settings(after);
     }
     if editor.active_prefab.is_none() {
+        terrain_streaming(ui, editor);
         super::water::sea(ui, editor);
         super::nav::settings(ui, editor);
     }
+}
+
+/// How much of the terrain the game holds at once.
+fn terrain_streaming(ui: &mut egui::Ui, editor: &mut Editor) {
+    let Some(mut def) = editor.terrain().cloned() else {
+        return;
+    };
+    grid(ui, "terrain streaming", |ui| {
+        row_hint(
+            ui,
+            "terrain distance",
+            "The game keeps only the tiles this close to its cameras or stream anchors. \
+             0 loads the whole terrain with the map. The editor always shows all of it.",
+            |ui| drag(ui, &mut def.load_distance, 8.0, 0.0),
+        );
+    });
+    editor.set_terrain(def, true);
 }
 
 /// Name, default flag and removal of the open map.

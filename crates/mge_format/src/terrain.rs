@@ -17,6 +17,10 @@ pub struct TerrainDef {
     pub layers: Vec<TerrainLayerDef>,
     pub scatter: Vec<ScatterKindDef>,
     pub tiles: Vec<TerrainTileRef>,
+    /// Tiles farther than this from every camera are not kept in memory, 0
+    /// loads the whole terrain with the map. With a distance the map is ready
+    /// before its ground is: the first tiles arrive some frames later.
+    pub load_distance: f32,
 }
 
 impl Default for TerrainDef {
@@ -27,6 +31,7 @@ impl Default for TerrainDef {
             layers: Vec::new(),
             scatter: Vec::new(),
             tiles: Vec::new(),
+            load_distance: 0.0,
         }
     }
 }

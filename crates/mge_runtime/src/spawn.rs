@@ -767,6 +767,7 @@ fn merge_deps(base: &Deps, extra: &Deps) -> Deps {
         materials: merge(&base.materials, &extra.materials),
         prefabs: merge(&base.prefabs, &extra.prefabs),
         tiles: merge(&base.tiles, &extra.tiles),
+        tile_paths: merge(&base.tile_paths, &extra.tile_paths),
         images: merge(&base.images, &extra.images),
         colliders: merge(&base.colliders, &extra.colliders),
         lods: merge(&base.lods, &extra.lods),

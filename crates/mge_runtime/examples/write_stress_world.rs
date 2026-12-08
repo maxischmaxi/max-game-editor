@@ -17,6 +17,8 @@ use mge_runtime::terrain::{GenerateSettings, Landscape, Rng, TerrainField, gener
 
 const SIZES: [&str; 3] = ["s", "m", "l"];
 const FOLDER: &str = "stress";
+/// How far the tiles of `open_l` are kept around the camera, 7 tiles.
+const OPEN_LOAD_DISTANCE: f32 = 448.0;
 /// Folders of a world the generated documents are written into.
 const OWN: [&str; 4] = ["maps", "prefabs", "materials", "terrain"];
 
@@ -139,7 +141,11 @@ fn main() {
                 Some((scatter("tuft", &tuft, 60.0), 300)),
             ];
             let kinds: Vec<_> = kinds.into_iter().flatten().collect();
-            let terrain = open(&target, &name, edge, layers, &kinds);
+            let mut terrain = open(&target, &name, edge, layers, &kinds);
+            // the big one is too much to hold at once: its tiles come and go
+            if size == "l" {
+                terrain.load_distance = OPEN_LOAD_DISTANCE;
+            }
             let mut map = MapDef { terrain: Some(terrain), ..empty.clone() };
             if let Some(sky) = &mut map.sky {
                 sky.clouds = Some(CloudsDef::default());

@@ -93,7 +93,8 @@ Game:
 
 Engine:
 
-- [ ] terrain streaming: tiles load and unload by distance instead of as dependencies of the map
+- [x] terrain streaming: a terrain with a load distance keeps only the tiles near its stream anchors or cameras; `open_l` holds about 550 MB less and its worst frame while loading went from about 200 ms to about 80 ms
+- [ ] open: with a load distance the map is ready before its ground is, the frames over 16.7 ms that are left all lie in the first second of the load
 - [ ] entity cells: a map is partitioned, cells spawn and despawn by distance with hysteresis, nav and colliders per cell
 - [ ] origin shifting for large coordinates
 - [ ] editor: additive maps instead of one active map, a view of the cells

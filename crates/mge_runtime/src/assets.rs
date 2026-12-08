@@ -101,6 +101,8 @@ pub struct Deps {
     pub rigs: HashMap<AssetRef, Arc<RigDef>>,
     /// Terrain tiles by their coordinate.
     pub tiles: HashMap<IVec2, Handle<MgeTerrainTile>>,
+    /// Where the tiles of a terrain that loads by distance are.
+    pub tile_paths: HashMap<IVec2, AssetPath<'static>>,
     /// Where placed sounds are. They are loaded when they play.
     pub sounds: HashMap<AssetRef, AssetPath<'static>>,
     pub effects: HashMap<AssetRef, Handle<crate::particles::MgeEffect>>,
@@ -231,6 +233,13 @@ impl Deps {
         ctx: &mut impl DepLoader,
     ) {
         for tile in &terrain.tiles {
+            // these come and go with the cameras, the map does not wait for them
+            if terrain.load_distance > 0.0 {
+                (self.tile_paths)
+                    .entry(tile.coord)
+                    .or_insert_with(|| resolve(root, &tile.path));
+                continue;
+            }
             self.tiles
                 .entry(tile.coord)
                 .or_insert_with(|| ctx.load_dep(resolve(root, &tile.path)));
