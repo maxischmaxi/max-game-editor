@@ -498,6 +498,13 @@ fn map_settings(ui: &mut egui::Ui, editor: &mut Editor) {
                 }
             },
         );
+        row_hint(
+            ui,
+            "origin distance",
+            "The game moves the whole scene so that its camera or stream anchor stays this \
+             close to the origin, which keeps a big map precise. 0 never moves it.",
+            |ui| drag(ui, &mut after.origin_distance, 16.0, 0.0),
+        );
         if let Some(streaming) = &mut after.streaming {
             row_hint(ui, "stream radius", "Scenery this close is spawned.", |ui| {
                 drag(ui, &mut streaming.radius, 1.0, 1.0);

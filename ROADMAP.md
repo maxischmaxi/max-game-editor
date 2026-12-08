@@ -95,8 +95,10 @@ Engine:
 
 - [x] terrain streaming: a terrain with a load distance keeps only the tiles near its stream anchors or cameras; `open_l` holds about 550 MB less and its worst frame while loading went from about 200 ms to about 80 ms
 - [ ] open: with a load distance the map is ready before its ground is, the frames over 16.7 ms that are left all lie in the first second of the load
-- [ ] entity cells: a map is partitioned, cells spawn and despawn by distance with hysteresis, nav and colliders per cell
-- [ ] origin shifting for large coordinates
+- [x] entity cells: the scenery of a map with streaming settings is partitioned into squares that spawn and despawn by distance with a margin; colliders come and go with their entities and with the terrain tiles
+- [ ] open: the nav mesh of a map stays one asset that is loaded as a whole
+- [x] origin shifting: a map with an origin distance moves the whole scene back by a multiple of 64 when its stream anchor or camera is farther out; physics, nav meshes and agents, follow cameras and particles move along, `WorldOrigin` tells where the scene is and `OriginShifted` when it moved
+- [ ] open: only tested without a window; terrain layers and waves whose size does not divide 64 jump at a shift, the network sends places of the scene, a game that keeps places of its own has to watch `OriginShifted`
 - [ ] editor: additive maps instead of one active map, a view of the cells
 
 Accepted when the stress map `open_l` is flown through without a loading hitch

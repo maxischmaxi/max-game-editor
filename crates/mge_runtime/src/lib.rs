@@ -285,6 +285,7 @@ mod render;
 pub mod shader_material;
 mod sky;
 mod spawn;
+pub mod origin;
 pub mod stream;
 pub mod terrain;
 pub mod texture;
@@ -339,6 +340,7 @@ pub mod prelude {
         MoveIntent, drive_animator,
     };
     pub use crate::dof::{DofSettings, MgeDepthOfField};
+    pub use crate::origin::{OriginShifted, WorldOrigin};
     pub use crate::stream::StreamAnchor;
     pub use crate::spline::{
         Path, PathAlign, PathCurve, PathDef, PathEnd, PathEnded, PathFollower, PathFollowerDef,
@@ -626,6 +628,7 @@ impl Plugin for MgePlugin {
         #[cfg(feature = "avian3d")]
         controller::plugin(app);
         follow::plugin(app);
+        origin::plugin(app);
         nav::plugin(app);
         spline::plugin(app);
         water::plugin(app);

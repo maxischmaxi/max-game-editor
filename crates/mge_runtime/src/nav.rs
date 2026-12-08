@@ -110,7 +110,7 @@ fn flat(v: Vec3) -> Vec2 {
 }
 
 /// Polygons by the square of ground they touch.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct Grid {
     min: Vec2,
     cell: f32,
@@ -133,7 +133,7 @@ impl Grid {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct NavData {
     vertices: Vec<Vec3>,
     polygons: Vec<Vec<u32>>,
@@ -170,6 +170,18 @@ impl Ord for Open {
 }
 
 impl NavMesh {
+    /// Takes `by` from every place of the mesh, the origin of the scene moved.
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        if by == Vec3::ZERO {
+            return;
+        }
+        let data = Arc::make_mut(&mut self.0);
+        for vertex in &mut data.vertices {
+            *vertex -= by;
+        }
+        data.grid.min -= flat(by);
+    }
+
     pub fn new(def: NavMeshDef) -> Self {
         let NavMeshDef {
             vertices,
@@ -622,6 +634,15 @@ impl Default for NavAgent {
 }
 
 impl NavAgent {
+    /// Takes `by` from every place it remembers, the origin of the scene moved.
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        self.goal = self.goal.map(|goal| goal - by);
+        self.reached = self.reached.map(|reached| reached - by);
+        for point in &mut self.path {
+            *point -= by;
+        }
+    }
+
     pub fn new(def: NavAgentDef) -> Self {
         Self {
             speed: def.speed,
@@ -705,6 +726,7 @@ fn build(
     mut changes: MessageReader<AssetEvent<MgeNavMesh>>,
     meshes: Res<Assets<MgeNavMesh>>,
     roots: Query<(Entity, &NavSource, Has<NavMesh>)>,
+    origin: Res<crate::origin::WorldOrigin>,
     mut commands: Commands,
 ) {
     let changed: Vec<_> = changes
@@ -719,9 +741,10 @@ fn build(
             continue;
         }
         if let Some(mesh) = meshes.get(&source.0) {
-            commands
-                .entity(entity)
-                .insert(NavMesh::new(mesh.def.clone()));
+            // the file knows nothing of an origin that moved
+            let mut built = NavMesh::new(mesh.def.clone());
+            built.shift(origin.offset().as_vec3());
+            commands.entity(entity).insert(built);
         }
     }
 }

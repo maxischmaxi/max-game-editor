@@ -58,6 +58,17 @@ pub struct EmitterState {
 }
 
 impl EmitterState {
+    /// Takes `by` from every place, the origin of the scene moved. Particles
+    /// of a local emitter are kept around their emitter and stay.
+    pub(crate) fn shift(&mut self, by: Vec3, world: bool) {
+        self.last = self.last.map(|last| last - by);
+        if world {
+            for particle in &mut self.particles {
+                particle.position -= by;
+            }
+        }
+    }
+
     pub fn new(seed: u32) -> Self {
         Self {
             particles: Vec::new(),

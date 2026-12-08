@@ -124,6 +124,10 @@ name = "controller"
 required-features = ["avian3d"]
 
 [[test]]
+name = "origin"
+required-features = ["avian3d"]
+
+[[test]]
 name = "ui"
 required-features = ["ui"]
 

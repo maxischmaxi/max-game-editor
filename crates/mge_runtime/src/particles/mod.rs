@@ -187,6 +187,17 @@ pub struct EffectState {
 }
 
 impl EffectState {
+    /// Takes `by` from the places of its particles, the origin of the scene moved.
+    pub(crate) fn shift(&mut self, by: Vec3, effects: &Assets<MgeEffect>) {
+        let effect = self.effect.and_then(|id| effects.get(id));
+        for (index, running) in self.emitters.iter_mut().enumerate() {
+            let space = effect
+                .and_then(|effect| effect.def.emitters.get(index))
+                .map(|def| def.space);
+            running.state.shift(by, space != Some(EffectSpace::Local));
+        }
+    }
+
     pub fn particles(&self) -> usize {
         (self.emitters.iter())
             .map(|running| running.state.particles.len())

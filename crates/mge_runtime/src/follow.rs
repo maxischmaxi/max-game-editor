@@ -49,6 +49,11 @@ pub struct FollowCamera {
 }
 
 impl FollowCamera {
+    /// Takes `by` from the place it looks at, the origin of the scene moved.
+    pub(crate) fn shift(&mut self, by: Vec3) {
+        self.pivot = self.pivot.map(|pivot| pivot - by);
+    }
+
     pub fn new(def: FollowCameraDef) -> Self {
         Self {
             def,
@@ -146,6 +151,10 @@ pub fn camera_relative(camera: &Transform, input: Vec2) -> Vec3 {
     (right * input.x + forward * input.y).clamp_length_max(1.0)
 }
 
+/// The systems that put the cameras behind their targets.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FollowSystems;
+
 pub(crate) fn plugin(app: &mut App) {
     let running = |paused: Res<FollowPaused>| !paused.0;
     let before = bevy::transform::TransformSystems::Propagate;
@@ -164,13 +173,18 @@ pub(crate) fn plugin(app: &mut App) {
             )
                 .chain()
                 .run_if(running)
+                .in_set(FollowSystems)
                 .before(before),
         );
     }
     #[cfg(not(feature = "avian3d"))]
     app.add_systems(
         PostUpdate,
-        (link, follow).chain().run_if(running).before(before),
+        (link, follow)
+            .chain()
+            .run_if(running)
+            .in_set(FollowSystems)
+            .before(before),
     );
 }
 

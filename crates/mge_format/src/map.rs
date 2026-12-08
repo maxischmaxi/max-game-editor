@@ -22,6 +22,11 @@ pub struct MapSettings {
     /// Scenery far from the cameras is not spawned, none spawns all of the map.
     #[serde(default)]
     pub streaming: Option<StreamingDef>,
+    /// The game moves the whole scene so that its camera or stream anchor
+    /// stays closer than this to the origin, which keeps the coordinates of a
+    /// big map precise. 0 never moves it.
+    #[serde(default)]
+    pub origin_distance: f32,
 }
 
 /// How far around a camera the scenery of a map is spawned.
@@ -54,6 +59,7 @@ impl Default for MapSettings {
             ambient_brightness: 80.0,
             gravity: Vec3::new(0.0, -9.81, 0.0),
             streaming: None,
+            origin_distance: 0.0,
         }
     }
 }
