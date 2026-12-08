@@ -3,20 +3,27 @@
 
   tools/bench-report.py <folder>                 the medians of every setup
   tools/bench-report.py <folder> <folder>        the second against the first
+  tools/bench-report.py <folder> --baseline      the folder against tools/bench-baseline.jsonl
+  tools/bench-report.py <folder> --save [file]   the medians of the folder as a new baseline
   tools/bench-report.py <folder> --passes [n]    the n dearest render passes of every setup
   tools/bench-report.py <folder> --hitches       the slow frames while loading
   tools/bench-report.py <folder> --systems [n]   the n dearest systems of every trace
                                                  tools/bench-trace.sh wrote
 
-A setup is worse when its frame time grew by more than WORSE.
+A baseline file stands wherever a folder does. A setup is worse when its frame
+time grew by more than WORSE.
 """
 
 import json
+import platform
 import statistics
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 WORSE = 0.03
+BASELINE = Path(__file__).with_name("bench-baseline.jsonl")
 COLUMNS = [
     ("fps", "fps", "%.0f"),
     ("fps_low", "1% low", "%.0f"),
@@ -38,6 +45,13 @@ COLUMNS = [
 def read(folder):
     """The runs of a folder by label, in the order they were measured."""
     runs = {}
+    if Path(folder).is_file():
+        # a baseline: one line of medians per setup behind a line about the machine
+        for line in Path(folder).read_text().splitlines():
+            run = json.loads(line)
+            if "label" in run:
+                runs[run["label"]] = [run]
+        return runs
     memory = {}
     for file in sorted(Path(folder).glob("*.vram.jsonl")):
         for line in file.read_text().splitlines():
@@ -81,6 +95,50 @@ def summary(folder):
     if failed.exists():
         print("\nfailed runs:")
         print(failed.read_text())
+
+
+def told(*command):
+    try:
+        return subprocess.run(command, capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def machine():
+    cpu = None
+    gpu = told("nvidia-smi", "--query-gpu=name", "--format=csv,noheader")
+    # the driver still names the card when its tools do not answer
+    for file in Path("/proc/driver/nvidia/gpus").glob("*/information"):
+        for line in file.read_text().splitlines():
+            if gpu is None and line.startswith("Model:"):
+                gpu = line.split(":", 1)[1].strip()
+    for line in Path("/proc/cpuinfo").read_text().splitlines():
+        if line.startswith("model name"):
+            cpu = line.split(":", 1)[1].strip()
+            break
+    return {
+        "commit": told("git", "rev-parse", "--short", "HEAD"),
+        "date": time.strftime("%Y-%m-%d"),
+        "cpu": cpu,
+        "gpu": gpu,
+        "kernel": platform.release(),
+    }
+
+
+def save(folder, file):
+    """Writes the medians of every setup, small enough to live in the repository."""
+    runs = read(folder)
+    lines = [json.dumps({"baseline": Path(folder).name, **machine()})]
+    for label, own in runs.items():
+        entry = {"label": label, "runs": len(own)}
+        keys = sorted({key for run in own for key, value in run.items()
+                       if isinstance(value, (int, float)) and not isinstance(value, bool)})
+        for key in keys:
+            if key != "runs":
+                entry[key] = round(median(own, key), 3)
+        lines.append(json.dumps(entry))
+    Path(file).write_text("\n".join(lines) + "\n")
+    print("%d setups written to %s" % (len(runs), file))
 
 
 def compare(before, after):
@@ -196,6 +254,11 @@ def main():
     elif "--systems" in args:
         at = args.index("--systems")
         systems(args[0], int(args[at + 1]) if len(args) > at + 1 else 25)
+    elif "--save" in args:
+        at = args.index("--save")
+        save(args[0], args[at + 1] if len(args) > at + 1 else BASELINE)
+    elif "--baseline" in args:
+        return compare(BASELINE, args[0])
     elif len(args) >= 2:
         return compare(args[0], args[1])
     else:

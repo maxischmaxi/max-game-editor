@@ -42,6 +42,11 @@ pub(super) fn game_ui(ui: &mut egui::Ui, game: &mut GameComponentDef, catalog: &
     if !schema.doc.is_empty() {
         ui.label(egui::RichText::new(&schema.doc).color(theme::TEXT_WEAK));
     }
+    if !schema.hidden.is_empty() {
+        let text = format!("Not editable here: {}", schema.hidden.join(", "));
+        ui.label(egui::RichText::new(text).small().color(theme::WARN))
+            .on_hover_text("These fields are of a type the editor cannot show, they keep the default of the component.");
+    }
     grid(ui, "game", |ui| {
         for field in &schema.fields {
             // what is stored wins while it still is of the field's kind
@@ -420,6 +425,7 @@ mod tests {
             name: "Generator".to_owned(),
             path: "game::Generator".to_owned(),
             doc: String::new(),
+            hidden: Vec::new(),
             fields: vec![
                 field("rate", FieldKind::Float, PropertyValue::Float(2.5)),
                 field("target", FieldKind::Entity, PropertyValue::Entity(None)),

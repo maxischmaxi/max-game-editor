@@ -44,10 +44,11 @@ pub enum Template {
     PhysicsPlayground,
     Greybox,
     TopDown2d,
+    Incremental,
 }
 
 impl Template {
-    pub const ALL: [Template; 8] = [
+    pub const ALL: [Template; 9] = [
         Template::Blank3d,
         Template::Blank2d,
         Template::Primitives3d,
@@ -56,6 +57,7 @@ impl Template {
         Template::PhysicsPlayground,
         Template::Greybox,
         Template::TopDown2d,
+        Template::Incremental,
     ];
 
     pub fn label(self) -> &'static str {
@@ -68,6 +70,7 @@ impl Template {
             Template::PhysicsPlayground => "Physics Playground",
             Template::Greybox => "First Person Greybox",
             Template::TopDown2d => "Top Down 2D",
+            Template::Incremental => "Incremental",
         }
     }
 
@@ -81,6 +84,9 @@ impl Template {
             Template::PhysicsPlayground => "Ramps, crates, dominoes and bouncing balls.",
             Template::Greybox => "A blocked out level with stairs, walls and a camera at eye height.",
             Template::TopDown2d => "A walled room seen from above, without gravity.",
+            Template::Incremental => {
+                "An idle game: a table of generators, a hud, texts in two languages, saves."
+            }
         }
     }
 
@@ -102,6 +108,7 @@ impl Template {
             Template::PhysicsPlayground => "physics_playground",
             Template::Greybox => "greybox",
             Template::TopDown2d => "top_down_2d",
+            Template::Incremental => "incremental",
         }
     }
 
@@ -118,6 +125,7 @@ impl Template {
             }
             Template::Greybox => include_bytes!("../assets/templates/greybox.png"),
             Template::TopDown2d => include_bytes!("../assets/templates/top_down_2d.png"),
+            Template::Incremental => include_bytes!("../assets/templates/incremental.png"),
         }
     }
 }
@@ -175,7 +183,7 @@ pub fn create(template: Template, root: &Path) -> Result {
             return Ok(());
         }
         Template::Blank2d => pack.map("main", map(MapKind::D2, Scene::default(), None)),
-        Template::Primitives3d => primitives(&mut pack),
+        Template::Primitives3d | Template::Incremental => primitives(&mut pack),
         Template::Sample2d => platformer(&mut pack),
         Template::TerrainIsland => island(&mut pack),
         Template::PhysicsPlayground => playground(&mut pack),
@@ -185,7 +193,52 @@ pub fn create(template: Template, root: &Path) -> Result {
     for name in STARTERS {
         pack.effect(name, starter(name).unwrap_or_default());
     }
-    pack.write(root)
+    pack.write(root)?;
+    if template == Template::Incremental {
+        incremental(root)?;
+    }
+    Ok(())
+}
+
+/// The data and the interfaces of an incremental game, on top of the scene.
+fn incremental(root: &Path) -> Result {
+    const INTERFACES: [(&str, &str); 2] = [
+        ("hud", include_str!("../assets/incremental/hud.ui.ron")),
+        ("welcome_back", include_str!("../assets/incremental/welcome_back.ui.ron")),
+    ];
+    let mut project = Project::open(root)?;
+    crate::incremental::add(&mut project)?;
+    for (name, text) in INTERFACES {
+        let at = project.add_interface(name)?;
+        let doc = &mut project.interfaces[at];
+        doc.def = UiDef::decode(text.as_bytes())?;
+        doc.touch();
+    }
+    // the hud names keys of a game that walks, this one earns by hand
+    if let Some(at) = project.text("game") {
+        let doc = &mut project.texts[at];
+        if let Some(entry) = doc.def.entries.iter_mut().find(|entry| entry.key == "hud.keys") {
+            entry.texts.insert("en".to_owned(), "Space earns a coin".to_owned());
+            entry.texts.insert("de".to_owned(), "Leertaste bringt eine Münze".to_owned());
+            doc.touch();
+        }
+    }
+    project.save()?;
+    Ok(())
+}
+
+/// Writes a crate for the game of the new project in `root` next to it.
+pub fn add_game(template: Template, root: &Path, title: &str) -> Result {
+    let project = Project::open(root)?;
+    let map = project.maps.first().ok_or("the project has no map")?;
+    crate::game_crate::create(&crate::game_crate::Plan {
+        project: root,
+        title,
+        map: &map.name,
+        kind: template.kind(),
+        incremental: template == Template::Incremental,
+    })?;
+    Ok(())
 }
 
 /// Files of a project before they are written.
@@ -1086,6 +1139,32 @@ mod tests {
         assert_eq!(folder_name("  Space -- Race!  "), "space_--_race");
         assert_eq!(folder_name("äö"), "");
         assert_eq!(folder_name("a  b"), "a_b");
+    }
+
+    /// Compiles what `add_game` writes, that takes minutes:
+    /// `cargo test -p mge_editor the_game_crates_compile -- --ignored`
+    #[test]
+    #[ignore]
+    fn the_game_crates_compile() {
+        let base = std::env::temp_dir().join(format!("mge_game_crates_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let target = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/game_crates"));
+        for template in [Template::Blank3d, Template::Blank2d, Template::Incremental] {
+            let root = base.join(template.slug());
+            create(template, &root).unwrap();
+            add_game(template, &root, "A Game").unwrap();
+            let status = std::process::Command::new("cargo")
+                // the feature for hot patching has to compile too
+                .args(["check", "--features", "hotpatch"])
+                .current_dir(crate::game_crate::folder(&root))
+                .env("CARGO_TARGET_DIR", target)
+                .env_remove("CARGO_MANIFEST_DIR")
+                .status()
+                .unwrap();
+            assert!(status.success(), "{template:?}");
+        }
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

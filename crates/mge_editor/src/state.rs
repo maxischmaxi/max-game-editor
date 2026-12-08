@@ -170,6 +170,12 @@ pub struct Editor {
     pub show_build: bool,
     /// Builds the game and asks it for its components.
     pub refresh_requested: bool,
+    /// Builds the game and starts it on the map that is open.
+    pub play_requested: bool,
+    /// Ends the game the editor started, or its build.
+    pub stop_requested: bool,
+    /// The game the editor started is building or running.
+    pub playing: bool,
     /// Export a thread is still writing.
     pub export: Option<crate::export::Running>,
     /// Way out of the project the user asked for.
@@ -567,6 +573,9 @@ impl Editor {
             build_requested: false,
             show_build: false,
             refresh_requested: false,
+            play_requested: false,
+            stop_requested: false,
+            playing: false,
             export: None,
             leave: None,
             leave_confirmed: false,

@@ -16,6 +16,7 @@ mod decal_edit;
 mod export;
 mod fbx;
 mod game_config;
+mod game_crate;
 mod glb_write;
 mod handoff;
 mod gltf_anim;
@@ -32,6 +33,7 @@ mod save;
 mod scan;
 mod serve;
 mod impostor;
+mod incremental;
 mod impostor_check;
 mod launcher;
 mod lod;
@@ -130,6 +132,40 @@ fn main() {
             std::process::exit(2);
         };
         std::process::exit(if impostor_check::run(&out) { 0 } else { 1 });
+    }
+    // adds the data an incremental game reads to a project, whatever it lacks
+    if path.as_os_str() == "--incremental-data" {
+        let added = std::env::args_os()
+            .nth(2)
+            .ok_or_else(|| "name the project folder".to_owned())
+            .and_then(|root| project::Project::open(std::path::Path::new(&root)).map_err(|e| e.to_string()))
+            .and_then(|mut project| incremental::add(&mut project).map_err(|e| e.to_string()));
+        // an optional third argument names the crate of the game
+        if let (Some(root), Some(folder)) = (std::env::args_os().nth(2), std::env::args_os().nth(3))
+        {
+            let (root, folder) = (PathBuf::from(root), PathBuf::from(folder));
+            if game_config::of(&root).is_none() {
+                let config = game_config::GameConfig {
+                    program: game_config::detect(&folder).unwrap_or_default(),
+                    package: game_config::BuildConfig::of_crate(&folder).unwrap_or_default(),
+                    folder,
+                    ..Default::default()
+                };
+                match game_config::write_shared(&root, &config) {
+                    Ok(()) => println!("the project knows its game now"),
+                    Err(error) => eprintln!("could not store the game: {error}"),
+                }
+            }
+        }
+        match added {
+            Ok(added) if added.0.is_empty() => println!("nothing was missing"),
+            Ok(added) => println!("added: {}", added.0.join(", ")),
+            Err(error) => {
+                eprintln!("could not add the data: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
     }
     if path.as_os_str() == "--shoot-templates" {
         let folder = std::env::args_os().nth(2).map_or_else(

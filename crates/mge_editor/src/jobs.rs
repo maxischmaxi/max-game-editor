@@ -205,6 +205,23 @@ impl Drop for Busy {
     }
 }
 
+/// Takes the job of this thread out of the working ones while it lives, for a
+/// job that only waits, like for a game that runs next to the editor.
+pub struct Waiting(());
+
+impl Waiting {
+    pub fn new() -> Self {
+        WORKING.fetch_sub(1, Ordering::Relaxed);
+        Self(())
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        WORKING.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// Jobs that are listed in the status bar.
 static RUNNING: Mutex<Vec<Weak<Shared>>> = Mutex::new(Vec::new());
 

@@ -73,7 +73,7 @@ impl Kind {
             Kind::Settings | Kind::Import => (900, 600),
             Kind::Messages => (640, 380),
             Kind::Confirm | Kind::Leave => (420, 150),
-            Kind::GameSettings => (520, 260),
+            Kind::GameSettings => (520, 290),
             Kind::Output => (760, 420),
             Kind::Build => (620, 520),
         }

@@ -1,7 +1,9 @@
 //! Where the game of a project lives, and commands of its crate run by the editor.
 //!
-//! The editor never starts the game, that is done in a terminal. It only runs
-//! short commands of the game crate, like its build, and shows what they print.
+//! The config is the file [`FILE`] in the project folder, so it travels with
+//! the project. The editor never starts the game, that is done in a terminal.
+//! It only runs short commands of the game crate, like its build, and shows
+//! what they print.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -274,8 +276,12 @@ impl Default for GameConfig {
     }
 }
 
-/// The games of all projects, by project folder. They differ from machine to
-/// machine, so they are kept with the editor and not in the project.
+/// File of the game config inside a project folder.
+pub const FILE: &str = "game.config.ron";
+
+/// What this machine sets apart from the projects, by project folder: a game
+/// folder that is somewhere else here and the account that uploads to Steam.
+/// Projects from before the config moved into them still have all of it here.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct GameConfigs {
     entries: BTreeMap<PathBuf, GameConfig>,
@@ -312,20 +318,145 @@ impl GameConfigs {
     pub fn set(&mut self, project: &Path, config: GameConfig) {
         self.entries.insert(project.to_owned(), config);
     }
+
+    pub fn remove(&mut self, project: &Path) {
+        self.entries.remove(project);
+    }
+}
+
+/// The game folder as the project file names it: relative when it lies in the
+/// project folder or next to it, so both can move together.
+fn portable(project: &Path, folder: &Path) -> PathBuf {
+    if let Ok(inside) = folder.strip_prefix(project) {
+        return Path::new(".").join(inside);
+    }
+    if let Some(parent) = project.parent()
+        && let Ok(beside) = folder.strip_prefix(parent)
+    {
+        return Path::new("..").join(beside);
+    }
+    folder.to_owned()
+}
+
+/// The folder a project file names, relative ones start at the project.
+fn resolved(project: &Path, folder: &Path) -> PathBuf {
+    if folder.as_os_str().is_empty() || folder.is_absolute() {
+        return folder.to_owned();
+    }
+    let mut whole = project.to_owned();
+    for part in folder.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                whole.pop();
+            }
+            std::path::Component::CurDir => {}
+            part => whole.push(part),
+        }
+    }
+    whole
+}
+
+/// What the project itself says about its game. A broken file counts as none.
+fn read_shared(project: &Path) -> Option<GameConfig> {
+    let text = fs::read_to_string(project.join(FILE)).ok()?;
+    let mut config: GameConfig = ron::from_str(&text).ok()?;
+    config.folder = resolved(project, &config.folder);
+    Some(config)
+}
+
+/// Writes the file of the project alone, nothing of this machine is touched.
+pub fn write_shared(project: &Path, config: &GameConfig) -> std::io::Result<()> {
+    let mut config = config.clone();
+    config.folder = portable(project, &config.folder);
+    let text = ron::ser::to_string_pretty(&config, Default::default())
+        .map_err(std::io::Error::other)?;
+    fs::write(project.join(FILE), text + "\n")
 }
 
 /// The game of a project, if one was set up.
 pub fn of(project: &Path) -> Option<GameConfig> {
-    let file = GameConfigs::file()?;
-    GameConfigs::read(&file).get(project).cloned()
+    of_in(project, GameConfigs::file().as_deref())
 }
 
-/// Stores the game of a project.
+/// Whether this machine keeps a game folder of its own for the project.
+pub fn folder_is_local(project: &Path) -> bool {
+    local_in(project, GameConfigs::file().as_deref())
+}
+
+/// Stores the game of a project in its folder. The game folder stays where it
+/// was kept, in the project or on this machine.
 pub fn remember(project: &Path, config: GameConfig) -> std::io::Result<()> {
-    let file = GameConfigs::file().ok_or_else(|| std::io::Error::other("no config folder"))?;
-    let mut all = GameConfigs::read(&file);
-    all.set(project, config);
-    all.write(&file)
+    remember_folder(project, config, folder_is_local(project))
+}
+
+/// Like [`remember`], `local` keeps the game folder on this machine only and
+/// leaves the one of the project alone.
+pub fn remember_folder(project: &Path, config: GameConfig, local: bool) -> std::io::Result<()> {
+    remember_in(project, GameConfigs::file().as_deref(), config, local)
+}
+
+fn of_in(project: &Path, machine: Option<&Path>) -> Option<GameConfig> {
+    let own = machine.and_then(|file| GameConfigs::read(file).get(project).cloned());
+    let Some(mut config) = read_shared(project) else {
+        return own;
+    };
+    if let Some(own) = own {
+        if !own.folder.as_os_str().is_empty() {
+            config.folder = own.folder;
+        }
+        if !own.steam.user.is_empty() {
+            config.steam.user = own.steam.user;
+        }
+    }
+    Some(config)
+}
+
+fn local_in(project: &Path, machine: Option<&Path>) -> bool {
+    project.join(FILE).is_file()
+        && machine
+            .and_then(|file| GameConfigs::read(file).get(project).cloned())
+            .is_some_and(|own| !own.folder.as_os_str().is_empty())
+}
+
+fn remember_in(
+    project: &Path,
+    machine: Option<&Path>,
+    config: GameConfig,
+    local: bool,
+) -> std::io::Result<()> {
+    // who uploads is a matter of the machine, never of the project
+    let mut own = GameConfig {
+        build: String::new(),
+        ..GameConfig::default()
+    };
+    own.steam.user = config.steam.user.clone();
+    let mut shared = config;
+    shared.steam.user.clear();
+    if local {
+        own.folder = std::mem::take(&mut shared.folder);
+        if let Some(before) = read_shared(project) {
+            shared.folder = before.folder;
+        }
+    }
+    write_shared(project, &shared)?;
+    let nothing = own.folder.as_os_str().is_empty() && own.steam.user.is_empty();
+    let Some(file) = machine else {
+        return if nothing {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("no config folder"))
+        };
+    };
+    let mut all = GameConfigs::read(file);
+    if nothing {
+        if all.get(project).is_none() {
+            return Ok(());
+        }
+        all.remove(project);
+    } else {
+        all.set(project, own);
+    }
+    all.write(file)
 }
 
 /// The program a debug build of the crate in `folder` produces, relative to it.
@@ -395,6 +526,7 @@ pub struct Line {
 
 /// Runs a command in `folder` to its end and hands over its lines as they come.
 /// There is no shell in between. Blocks, so call it on a thread.
+#[cfg(test)]
 pub fn run(
     folder: &Path,
     command: &str,
@@ -438,10 +570,10 @@ pub fn run_until(
     let mut child = command
         .args(arguments)
         .current_dir(folder)
-        .envs(env.iter().copied())
         // what cargo gave the editor must not reach the game
         .env_remove("CARGO_MANIFEST_DIR")
         .env_remove("BEVY_ASSET_ROOT")
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -501,6 +633,8 @@ struct Running {
     label: String,
     job: Job<ExitStatus>,
     lines: Mutex<Receiver<Line>>,
+    /// The editor asked it to end.
+    stopped: bool,
 }
 
 impl Output {
@@ -518,6 +652,14 @@ impl Output {
         self.lines.push_back(line);
     }
 
+    /// Ends the running command with everything it started.
+    pub fn stop(&mut self) {
+        if let Some(running) = &mut self.running {
+            running.stopped = true;
+            running.job.cancel();
+        }
+    }
+
     /// Runs a command of the game crate, its lines replace the old ones.
     /// `label` names it in the status bar. False while another one runs.
     pub fn start(
@@ -526,6 +668,29 @@ impl Output {
         folder: &Path,
         command: &str,
         env: &[(&str, &str)],
+    ) -> bool {
+        self.launch(label, folder, command, env, false)
+    }
+
+    /// Like [`Self::start`] for a program that runs until somebody ends it:
+    /// the editor does not count as working meanwhile.
+    pub fn play(
+        &mut self,
+        label: &str,
+        folder: &Path,
+        command: &str,
+        env: &[(&str, &str)],
+    ) -> bool {
+        self.launch(label, folder, command, env, true)
+    }
+
+    fn launch(
+        &mut self,
+        label: &str,
+        folder: &Path,
+        command: &str,
+        env: &[(&str, &str)],
+        waits: bool,
     ) -> bool {
         if self.running.is_some() {
             return false;
@@ -538,20 +703,23 @@ impl Output {
             .iter()
             .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
             .collect();
-        let job = Job::start(label, move |_| {
+        let job = Job::start(label, move |context| {
+            let _waiting = waits.then(crate::jobs::Waiting::new);
             let env: Vec<(&str, &str)> = env
                 .iter()
                 .map(|(key, value)| (key.as_str(), value.as_str()))
                 .collect();
-            run(&folder, &command, &env, |line| {
+            run_until(&folder, &command, &env, context.cancel(), |line| {
                 let _ = sender.send(line);
             })
             .map_err(|error| error.to_string())
-        });
+        })
+        .stoppable();
         self.running = Some(Running {
             label: label.to_owned(),
             job,
             lines: Mutex::new(lines),
+            stopped: false,
         });
         true
     }
@@ -573,6 +741,7 @@ pub fn collect(mut output: ResMut<Output>, mut editor: ResMut<Editor>) {
     let result = running.job.poll();
     let ended = running.label.clone();
     let label = ended.to_lowercase();
+    let stopped = running.stopped || running.job.stopped();
     for line in lines {
         output.push(line);
     }
@@ -591,6 +760,8 @@ pub fn collect(mut output: ResMut<Output>, mut editor: ResMut<Editor>) {
     output.done = Some((ended, failure.is_none()));
     match failure {
         None => editor.status = format!("{label} done"),
+        // asked for, so nothing to look at
+        Some(_) if stopped => editor.status = format!("{label} stopped"),
         Some(failure) => {
             output.push(Line {
                 text: failure.clone(),
@@ -674,6 +845,112 @@ mod tests {
     }
 
     #[test]
+    fn the_config_lives_in_the_project() {
+        let dir = scratch("shared");
+        let (project, machine) = (dir.join("worlds/a"), dir.join("config/game"));
+        fs::create_dir_all(&project).unwrap();
+        assert_eq!(of_in(&project, Some(&machine)), None);
+
+        let config = GameConfig {
+            folder: dir.join("worlds/game"),
+            program: "target/debug/game".to_owned(),
+            ..Default::default()
+        };
+        remember_in(&project, Some(&machine), config.clone(), false).unwrap();
+        // nothing of it is the machine's
+        assert!(!machine.exists());
+        assert_eq!(of_in(&project, Some(&machine)), Some(config.clone()));
+        assert_eq!(of_in(&project, None), Some(config.clone()));
+        assert!(!local_in(&project, Some(&machine)));
+
+        // a folder next to the project is named from it, both move together
+        let text = fs::read_to_string(project.join(FILE)).unwrap();
+        assert!(text.contains("\"../game\""), "{text}");
+        let moved = dir.join("elsewhere/a");
+        fs::create_dir_all(&moved).unwrap();
+        fs::copy(project.join(FILE), moved.join(FILE)).unwrap();
+        assert_eq!(of_in(&moved, None).unwrap().folder, dir.join("elsewhere/game"));
+
+        fs::write(project.join(FILE), "not ron").unwrap();
+        assert_eq!(of_in(&project, Some(&machine)), None);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn game_folders_are_named_from_the_project() {
+        let project = Path::new("/worlds/a");
+        for (folder, named) in [
+            ("/worlds/a", "."),
+            ("/worlds/a/game", "./game"),
+            ("/worlds/game", "../game"),
+            ("/code/game", "/code/game"),
+            ("", ""),
+        ] {
+            let portable = portable(project, Path::new(folder));
+            assert_eq!(portable, Path::new(named));
+            assert_eq!(resolved(project, &portable), Path::new(folder));
+        }
+    }
+
+    #[test]
+    fn the_machine_only_overrides() {
+        let dir = scratch("override");
+        let (project, machine) = (dir.join("a"), dir.join("config/game"));
+        fs::create_dir_all(&project).unwrap();
+        let mut config = GameConfig {
+            folder: PathBuf::from("/code/theirs"),
+            ..Default::default()
+        };
+        remember_in(&project, Some(&machine), config.clone(), false).unwrap();
+
+        // a folder of this machine leaves the one of the project alone
+        config.folder = PathBuf::from("/code/mine");
+        config.build = "cargo build --features dev".to_owned();
+        config.steam.user = "builder".to_owned();
+        remember_in(&project, Some(&machine), config.clone(), true).unwrap();
+        assert!(local_in(&project, Some(&machine)));
+        assert_eq!(of_in(&project, Some(&machine)), Some(config.clone()));
+        let shared = of_in(&project, None).unwrap();
+        assert_eq!(shared.folder, Path::new("/code/theirs"));
+        assert_eq!(shared.build, config.build);
+        // who uploads never reaches the project
+        assert_eq!(shared.steam.user, "");
+
+        // back in the project the machine keeps only the account
+        remember_in(&project, Some(&machine), config.clone(), false).unwrap();
+        assert!(!local_in(&project, Some(&machine)));
+        assert_eq!(of_in(&project, None).unwrap().folder, Path::new("/code/mine"));
+        assert_eq!(of_in(&project, Some(&machine)), Some(config.clone()));
+        config.steam.user.clear();
+        remember_in(&project, Some(&machine), config, false).unwrap();
+        assert_eq!(GameConfigs::read(&machine), GameConfigs::default());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn configs_of_the_machine_move_into_the_project() {
+        let dir = scratch("legacy");
+        let (project, machine) = (dir.join("a"), dir.join("config/game"));
+        fs::create_dir_all(&project).unwrap();
+        let config = GameConfig {
+            folder: PathBuf::from("/code/a"),
+            program: "target/debug/a".to_owned(),
+            ..Default::default()
+        };
+        let mut all = GameConfigs::default();
+        all.set(&project, config.clone());
+        all.write(&machine).unwrap();
+        // still found, and not taken for an override
+        assert_eq!(of_in(&project, Some(&machine)), Some(config.clone()));
+        assert!(!local_in(&project, Some(&machine)));
+
+        remember_in(&project, Some(&machine), config.clone(), false).unwrap();
+        assert_eq!(of_in(&project, None), Some(config));
+        assert_eq!(GameConfigs::read(&machine), GameConfigs::default());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_missing_config_is_none() {
         let dir = scratch("missing");
         let all = GameConfigs::read(&dir.join("game"));
@@ -751,6 +1028,28 @@ mod tests {
         });
         assert!(!status.success());
         assert!(started.elapsed() < Duration::from_secs(10));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_running_program_is_stopped() {
+        let dir = scratch("stop");
+        let mut output = Output::default();
+        assert!(output.play("Game", &dir, "sleep 30", &[]));
+        // one command at a time
+        assert!(!output.start("Building", &dir, "true", &[]));
+        output.stop();
+        let started = std::time::Instant::now();
+        let running = output.running.as_ref().unwrap();
+        let status = loop {
+            if let Some(result) = running.job.poll() {
+                break result.unwrap();
+            }
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(running.stopped && !status.success());
         let _ = fs::remove_dir_all(&dir);
     }
 

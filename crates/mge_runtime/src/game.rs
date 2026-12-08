@@ -538,18 +538,22 @@ fn describe(
         ReflectRef::Struct(value) => Some(value),
         _ => None,
     });
-    let mut fields = Vec::new();
+    let (mut fields, mut hidden) = (Vec::new(), Vec::new());
     for field in info.iter() {
         if row && field.name() == "id" && field.type_id() == TypeId::of::<String>() {
             continue;
         }
         match field_schema(field, default, registry) {
             Some(field) => fields.push(field),
-            None => warn!(
-                "the editor cannot show the field {} of {}",
-                field.name(),
-                info.type_path()
-            ),
+            None => {
+                warn!(
+                    "the editor cannot show the field {} of {}",
+                    field.name(),
+                    info.type_path()
+                );
+                let kind = field.type_path_table().short_path();
+                hidden.push(format!("{}: {kind}", field.name()));
+            }
         }
     }
     ComponentSchema {
@@ -557,6 +561,7 @@ fn describe(
         path: info.type_path().to_owned(),
         doc: tidy(info.docs()),
         fields,
+        hidden,
     }
 }
 
@@ -750,6 +755,8 @@ mod tests {
             panic!("the cost is a struct");
         };
         assert_eq!(fields[0].default, PropertyValue::Float(0.0));
+        // what cannot be shown is named, so the editor can say it
+        assert_eq!(generator.hidden, ["timer: Timer"]);
         // every default is of its kind
         for field in &generator.fields {
             assert!(field.kind.fits(&field.default), "{}", field.name);

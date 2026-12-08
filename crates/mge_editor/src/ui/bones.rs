@@ -294,7 +294,7 @@ fn rows(
         return;
     }
     let shown = reveal
-        .then(|| editor.anim.selected)
+        .then_some(editor.anim.selected)
         .flatten()
         .and_then(|bone| lines.iter().position(|line| line.bone == bone));
     egui::ScrollArea::vertical()

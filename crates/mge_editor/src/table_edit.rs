@@ -559,6 +559,7 @@ mod tests {
             name: "GeneratorRow".into(),
             path: "game::GeneratorRow".into(),
             doc: String::new(),
+            hidden: Vec::new(),
             fields: vec![
                 field("name", FieldKind::String),
                 field("cost", FieldKind::Growth),

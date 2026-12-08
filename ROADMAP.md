@@ -1,0 +1,149 @@
+# Roadmap
+
+The engine is close to complete for an incremental game: interface documents
+with data binding, big numbers, saves with offline progress, localization,
+audio, Steam, builds for Linux, Windows and the web. Shooters and open worlds
+still miss whole blocks: networking, world streaming, play in editor, code hot
+reload, global illumination, shooter physics, AI beyond pathfinding.
+
+Decisions:
+
+- Every milestone has a game track (max-incremental) and an engine track.
+- Rust stays the only gameplay language, with hot patching and play in editor.
+  No scripting language, no visual scripting.
+- max-incremental stays a 3d hybrid: a world to walk in plus a hud.
+- Every engine block is accepted by a real project: max-incremental first, from
+  m4 on also a small shooter testbed in this repository.
+
+The order pulls forward what shapes the architecture (workflow, network,
+streaming) and leaves plain breadth for later.
+
+## Open points
+
+| #   | area           | gap                                                                                                                                             | milestone |
+| --- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| 1   | infra          | no example game in the repository                                                                                                               | m1, m4    |
+| 2   | workflow       | no play in editor; the game config lives per machine instead of in the project; templates create no game crate                                  | m1        |
+| 3   | workflow       | no code hot reload; components show up only after rebuild and schema dump; unknown field types silently fall back to the default               | m1        |
+| 4   | game           | data missing (generators table, languages, cues), no game design beyond the prototype                                                           | m1–m3     |
+| 5   | ui             | no text input, no tabs                                                                                                                          | m2        |
+| 6   | network        | everything: replication, prediction, dedicated server, lag compensation                                                                         | m2, m4    |
+| 7   | world          | a map loads as a whole (every terrain tile is a dependency), nothing unloads, no origin shifting, the editor knows one active map               | m3        |
+| 8   | shooter physics | no query api, hitboxes per bone, hitscan and ballistics, joints, ragdolls, vehicles                                                            | m4, m6    |
+| 9   | rendering      | no env maps, ibl or gi, no ssr, no volumetrics, occlusion culling off, no gpu texture compression in builds, cpu particles only, no wind, no grass | m5, m7    |
+| 10  | ai             | navmesh and a* only: no behavior trees, perception, avoidance, dynamic navmesh                                                                  | m6        |
+| 11  | audio          | four fixed buses, no reverb, no occlusion                                                                                                       | m6        |
+| 12  | editor         | box select, hide and lock, key bindings, prefab apply and revert, reimport with import settings, undo panel, profiler, project switch without restart | m1–m7     |
+| 13  | 2d             | no 2d camera (follow, pixel perfect), tilemap brush paints single tiles only, thin 2d physics                                                   | m7        |
+| 14  | content tools  | no material node graph, the inspector of engine components is written by hand                                                                   | m7        |
+| 15  | platforms      | Linux, Windows and the web only                                                                                                                 | m7        |
+
+## Milestones
+
+### m0 — foundation (done)
+
+- [x] bench baseline in `tools/bench-baseline.jsonl`, `tools/bench-report.py <folder> --baseline` compares against it
+- [x] ci: clippy, build, `cargo test --workspace`
+- [x] `README.md` and this roadmap
+
+### m1 — workflow: from the editor into the running game
+
+Engine:
+
+- [x] game config in the project folder (`crates/mge_editor/src/game_config.rs`), the config of the machine only overrides it
+- [x] templates optionally create a game crate (`crates/mge_editor/src/templates.rs`); a new template "incremental"
+- [x] play in editor as a child process: play and stop in the toolbar, the game starts with `MGE_PROJECT`, `MGE_WORLD` and `MGE_MAP`, its output lands in the output window, live save reloads the data
+- [ ] hot patching (subsecond): new game crates have a `hotpatch` feature that compiles against Bevy 0.20; open: try it with `dx serve --hot-patch`, then offer it from the play button
+- [x] schema refresh after every build, a warning in the inspector for field types it cannot show
+
+Game:
+
+- [ ] repository cleaned up and committed (cleaned up, the commit is open)
+- [x] project data: `generators` table, languages en and de, cues `music` and `purchase`, effects `click_burst` and `coin_pop`
+
+Accepted when the game starts from the play button with a filled generator
+list and buying, prestige and offline progress work.
+
+Not accepted yet: the play button was never clicked on a machine with a
+working graphics driver.
+
+### m2 — game content and network foundation
+
+Game:
+
+- [ ] upgrades, autobuyers, a second prestige layer, workers and buildings in the world
+- [ ] new widgets: text input (save import and export), tabs
+
+Engine:
+
+- [ ] new crate `mge_net`: server authoritative, replication of components by the stable entity ids; a spike of the existing Bevy netcode crates first
+- [ ] headless dedicated server as a build target
+- [ ] editor: box select, hide and lock in the hierarchy
+
+Accepted when two clients and a server show the same map and moving entities.
+
+### m3 — first release and world streaming
+
+Game:
+
+- [ ] release 0.1 for the web and Steam: own app id, achievements, complete translations
+
+Engine:
+
+- [ ] terrain streaming: tiles load and unload by distance instead of as dependencies of the map
+- [ ] entity cells: a map is partitioned, cells spawn and despawn by distance with hysteresis, nav and colliders per cell
+- [ ] origin shifting for large coordinates
+- [ ] editor: additive maps instead of one active map, a view of the cells
+
+Accepted when the stress map `open_l` is flown through without a loading hitch
+above 16.7 ms and with constant memory.
+
+### m4 — shooter basics and network prediction
+
+- [ ] physics queries (raycast, shapecast, overlap) as an engine layer over avian
+- [ ] hitboxes per bone, hitscan and ballistics, damage events
+- [ ] first person and shoulder camera, weapon and inventory building blocks
+- [ ] `mge_net`: client prediction and reconciliation on `MoveIntent`, interpolation, lag compensation for hits
+- [ ] `examples/shooter_testbed`: a crate and an editor project in this repository
+- [ ] editor: prefab apply and revert, configurable key bindings
+
+Accepted when two or more players walk and shoot in the testbed at 100 ms of
+simulated ping without visible rubberbanding.
+
+### m5 — rendering
+
+- [ ] env maps, ibl and reflection probes, ssr, volumetric fog, auto exposure, color grading
+- [ ] occlusion culling: indirect drawing as the default
+- [ ] gpu texture compression (bcn, ktx2) in builds
+- [ ] wind, grass and vegetation shaders for scatter
+
+Accepted when the bench suite shows no regression against the baseline and
+graphics memory drops through compression.
+
+### m6 — ai, audio, physics gameplay
+
+- [ ] behavior trees with a blackboard and an editor graph, perception (sight, hearing), avoidance, dynamic navmesh
+- [ ] freely defined audio buses, reverb zones, occlusion
+- [ ] joints, ragdolls, vehicles
+- [ ] profiler view in the editor
+
+### m7 — breadth
+
+- [ ] gpu particles, trails, sub emitters
+- [ ] material node graph; the inspector of engine components driven by reflection
+- [ ] 2d: follow and pixel perfect camera, tilemap rectangle, fill and autotiling
+- [ ] reimport and import settings per asset, undo panel, project switch without restart
+- [ ] macOS packaging, a documentation site, an interface for mods and plugins
+
+## Order
+
+m0 and m1 come before everything else. From m2 on the game track and the
+engine track of a milestone run side by side. Inside the engine track the order
+network foundation, streaming, prediction is fixed, because stable ids, cells
+and `MoveIntent` build on each other. m5 to m7 can be swapped.
+
+## Verification
+
+- every milestone: `cargo test --workspace` plus its acceptance above
+- performance: `tools/bench.sh` and `tools/bench-report.py <folder> --baseline` after every engine block
+- network and streaming: integration tests with a headless server and two clients, cells loading and unloading

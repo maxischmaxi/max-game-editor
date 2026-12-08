@@ -1,0 +1,431 @@
+//! {title}, an incremental game made with the max game editor.
+//!
+//! The generators are rows of the table `generators`: balance them in the data
+//! workspace of the editor, the running game follows every save. The hud is
+//! the interface `hud`, its texts are in the text document `game`.
+//!
+//! The play button of the editor builds and starts the game. From a terminal
+//! `cargo run` starts it on the project next to this crate.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use avian3d::prelude::*;
+use bevy::picking::mesh_picking::MeshPickingCamera;
+use bevy::prelude::*;
+use mge_runtime::format::CameraDef;
+use mge_runtime::num::duration;
+use mge_runtime::prelude::*;
+use mge_save::{
+    BeforeReset, OfflineProgress, OfflineSettings, SaveAppExt, SavePlugin, SaveSection, Saves,
+};
+use serde::{Deserialize, Serialize};
+
+/// Names the folder of the saves.
+const GAME: &str = "{package}";
+/// The map a start without the editor opens.
+const MAP: &str = "{map}";
+const HUD: &str = "ui/hud.ui.ron";
+const WELCOME: &str = "ui/welcome_back.ui.ron";
+const SLOT: &str = "main";
+/// What a prestige takes away.
+const RUN_STATE: &str = "run";
+const MUSIC: &str = "music";
+const PURCHASE: &str = "purchase";
+const CLICK_BURST: &str = "click_burst";
+const COIN_POP: &str = "coin_pop";
+/// Money the first prestige point costs.
+const PRESTIGE_AT: f64 = 1e6;
+/// Production every prestige point adds.
+const PRESTIGE_BONUS: f64 = 0.1;
+
+/// A row of the table `generators`.
+#[derive(Reflect, Default, Clone)]
+#[reflect(Default)]
+struct GeneratorRow {
+    /// Filled with the id of the row.
+    id: String,
+    name: String,
+    /// What the next one costs, by how many are owned.
+    base_cost: Growth,
+    /// Units per second of one.
+    production: Big,
+    /// Money that has to be owned before it shows up.
+    unlock_at: Big,
+}
+
+/// The generators the game knows, as the table lists them.
+#[derive(Resource, Default)]
+struct Generators(Vec<GeneratorRow>);
+
+/// How many of each generator were bought, by the id of its row.
+#[derive(Resource, Default, Serialize, Deserialize)]
+struct Owned(HashMap<String, u64>);
+
+impl SaveSection for Owned {
+    const KEY: &'static str = "owned";
+}
+
+impl Owned {
+    fn of(&self, id: &str) -> u64 {
+        self.0.get(id).copied().unwrap_or(0)
+    }
+}
+
+/// What the player owns.
+#[derive(Resource, Default, Serialize, Deserialize)]
+struct Money(Big);
+
+impl SaveSection for Money {
+    const KEY: &'static str = "money";
+}
+
+/// What stays when a prestige takes the money and the generators.
+#[derive(Resource, Default, Serialize, Deserialize)]
+struct Prestige {
+    points: u64,
+}
+
+impl Prestige {
+    /// What all production is multiplied with.
+    fn factor(&self) -> f64 {
+        1.0 + PRESTIGE_BONUS * self.points as f64
+    }
+}
+
+impl SaveSection for Prestige {
+    const KEY: &'static str = "prestige";
+}
+
+/// Where the volumes are kept.
+#[derive(Resource)]
+struct VolumeFile(PathBuf);
+
+fn main() {
+    // the project while the game is developed, a build brings its own data
+    let project = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../{project}"));
+    let saves = SavePlugin {
+        game: GAME.into(),
+        offline: Some(OfflineSettings::default()),
+        ..default()
+    };
+    // the volumes belong to the player, not to a save
+    let volumes = VolumeFile(saves.folder().with_file_name("audio.ron"));
+    App::new()
+        // finds the project before the asset plugin starts
+        .add_plugins(LaunchPlugin {
+            fallback: cfg!(feature = "dev").then_some(project),
+        })
+        .add_plugins((
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "{title}".into(),
+                        ..default()
+                    }),
+                    ..default()
+                })
+                .set(LaunchPlugin::asset_plugin()),
+            PhysicsPlugins::default().set(PhysicsInterpolationPlugin::interpolate_all()),
+            MgePlugin::default(),
+            WindowIconPlugin::default(),
+            saves,
+        ))
+        .insert_resource(AudioSettings::load_or_default(&volumes.0))
+        .insert_resource(volumes)
+        .register_table_row::<GeneratorRow>()
+        .init_resource::<Generators>()
+        .save_resource_in::<Owned>(RUN_STATE)
+        .save_resource_in::<Money>(RUN_STATE)
+        .save_resource::<Prestige>()
+        .add_systems(Startup, setup.run_if(not(resource_exists::<LaunchFailed>)))
+        .add_systems(Update, read_generators.run_if(on_message::<TableChanged>))
+        .add_systems(Update, load_save)
+        .add_systems(
+            Update,
+            (press, buy, volume, language, prestige, grant, welcome, produce, show_hud).chain(),
+        )
+        .add_observer(use_editor_camera)
+        .add_observer(need_a_camera)
+        .add_observer(earn)
+        .run();
+}
+
+fn setup(
+    mut commands: Commands,
+    server: Res<AssetServer>,
+    launch: Res<Launch>,
+    mut ui: Ui,
+    mut audio: Audio,
+) {
+    ui.show(HUD);
+    // a world without this cue stays silent
+    audio.music(Some(MUSIC), 2.0);
+    let Some(world) = launch.world_path() else {
+        error!("the project folder holds no world, or more than one: set MGE_WORLD");
+        return;
+    };
+    commands.insert_resource(ActiveWorld(server.load(world)));
+    commands.spawn_map(launch.map.as_deref().unwrap_or(MAP));
+}
+
+/// Turns the camera placed in the editor into a real one.
+fn use_editor_camera(
+    added: On<Add<MgeCamera>>,
+    cameras: Query<&MgeCamera>,
+    mut commands: Commands,
+) {
+    let Ok(camera) = cameras.get(added.entity) else {
+        return;
+    };
+    let projection = match camera.0 {
+        CameraDef::Perspective { fov_y } => Projection::Perspective(PerspectiveProjection {
+            fov: fov_y,
+            ..default()
+        }),
+        CameraDef::Orthographic { height } => Projection::Orthographic(OrthographicProjection {
+            scaling_mode: bevy::camera::ScalingMode::FixedVertical {
+                viewport_height: height,
+            },
+            ..OrthographicProjection::default_3d()
+        }),
+    };
+    // interactables are found through this camera
+    commands
+        .entity(added.entity)
+        .insert((Camera3d::default(), projection, MeshPickingCamera));
+}
+
+/// A map without a camera still shows something.
+fn need_a_camera(_: On<MapReady>, cameras: Query<(), With<MgeCamera>>, mut commands: Commands) {
+    if cameras.is_empty() {
+        commands.spawn((
+            Camera3d::default(),
+            MeshPickingCamera,
+            Transform::from_xyz(8.0, 6.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+    }
+}
+
+/// Follows the table, also while the editor saves it.
+fn read_generators(tables: Tables, mut generators: ResMut<Generators>) {
+    let rows = tables.rows::<GeneratorRow>("generators");
+    generators.0 = rows.into_iter().map(|(_, row)| row).collect();
+}
+
+/// Loads the save once the world and its tables are there: the time away is
+/// worth nothing before the rates are known.
+fn load_save(
+    active: Option<Res<ActiveWorld>>,
+    worlds: Res<Assets<MgeWorld>>,
+    tables: Tables,
+    mut generators: ResMut<Generators>,
+    mut saves: Saves,
+    mut frames: Local<u8>,
+) {
+    if *frames >= 2 || active.is_none_or(|active| !worlds.contains(&active.0)) {
+        return;
+    }
+    // the tables of a world are known a frame after the world
+    *frames += 1;
+    if *frames < 2 {
+        return;
+    }
+    if !tables.ready() {
+        *frames = 1;
+        return;
+    }
+    let rows = tables.rows::<GeneratorRow>("generators");
+    generators.0 = rows.into_iter().map(|(_, row)| row).collect();
+    saves.load(SLOT);
+}
+
+/// What all bought generators make per second.
+fn rate(generators: &Generators, owned: &Owned, prestige: &Prestige) -> Big {
+    let each = generators.0.iter();
+    let base = each.fold(Big::ZERO, |sum, row| sum + row.production * owned.of(&row.id) as f64);
+    base * prestige.factor()
+}
+
+/// Advances the economy by `dt` seconds, a frame or the hours the player was away.
+fn tick(money: &mut Money, generators: &Generators, owned: &Owned, prestige: &Prestige, dt: f64) {
+    money.0 += rate(generators, owned, prestige) * dt;
+}
+
+/// The prestige points this much money is worth.
+fn points_for(money: Big) -> u64 {
+    let share = money.ratio(Big::from(PRESTIGE_AT));
+    if share >= 1.0 { share.sqrt() as u64 } else { 0 }
+}
+
+/// Space earns a coin.
+fn press(keys: Res<ButtonInput<KeyCode>>, mut money: ResMut<Money>, prestige: Res<Prestige>) {
+    if keys.just_pressed(KeyCode::Space) {
+        money.0 += prestige.factor();
+    }
+}
+
+/// So does a click on something that can be interacted with.
+fn earn(
+    click: On<Clicked>,
+    places: Query<&GlobalTransform>,
+    mut money: ResMut<Money>,
+    prestige: Res<Prestige>,
+    mut effects: Effects,
+) {
+    let Ok(place) = places.get(click.entity) else {
+        return;
+    };
+    money.0 += prestige.factor();
+    effects.spawn(CLICK_BURST, click.position.unwrap_or(place.translation()));
+    effects.spawn(COIN_POP, place.translation());
+}
+
+/// The prestige button of the hud, and the button that closes the welcome.
+fn prestige(mut actions: MessageReader<UiAction>, money: Res<Money>, mut saves: Saves, mut ui: Ui) {
+    for action in actions.read() {
+        match action.name.as_str() {
+            "prestige" if points_for(money.0) > 0 => saves.reset(RUN_STATE),
+            "welcome_done" => ui.hide(WELCOME),
+            _ => {}
+        }
+    }
+}
+
+/// Pays the prestige points while the money is still there.
+fn grant(
+    mut resets: MessageReader<BeforeReset>,
+    money: Res<Money>,
+    mut prestige: ResMut<Prestige>,
+) {
+    for _ in resets.read().filter(|reset| reset.group == RUN_STATE) {
+        prestige.points += points_for(money.0);
+    }
+}
+
+/// Credits the time away and tells the player what it made.
+fn welcome(
+    mut away: MessageReader<OfflineProgress>,
+    generators: Res<Generators>,
+    owned: Res<Owned>,
+    prestige: Res<Prestige>,
+    mut money: ResMut<Money>,
+    mut values: ResMut<UiValues>,
+    mut ui: Ui,
+) {
+    for away in away.read().filter(|away| away.seconds > 0.0) {
+        let before = money.0;
+        // nothing buys on its own, so the rate holds for the whole time
+        tick(&mut money, &generators, &owned, &prestige, away.seconds * away.efficiency);
+        values.set("offline_gold", money.0 - before);
+        values.set("offline_time", duration(away.seconds));
+        values.set("offline_capped", away.capped);
+        if !ui.is_shown(WELCOME) {
+            ui.push(WELCOME);
+        }
+    }
+}
+
+/// The buy buttons of the hud.
+fn buy(
+    mut actions: MessageReader<UiAction>,
+    generators: Res<Generators>,
+    mut owned: ResMut<Owned>,
+    mut money: ResMut<Money>,
+    mut audio: Audio,
+) {
+    for action in actions.read().filter(|action| action.name == "buy") {
+        let Some(row) = generators.0.iter().find(|row| row.id == action.argument) else {
+            continue;
+        };
+        let cost = row.base_cost.at(owned.of(&row.id));
+        if money.0 >= cost {
+            money.0 -= cost;
+            *owned.0.entry(row.id.clone()).or_default() += 1;
+            audio.play_optional(PURCHASE);
+        }
+    }
+}
+
+/// The sliders of the hud set the volumes, the file keeps them.
+fn volume(
+    mut actions: MessageReader<UiAction>,
+    mut settings: ResMut<AudioSettings>,
+    file: Res<VolumeFile>,
+) {
+    let mut changed = false;
+    for action in actions.read() {
+        let bus = match action.name.as_str() {
+            "volume_master" => &mut settings.master,
+            "volume_music" => &mut settings.music,
+            "volume_effects" => &mut settings.effects,
+            _ => continue,
+        };
+        *bus = action.value.clamp(0.0, 1.0);
+        changed = true;
+    }
+    if changed && let Err(error) = settings.save(&file.0) {
+        warn!("the volumes could not be saved: {error}");
+    }
+}
+
+/// The language button of the hud steps through the languages of the world.
+fn language(mut actions: MessageReader<UiAction>, mut texts: ResMut<Texts>) {
+    if !actions.read().any(|action| action.name == "language") {
+        return;
+    }
+    let languages = texts.languages();
+    let now = languages.iter().position(|code| code == texts.language());
+    let Some(next) = languages.get((now.map_or(0, |now| now + 1)) % languages.len().max(1)) else {
+        return;
+    };
+    let next = next.clone();
+    texts.set_language(&next);
+}
+
+fn produce(
+    generators: Res<Generators>,
+    owned: Res<Owned>,
+    prestige: Res<Prestige>,
+    mut money: ResMut<Money>,
+    time: Res<Time>,
+) {
+    tick(&mut money, &generators, &owned, &prestige, time.delta_secs_f64());
+}
+
+/// Hands the hud what it shows.
+fn show_hud(
+    generators: Res<Generators>,
+    owned: Res<Owned>,
+    money: Res<Money>,
+    prestige: Res<Prestige>,
+    volumes: Res<AudioSettings>,
+    texts: Res<Texts>,
+    mut values: ResMut<UiValues>,
+) {
+    values.set("language_name", native_name(texts.language()));
+    values.set("many_languages", texts.languages().len() > 1);
+    values.set("volume_master", volumes.master);
+    values.set("volume_music", volumes.music);
+    values.set("volume_effects", volumes.effects);
+    values.set("money", money.0);
+    values.set("rate", rate(&generators, &owned, &prestige));
+    values.set("prestige", prestige.points);
+    values.set("prestige_bonus", prestige.factor() - 1.0);
+    values.set("prestige_gain", points_for(money.0));
+    values.set("can_prestige", points_for(money.0) > 0);
+    let rows = generators.0.iter().filter(|row| {
+        // what was bought stays, the rest shows up once it is in reach
+        owned.of(&row.id) > 0 || money.0 >= row.unlock_at
+    });
+    let items = rows.map(|row| {
+        let cost = row.base_cost.at(owned.of(&row.id));
+        UiItem::new(row.id.as_str())
+            .with("name", row.name.as_str())
+            .with("count", owned.of(&row.id))
+            .with("production", row.production)
+            .with("affordable", money.0 >= cost)
+            .with("cost", cost)
+    });
+    values.set_list("generators", items.collect());
+}

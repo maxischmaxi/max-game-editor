@@ -76,7 +76,7 @@ impl TextureCoding {
 
     /// Blocks need a first level of whole blocks.
     pub fn fits(self, width: u32, height: u32) -> bool {
-        self == Self::Rgba8 || (width % 4 == 0 && height % 4 == 0)
+        self == Self::Rgba8 || (width.is_multiple_of(4) && height.is_multiple_of(4))
     }
 
     fn format(self, srgb: bool) -> TextureFormat {

@@ -1,0 +1,17 @@
+key,note,en,de
+hud.coins,money of the player,{money:short} coins,{money:short} Münzen
+hud.rate,income,{rate:short} per second,{rate:short} pro Sekunde
+hud.keys,key hints,{@jump} jump · {@run} run,{@jump} springen · {@run} rennen
+hud.generator_tip,tooltip of a generator,Makes {production:short} per second each,Macht je {production:short} pro Sekunde
+hud.prestige,,"{prestige:int|one:# prestige point|other:# prestige points}, {prestige_bonus:percent} more production","{prestige:int|one:# Prestigepunkt|other:# Prestigepunkte}, {prestige_bonus:percent} mehr Produktion"
+hud.prestige_tip,tooltip of the prestige button,"Starts over without money and generators, from 1M coins on","Beginnt ohne Geld und Generatoren von vorn, ab 1M Münzen"
+hud.prestige_button,,"Prestige for {prestige_gain:int|one:# point|other:# points}","Prestige für {prestige_gain:int|one:# Punkt|other:# Punkte}"
+settings.volume,,Volume,Lautstärke
+settings.music,,Music,Musik
+settings.effects,,Effects,Effekte
+settings.language,,Language,Sprache
+welcome.title,,Welcome back,Willkommen zurück
+welcome.worked,offline_time is a duration like 2h 5m,Your generators worked for {offline_time},Deine Generatoren haben {offline_time} gearbeitet
+welcome.capped,,That is the longest they work on their own,Länger arbeiten sie nicht von allein
+welcome.coins,,+{offline_gold:short} coins,+{offline_gold:short} Münzen
+welcome.collect,,Collect,Einsammeln

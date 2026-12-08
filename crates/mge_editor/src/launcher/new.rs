@@ -82,12 +82,28 @@ pub fn show(ui: &mut egui::Ui, launcher: &mut Launcher, action: &mut Option<Acti
     }
 
     let root = form.root();
+    ui.add_space(2.0);
+    let crate_folder = crate::game_crate::folder(&root);
+    if ui
+        .checkbox(&mut form.game, "Create a game crate")
+        .on_hover_text(format!(
+            "Writes a Rust crate that loads the project to {}, the play button of the editor builds and starts it.",
+            crate_folder.display()
+        ))
+        .changed()
+    {
+        form.error.clear();
+    }
     let problem = if templates::folder_name(&form.name).is_empty() {
         Some("The name needs at least one letter or digit".to_owned())
     } else if !form.error.is_empty() {
         Some(form.error.clone())
     } else {
-        templates::check(&root).err()
+        templates::check(&root).err().or_else(|| {
+            form.game
+                .then(|| crate::game_crate::check(&root).err())
+                .flatten()
+        })
     };
     ui.add_space(4.0);
     ui.horizontal(|ui| {

@@ -70,6 +70,8 @@ struct Form {
     name: String,
     location: String,
     error: String,
+    /// Also writes a crate for the game next to the project.
+    game: bool,
 }
 
 /// What a click asks for, done after the frame is drawn.
@@ -175,6 +177,7 @@ impl Form {
             name: String::new(),
             location: location.display().to_string(),
             error: String::new(),
+            game: false,
         };
         form.name = form.free_name();
         form
@@ -403,7 +406,14 @@ fn ui(
         Some(Action::Browse) => dialog.start(Pick::Folder),
         Some(Action::Create) => {
             let root = launcher.form.root();
-            match templates::create(launcher.form.template, &root) {
+            let form = &launcher.form;
+            let created = templates::create(form.template, &root).and_then(|()| {
+                if form.game {
+                    templates::add_game(form.template, &root, form.name.trim())?;
+                }
+                Ok(())
+            });
+            match created {
                 Ok(()) => {
                     launcher.form.error.clear();
                     launcher.load(root, None);

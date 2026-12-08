@@ -6,6 +6,8 @@
 # Suites: map stress weak game editor (all of them when none is named).
 # Results land in target/bench/<name>/<suite>.jsonl, one line per run, read them
 # with tools/bench-report.py. Every run opens a window for a few seconds.
+# tools/bench-baseline.jsonl holds the medians later runs are compared with:
+# `tools/bench-report.py target/bench/<name> --baseline`.
 #
 # RUNS, FRAMES and SETTLE change how often and how long a setup is measured,
 # EDITOR_FRAMES how long one of the editor, PROJECT and GAME where the project
@@ -233,4 +235,4 @@ if wanted editor; then
     done
 fi
 
-echo "done, see: tools/bench-report.py $OUT"
+echo "done, see: tools/bench-report.py $OUT [--baseline]"

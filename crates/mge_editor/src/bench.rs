@@ -193,7 +193,7 @@ fn act(
             // one component more or less in every frame, nothing the spawned
             // entity can follow
             let mut entity = base.clone();
-            if state.frames % 2 == 0 {
+            if state.frames.is_multiple_of(2) {
                 entity.components.push(ComponentDef::Marker(MarkerDef::default()));
             }
             editor.set_entity(entity, true);
@@ -215,7 +215,7 @@ fn act(
                 let focus = config.view.map_or(Vec2::ZERO, |view| view.focus.xz());
                 let at = focus + Vec2::from_angle(state.seconds * 0.5) * BRUSH_REACH;
                 // up and down in turns, so the land stays where it is
-                let direction = if state.rounds % 2 == 0 { 1.0 } else { -1.0 };
+                let direction = if state.rounds.is_multiple_of(2) { 1.0 } else { -1.0 };
                 let mut rng = Rng(state.rng);
                 let edit = BrushEdit::Raise { direction };
                 apply(editor.field_mut(), edit, BRUSH, at, elapsed, &mut rng);

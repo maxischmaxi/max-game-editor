@@ -654,6 +654,9 @@ fn shortcuts(
 ) {
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    if keys.just_pressed(KeyCode::F5) {
+        toggle_play(editor);
+    }
     if ctrl {
         match (pressed_letter(keys, letters), editor.selection) {
             (Some('z'), _) if shift => editor.redo(),
@@ -1024,8 +1027,22 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoS
     }
 }
 
+/// Starts the game, or ends the one that runs.
+fn toggle_play(editor: &mut Editor) {
+    if editor.playing {
+        editor.stop_requested = true;
+    } else {
+        editor.play_requested = true;
+    }
+}
+
 fn game_menu(ui: &mut egui::Ui, editor: &mut Editor) {
     ui.set_min_width(200.0);
+    let play = if editor.playing { "Stop" } else { "Play" };
+    if item(ui, true, play, "F5") {
+        toggle_play(editor);
+    }
+    ui.separator();
     if item(ui, true, "Game Settings…", "") {
         editor.show_game_settings = true;
     }
@@ -1315,6 +1332,13 @@ fn toolbar(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoSet
                 .clicked()
             {
                 editor.export_requested = true;
+            }
+            let (sign, hint) = match editor.playing {
+                true => (icon::STOP, "Stop the game  (F5)"),
+                false => (icon::PLAY, "Build the game and start it on this map  (F5)"),
+            };
+            if theme::icon_button(ui, sign, hint).clicked() {
+                toggle_play(editor);
             }
             let add = egui::Button::new(theme::with_icon(icon::PLUS, "Add", egui::Color32::WHITE))
                 .fill(theme::ACCENT);
@@ -1610,7 +1634,7 @@ mod tests {
         let ctx = context();
         let mut draft = GameConfig::default();
         let found = clashes(&ctx, |ui| {
-            game::settings_body(ui, &mut draft, false);
+            game::settings_body(ui, &mut draft, &mut false, false);
         });
         assert!(found.is_empty(), "{}", found.join("\n"));
 

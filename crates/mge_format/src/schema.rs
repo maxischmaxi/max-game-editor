@@ -40,6 +40,8 @@ pub struct ComponentSchema {
     /// Doc comment of the type, may be empty.
     pub doc: String,
     pub fields: Vec<FieldSchema>,
+    /// Fields the editor cannot show, as `name: Type`. They keep the default of the type.
+    pub hidden: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -173,6 +175,7 @@ mod tests {
                 name: "Generator".to_owned(),
                 path: "game::Generator".to_owned(),
                 doc: "Makes coins.".to_owned(),
+                hidden: vec!["timer: Timer".to_owned()],
                 fields: vec![
                     FieldSchema {
                         name: "rate".to_owned(),

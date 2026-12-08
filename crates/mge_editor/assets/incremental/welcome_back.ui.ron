@@ -1,0 +1,92 @@
+(
+    version: 7,
+    data: (
+        styles: [
+            (
+                name: "panel",
+                look: (
+                    background: Some(Color((0.04, 0.04, 0.06, 0.97))),
+                    border: Some((width: 1.0, color: (1.0, 1.0, 1.0, 0.1))),
+                    radius: Some(12.0),
+                ),
+            ),
+            (
+                name: "button",
+                look: (
+                    background: Some(Color((0.1, 0.25, 0.45, 1.0))),
+                    radius: Some(6.0),
+                    hovered: Some((background: Some(Color((0.14, 0.33, 0.6, 1.0))))),
+                    pressed: Some((background: Some(Color((0.08, 0.2, 0.36, 1.0))), scale: Some(0.97))),
+                ),
+            ),
+        ],
+        nodes: [
+            (
+                id: 1,
+                name: "shade",
+                layout: (
+                    align: Center,
+                    justify: Center,
+                    width: Percent(100.0),
+                    height: Percent(100.0),
+                ),
+                look: (background: Some(Color((0.0, 0.0, 0.0, 0.6)))),
+            ),
+            (
+                id: 2,
+                parent: Some(1),
+                name: "window",
+                layout: (
+                    gap: 14.0,
+                    padding: (left: 32.0, right: 32.0, top: 28.0, bottom: 28.0),
+                    align: Center,
+                    width: Px(520.0),
+                ),
+                look: (style: "panel"),
+            ),
+            (
+                id: 3,
+                parent: Some(2),
+                name: "title",
+                look: (text: Some((size: 34.0, bold: true))),
+                widget: Text(text: "#welcome.title"),
+            ),
+            (
+                id: 4,
+                parent: Some(2),
+                name: "time",
+                look: (text: Some((size: 20.0, color: (1.0, 1.0, 1.0, 0.7)))),
+                widget: Text(text: "#welcome.worked"),
+            ),
+            (
+                id: 5,
+                parent: Some(2),
+                name: "capped",
+                look: (text: Some((size: 16.0, color: (1.0, 0.7, 0.4, 1.0)))),
+                widget: Text(text: "#welcome.capped"),
+                visible_if: "offline_capped",
+            ),
+            (
+                id: 6,
+                parent: Some(2),
+                name: "gold",
+                look: (text: Some((size: 40.0, bold: true, color: (1.0, 0.85, 0.4, 1.0)))),
+                widget: Text(text: "#welcome.coins"),
+            ),
+            (
+                id: 7,
+                parent: Some(2),
+                name: "done",
+                layout: (padding: (left: 28.0, right: 28.0, top: 10.0, bottom: 10.0)),
+                look: (style: "button", text: Some((size: 22.0))),
+                widget: Button(action: "welcome_done"),
+            ),
+            (
+                id: 8,
+                parent: Some(7),
+                name: "label",
+                widget: Text(text: "#welcome.collect"),
+            ),
+        ],
+    ),
+)
