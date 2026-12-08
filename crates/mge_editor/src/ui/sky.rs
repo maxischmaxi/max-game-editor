@@ -332,6 +332,13 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                             row(ui, "night brightness", |ui| {
                                 drag(ui, &mut lighting.ambient_night_brightness, 0.1, 0.0);
                             });
+                            row(ui, "from the sky", |ui| {
+                                ui.checkbox(&mut lighting.sky_light, "").on_hover_text(
+                                    "The ambient light comes from the colors of the sky and \
+                                     is mirrored by what is smooth. Off it is the same from \
+                                     everywhere.",
+                                );
+                            });
                         }
                         row(ui, "clear color", |ui| {
                             ui.checkbox(&mut lighting.drive_clear_color, "");

@@ -390,6 +390,10 @@ pub struct SkyLightingDef {
     pub ambient_night: Rgba,
     pub ambient_day_brightness: f32,
     pub ambient_night_brightness: f32,
+    /// Let the ambient light come from the colors of the sky: bluish from
+    /// above, the ground from below, mirrored by what is smooth. Off it is
+    /// the same from everywhere. Only with `drive_ambient`.
+    pub sky_light: bool,
     /// Set the clear color to the horizon, seen where no sky is drawn.
     pub drive_clear_color: bool,
 }
@@ -402,6 +406,7 @@ impl Default for SkyLightingDef {
             ambient_night: Rgba::rgb(0.3, 0.38, 0.6),
             ambient_day_brightness: 120.0,
             ambient_night_brightness: 14.0,
+            sky_light: true,
             drive_clear_color: true,
         }
     }

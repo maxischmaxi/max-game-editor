@@ -103,7 +103,9 @@
 //! Every part can be taken over. [`SkyConfig`] in [`MgePlugin`] switches the
 //! sky, the clock, the lights or the ambient light off, [`SkyCameraSettings`]
 //! the camera effects. A camera with [`NoSkyCamera`] is never touched, what a
-//! camera already has is never overwritten. Change or insert [`MapSky`] at
+//! camera already has is never overwritten. The sky also lights the cameras
+//! from all around in place of the flat ambient light, [`SkyLight`] holds
+//! what they are given. Change or insert [`MapSky`] at
 //! runtime to swap the sky, remove it to have none.
 //!
 //! To draw the sky yourself put [`MapSkyShader`] on the root of the map, or
@@ -328,7 +330,8 @@ pub use shader_material::{BAKE_DEF, MgeShaderExt, MgeShaderMaterial, TEMPLATE_SH
 pub use look::{LookSettings, LookSystems, MapLookCamera, NoMapLook};
 pub use sky::{
     MapSky, MapSkyShader, MgeSkyMaterial, NoSkyCamera, SKY_TEMPLATE_SHADER, SkyBodyUniform,
-    SkyCamera, SkyCameraSettings, SkyConfig, SkyMoon, SkyMotion, SkyStatus, SkySun, SkySystems,
+    SkyCamera, SkyCameraSettings, SkyConfig, SkyLight, SkyMoon, SkyMotion, SkyStatus, SkySun,
+    SkySystems,
     SkyUniform, TimeOfDay,
 };
 pub use spawn::{MeshCache, patch_entity, shape_mesh, with_overrides};
@@ -422,8 +425,8 @@ pub mod prelude {
     };
     pub use crate::render::RenderSettings;
     pub use crate::sky::{
-        MapSky, MapSkyShader, NoSkyCamera, SkyCamera, SkyCameraSettings, SkyConfig, SkyMoon,
-        SkyStatus, SkySun, SkySystems, TimeOfDay,
+        MapSky, MapSkyShader, NoSkyCamera, SkyCamera, SkyCameraSettings, SkyConfig, SkyLight,
+        SkyMoon, SkyStatus, SkySun, SkySystems, TimeOfDay,
     };
     pub use crate::terrain::{
         MgeTerrain, MgeTerrainCollider, Terrain, TerrainTileEntity, TerrainTiles,

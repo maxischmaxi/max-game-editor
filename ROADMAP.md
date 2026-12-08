@@ -128,7 +128,9 @@ simulated ping without visible rubberbanding.
   - auto exposure needs hdr and is off on the web and the low preset, the fog is too
   - bevy 0.20 sorts directional lights so that one without shadows keeps the others out of the fog; `scatter_past_plain_lights` in `look.rs` works around it and can go once bevy sorts them the other way
   - the fog is one box that follows the camera, as dense everywhere; no height falloff and no local volumes
-- [ ] env maps, ibl and reflection probes
+- [x] the light of the sky from all around: its colors are blurred into two small cubes on the cpu (`sky/light.rs`, `SkyLight`) and light the cameras in place of the flat ambient light, as bright as that was; a switch per sky (`lighting.sky_light`), per camera (`SkyCamera.light`) and in the graphics settings
+  - stars, clouds and bodies are not in it, and nothing of the map is: a room is lit by the sky as the open is
+- [ ] reflection probes: cubes baked of the map for rooms and for what mirrors
 - [ ] reflections on screen: bevy's need deferred drawing, the materials of the engine draw forward, so they come with the probes or not at all
 - [ ] occlusion culling: indirect drawing as the default
 - [ ] gpu texture compression (bcn, ktx2) in builds

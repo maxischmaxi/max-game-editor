@@ -257,6 +257,9 @@ pub struct EffectSettings {
     pub color_grading: bool,
     /// Whether the fog of a map that the sun shines through is drawn.
     pub volumetric_fog: bool,
+    /// Whether the sky lights and is mirrored from all around instead of
+    /// one ambient color.
+    pub environment_light: bool,
 }
 
 impl Default for EffectSettings {
@@ -273,6 +276,7 @@ impl Default for EffectSettings {
             auto_exposure: true,
             color_grading: true,
             volumetric_fog: true,
+            environment_light: true,
         }
     }
 }
@@ -781,6 +785,7 @@ fn resources(
             sky.cameras.bloom = effects.bloom;
             sky.cameras.fog = effects.fog;
             sky.cameras.tonemapping = effects.tonemapping;
+            sky.cameras.light = effects.environment_light;
         }
         if let Some(look) = &mut look {
             look.auto_exposure = effects.auto_exposure;

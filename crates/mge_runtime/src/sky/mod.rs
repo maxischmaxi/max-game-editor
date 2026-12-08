@@ -1,6 +1,7 @@
 //! Sky and day night cycle of a map.
 
 mod camera;
+mod light;
 pub(crate) mod material;
 mod sync;
 
@@ -13,6 +14,7 @@ use crate::components::MapInfo;
 use crate::{MgeSettings, MgeSystems};
 
 pub use camera::{NoSkyCamera, SkyCamera, SkyCameraSettings};
+pub use light::SkyLight;
 pub use material::{MgeSkyMaterial, SKY_TEMPLATE_SHADER, SkyBodyUniform, SkyMotion, SkyUniform};
 pub(crate) use sync::SkyChild;
 
@@ -120,6 +122,7 @@ pub(crate) fn plugin(app: &mut App, config: SkyConfig) {
     app.insert_resource(config)
         .init_resource::<TimeOfDay>()
         .init_resource::<SkyStatus>()
+        .init_resource::<SkyLight>()
         .add_observer(on_add)
         .add_observer(on_insert)
         .add_observer(on_remove)
@@ -131,7 +134,7 @@ pub(crate) fn plugin(app: &mut App, config: SkyConfig) {
         .add_systems(PreUpdate, advance.in_set(SkySystems::Advance))
         .add_systems(
             PostUpdate,
-            (sync::apply, camera::apply)
+            (sync::apply, light::update, camera::apply)
                 .chain()
                 .in_set(SkySystems::Apply),
         );

@@ -569,6 +569,14 @@ const ENTRIES: &[Entry] = &[
     ),
     graphics!(
         "Effects",
+        effects.environment_light,
+        "Sky light",
+        "The sky lights from all around and is mirrored by what is smooth, instead of one ambient color.",
+        "environment map ibl reflections ambient sky",
+        |ui, s| toggle(ui, &mut s.graphics.effects.environment_light)
+    ),
+    graphics!(
+        "Effects",
         effects.fog,
         "Fog",
         "Fog and haze of the sky.",

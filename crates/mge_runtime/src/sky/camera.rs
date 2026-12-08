@@ -2,13 +2,14 @@
 
 use bevy::camera::Hdr;
 use bevy::camera::visibility::RenderLayers;
+use bevy::light::EnvironmentMapLight;
 use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::post_process::bloom::{Bloom, BloomPrefilter};
 use bevy::prelude::*;
 use bevy::render::view::Tonemapping;
 use mge_format::{FogState, SkyBloomDef, SkyTonemapping};
 
-use super::{MapSky, SkyConfig, SkyStatus};
+use super::{MapSky, SkyConfig, SkyLight, SkyStatus};
 use crate::assets::color_of;
 
 /// Which camera effects of a sky the runtime sets up, graphics options.
@@ -18,6 +19,8 @@ pub struct SkyCameraSettings {
     pub hdr: bool,
     pub bloom: bool,
     pub tonemapping: bool,
+    /// The light of the sky from all around, see [`SkyLight`].
+    pub light: bool,
     /// Every 3d camera follows the sky, off only those with a [`SkyCamera`].
     pub all_cameras: bool,
 }
@@ -29,6 +32,7 @@ impl Default for SkyCameraSettings {
             hdr: true,
             bloom: true,
             tonemapping: true,
+            light: true,
             all_cameras: true,
         }
     }
@@ -42,6 +46,7 @@ pub struct SkyCamera {
     pub hdr: bool,
     pub bloom: bool,
     pub tonemapping: bool,
+    pub light: bool,
 }
 
 impl Default for SkyCamera {
@@ -51,6 +56,7 @@ impl Default for SkyCamera {
             hdr: true,
             bloom: true,
             tonemapping: true,
+            light: true,
         }
     }
 }
@@ -67,6 +73,10 @@ pub(crate) struct SkyCameraOwned {
     bloom: bool,
     /// What the camera had before.
     tonemapping: Option<Tonemapping>,
+    light: bool,
+    /// The ambient light is switched off for the camera, the light of the
+    /// sky stands in for it.
+    ambient: bool,
 }
 
 /// What a sky asks for right now.
@@ -76,6 +86,7 @@ struct Wanted {
     hdr: bool,
     bloom: Option<SkyBloomDef>,
     tonemapping: Option<Tonemapping>,
+    light: bool,
 }
 
 fn fog_of(state: &FogState) -> DistanceFog {
@@ -114,6 +125,8 @@ type Cameras<'w, 's> = Query<
         Has<Hdr>,
         Option<&'static mut Bloom>,
         Option<&'static mut Tonemapping>,
+        Option<&'static mut EnvironmentMapLight>,
+        Has<AmbientLight>,
         Option<&'static RenderLayers>,
     ),
     With<Camera3d>,
@@ -124,6 +137,7 @@ pub(crate) fn apply(
     config: Res<SkyConfig>,
     status: Res<SkyStatus>,
     skies: Query<&MapSky>,
+    light: Res<SkyLight>,
     mut cameras: Cameras,
 ) {
     let sky = status
@@ -131,7 +145,9 @@ pub(crate) fn apply(
         .filter(|_| config.enabled)
         .and_then(|map| skies.get(map).ok());
     let settings = &config.cameras;
-    for (entity, own, excluded, owned, fog, hdr, bloom, tonemapping, layers) in &mut cameras {
+    for (entity, own, excluded, owned, fog, hdr, bloom, tonemapping, environment, ambient, layers) in
+        &mut cameras
+    {
         let before = owned.copied().unwrap_or_default();
         // the sky is drawn on the first layer only
         let seen = layers.is_none_or(|layers| layers.intersects(&RenderLayers::layer(0)));
@@ -152,6 +168,7 @@ pub(crate) fn apply(
                         SkyTonemapping::AgX => Some(Tonemapping::AgX),
                         SkyTonemapping::TonyMcMapface => Some(Tonemapping::TonyMcMapface),
                     },
+                    light: light.active && settings.light && own.light,
                 }
             }
             None => Wanted::default(),
@@ -161,6 +178,7 @@ pub(crate) fn apply(
             && !wanted.hdr
             && wanted.bloom.is_none()
             && wanted.tonemapping.is_none()
+            && !wanted.light
         {
             continue;
         }
@@ -246,6 +264,45 @@ pub(crate) fn apply(
             }
         }
 
+        let new = wanted.light.then(|| EnvironmentMapLight {
+            diffuse_map: light.diffuse.clone(),
+            specular_map: light.specular.clone(),
+            intensity: light.intensity,
+            ..default()
+        });
+        match (new, environment) {
+            (Some(new), Some(mut environment)) if before.light => {
+                if environment.diffuse_map != new.diffuse_map
+                    || environment.specular_map != new.specular_map
+                    || environment.intensity != new.intensity
+                {
+                    *environment = new;
+                }
+            }
+            // surroundings the game set up itself stay as they are
+            (Some(_), Some(_)) => {}
+            (Some(new), None) => {
+                camera.try_insert(new);
+                after.light = true;
+            }
+            (None, _) if before.light => {
+                camera.try_remove::<EnvironmentMapLight>();
+                after.light = false;
+            }
+            (None, _) => {}
+        }
+        // the light of the sky is the ambient light, both would be twice it
+        if after.light && !ambient {
+            camera.try_insert(AmbientLight {
+                brightness: 0.0,
+                ..default()
+            });
+            after.ambient = true;
+        } else if !after.light && before.ambient {
+            camera.try_remove::<AmbientLight>();
+            after.ambient = false;
+        }
+
         if after == SkyCameraOwned::default() {
             camera.try_remove::<SkyCameraOwned>();
         } else if after != before {
@@ -278,6 +335,55 @@ mod tests {
             tonemapping: SkyTonemapping::AgX,
         };
         sky
+    }
+
+    #[test]
+    fn cameras_are_lit_by_the_sky_in_place_of_the_ambient_light() {
+        let mut app = app();
+        app.init_resource::<Assets<Image>>();
+        let mut sky = SkyDef::default();
+        sky.cycle.day_minutes = 0.0;
+        let root = app.world_mut().spawn(MapSky(sky)).id();
+        let camera = app.world_mut().spawn(Camera3d::default()).id();
+        let plain = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                SkyCamera {
+                    light: false,
+                    ..default()
+                },
+            ))
+            .id();
+        app.update();
+        app.update();
+        let world = app.world();
+        let light = world.resource::<crate::sky::SkyLight>();
+        assert!(light.active && light.intensity > 0.0);
+        let lit = world.get::<EnvironmentMapLight>(camera).unwrap();
+        assert_eq!(lit.diffuse_map, light.diffuse);
+        assert_eq!(lit.specular_map, light.specular);
+        assert_eq!(lit.intensity, light.intensity);
+        // the ambient light would come on top of it
+        assert_eq!(world.get::<AmbientLight>(camera).unwrap().brightness, 0.0);
+        assert!(world.get::<EnvironmentMapLight>(plain).is_none());
+        assert!(world.get::<AmbientLight>(plain).is_none());
+        let day = lit.intensity;
+
+        // night is darker, the same cubes are kept
+        app.world_mut().resource_mut::<TimeOfDay>().hour = 0.0;
+        app.update();
+        app.update();
+        let night = app.world().get::<EnvironmentMapLight>(camera).unwrap();
+        assert!(night.intensity < day);
+
+        app.world_mut().entity_mut(root).remove::<MapSky>();
+        app.update();
+        app.update();
+        let world = app.world();
+        assert!(world.get::<EnvironmentMapLight>(camera).is_none());
+        assert!(world.get::<AmbientLight>(camera).is_none());
+        assert!(world.get::<SkyCameraOwned>(camera).is_none());
     }
 
     #[test]
