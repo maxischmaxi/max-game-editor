@@ -58,7 +58,7 @@ Engine:
 
 Game:
 
-- [ ] repository cleaned up and committed (cleaned up, the commit is open)
+- [x] repository cleaned up and committed
 - [x] project data: `generators` table, languages en and de, cues `music` and `purchase`, effects `click_burst` and `coin_pop`
 
 Accepted when the game starts from the play button with a filled generator

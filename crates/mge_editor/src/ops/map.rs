@@ -276,7 +276,7 @@ pub const OPS: &[OpSpec] = &[
         done!(heightmap_import),
     ),
     OpSpec {
-        read_only: true,
+        read_only: false,
         ..op(
             "heightmap_export",
             "terrain",
@@ -284,7 +284,7 @@ pub const OPS: &[OpSpec] = &[
             "Write the heights as a picture",
             "Writes the heights of the terrain as a heightmap (png, r16 or raw by the \
              ending, png without one) and answers with the heights black and white stand \
-             for.",
+             for. The path lies in the project, a file there is overwritten.",
             || {
                 object(
                     json!({
@@ -957,7 +957,7 @@ fn heightmap_export(ctx: &mut Ctx, args: Value) -> OpResult {
     let args: HeightsOut = parse(args)?;
     let editor = &mut *ctx.editor;
     let (doc, _) = with_terrain(editor, args.doc.as_deref())?;
-    let mut path = file(editor, &args.path);
+    let mut path = super::work::inside(&editor.project.root, &args.path)?;
     if path.extension().is_none() {
         // without an ending the kind of picture is unknown
         path.set_extension("png");

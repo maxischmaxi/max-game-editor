@@ -258,6 +258,37 @@ pub(super) fn anchored(root: &Path, path: &str) -> PathBuf {
     }
 }
 
+/// A file an operation may write: inside the project, whatever the caller named.
+/// Exports are for the project, a path that leaves it is refused, links included.
+pub(super) fn inside(root: &Path, path: &str) -> Result<PathBuf, OpError> {
+    let outside = || {
+        OpError::invalid(format!(
+            "{path:?} is not in the project, files are only written inside {}",
+            root.display()
+        ))
+    };
+    let file = anchored(root, path);
+    if file
+        .components()
+        .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err(outside());
+    }
+    let root = root.canonicalize().map_err(|_| outside())?;
+    // the nearest folder that exists says where a link leads
+    let mut known = file.as_path();
+    let real = loop {
+        match known.canonicalize() {
+            Ok(real) => break real,
+            Err(_) => known = known.parent().ok_or_else(outside)?,
+        }
+    };
+    match real.starts_with(&root) {
+        true => Ok(file),
+        false => Err(outside()),
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Export {
@@ -434,6 +465,26 @@ fn schema_describe(ctx: &mut Ctx, args: Value) -> OpResult {
 mod tests {
     use super::*;
     use crate::ops::tests::{editor, run};
+
+    #[test]
+    fn files_are_only_written_inside_the_project() {
+        let root = std::env::temp_dir().join(format!("mge_inside_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("project")).unwrap();
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        let project = root.join("project");
+        assert!(inside(&project, "out/texts.csv").is_ok());
+        assert!(inside(&project, project.join("a.csv").to_str().unwrap()).is_ok());
+        assert!(inside(&project, "../other/a.csv").is_err());
+        assert!(inside(&project, "out/../../other/a.csv").is_err());
+        assert!(inside(&project, root.join("other/a.csv").to_str().unwrap()).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("other"), project.join("link")).unwrap();
+            assert!(inside(&project, "link/a.csv").is_err());
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn the_world_is_exported_into_a_folder() {

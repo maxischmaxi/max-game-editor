@@ -25,7 +25,7 @@ use super::{
     Ctx, OpError, OpResult, OpSpec, Outcome, Reply, done,
     game::{log_mark, logged},
     object, parse,
-    work::anchored,
+    work::{anchored, inside},
 };
 
 /// How long a model may take to stand on its stage.
@@ -54,7 +54,7 @@ pub const OPS: &[OpSpec] = &[
         verb: "export-csv",
         title: "Write texts as a table",
         description: "Writes a text document as a csv file for a translator: key, note and one column for every \
-                      language of the project. Without a path the csv comes back as text.",
+                      language of the project. The path lies in the project, a file there is overwritten. Without a path the csv comes back as text.",
         input_schema: || {
             object(
                 json!({
@@ -65,7 +65,7 @@ pub const OPS: &[OpSpec] = &[
             )
         },
         live_only: false,
-        read_only: true,
+        read_only: false,
         destructive: false,
         run: done!(texts_csv_export),
     },
@@ -216,7 +216,7 @@ fn texts_csv_export(ctx: &mut Ctx, args: Value) -> OpResult {
             json!({"name": args.name, "keys": doc.def.entries.len(), "csv": csv}),
         ));
     };
-    let file = anchored(&project.root, &path);
+    let file = inside(&project.root, &path)?;
     if let Some(folder) = file.parent() {
         let _ = std::fs::create_dir_all(folder);
     }
