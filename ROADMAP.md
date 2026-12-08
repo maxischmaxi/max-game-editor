@@ -89,7 +89,8 @@ Accepted when two clients and a server show the same map and moving entities.
 
 Game:
 
-- [ ] release 0.1 for the web and Steam: own app id, achievements, complete translations
+- [x] ready for 0.1: achievements for everything the game has, both languages complete (`texts check` is clean), the app id of Steam comes from `MAX_STEAM_APP_ID` when the game is built
+- [ ] open: the game has no app of its own on Steam yet, the builds for the web and Steam were not made, the achievements have to be entered on the Steamworks site
 
 Engine:
 
