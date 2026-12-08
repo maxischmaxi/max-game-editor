@@ -53,6 +53,11 @@ pub struct Editor {
     pub active_map: usize,
     /// Prefab that is edited instead of the active map.
     pub active_prefab: Option<usize>,
+    /// Maps shown next to the open one, by their place in the project. They
+    /// are looked at only, and forgotten when the editor closes.
+    pub shown_maps: BTreeSet<usize>,
+    /// Draws the squares the game streams the scenery of the map in.
+    pub show_cells: bool,
     pub show_colliders: bool,
     /// Whether placed particle emitters play in the viewport.
     pub show_effects: bool,
@@ -522,6 +527,8 @@ impl Editor {
             project,
             active_map: 0,
             active_prefab: None,
+            shown_maps: BTreeSet::new(),
+            show_cells: false,
             nav: Default::default(),
             show_colliders: true,
             show_effects: true,
@@ -881,12 +888,30 @@ impl Editor {
         }
     }
 
+    /// Whether a map can be shown next to the open one: another map of its kind.
+    pub fn fits_beside(&self, index: usize) -> bool {
+        let kind = self.project.maps[self.active_map].def.kind;
+        index != self.active_map
+            && (self.project.maps.get(index)).is_some_and(|map| map.def.kind == kind)
+    }
+
+    /// The maps that are shown next to the open one right now.
+    pub fn maps_beside(&self) -> Vec<usize> {
+        if self.active_prefab.is_some() {
+            return Vec::new();
+        }
+        let shown = self.shown_maps.iter().copied();
+        shown.filter(|index| self.fits_beside(*index)).collect()
+    }
+
     /// Deletes the open map and shows the one before it.
     pub fn delete_map(&mut self) {
         let name = self.project.maps[self.active_map].name.clone();
         match self.project.remove_map(self.active_map) {
             Ok(()) => {
                 self.active_map = self.active_map.saturating_sub(1);
+                // the places of the maps behind it moved
+                self.shown_maps.clear();
                 self.selection = None;
                 self.sync = Sync::Rebuild;
                 self.status = format!("deleted map {name}");

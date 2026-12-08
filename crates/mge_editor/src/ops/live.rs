@@ -182,6 +182,26 @@ pub const OPS: &[OpSpec] = &[
         done!(gizmo_set)
     ),
     live!(
+        "overlay_set",
+        "view",
+        "overlay",
+        "Set what the viewport shows on top",
+        "The stream cells of the open map with the distances it streams at (`cells`), and the \
+         other maps that are shown beside the open one (`beside`, by name, replaces the list). \
+         Maps beside are only looked at, they cannot be selected. Answers with both.",
+        || {
+            object(
+                json!({
+                    "cells": {"type": "boolean"},
+                    "beside": {"type": "array", "items": {"type": "string"}},
+                }),
+                &[],
+            )
+        },
+        true,
+        done!(overlay_set)
+    ),
+    live!(
         "panel_show",
         "view",
         "panel",
@@ -547,6 +567,43 @@ fn workspace_set(ctx: &mut Ctx, args: Value) -> OpResult {
     workspace::remember(&ctx.editor.project.root, wanted);
     Ok(Reply::data(
         json!({"workspace": wanted.label().to_lowercase()}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OverlaySet {
+    cells: Option<bool>,
+    beside: Option<Vec<String>>,
+}
+
+fn overlay_set(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: OverlaySet = parse(args)?;
+    if let Some(names) = args.beside {
+        let mut shown = std::collections::BTreeSet::new();
+        for name in &names {
+            let maps = &ctx.editor.project.maps;
+            let Some(index) = maps.iter().position(|map| &map.name == name) else {
+                return Err(OpError::invalid(format!("no map {name:?}")));
+            };
+            if !ctx.editor.fits_beside(index) {
+                return Err(OpError::invalid(format!(
+                    "{name:?} is the open map or of another kind"
+                )));
+            }
+            shown.insert(index);
+        }
+        ctx.editor.shown_maps = shown;
+    }
+    if let Some(cells) = args.cells {
+        ctx.editor.show_cells = cells;
+    }
+    let maps = &ctx.editor.project.maps;
+    let beside: Vec<&str> = (ctx.editor.maps_beside().into_iter())
+        .map(|index| maps[index].name.as_str())
+        .collect();
+    Ok(Reply::data(
+        json!({"cells": ctx.editor.show_cells, "beside": beside}),
     ))
 }
 

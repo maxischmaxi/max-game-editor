@@ -354,6 +354,8 @@ fn sync_preview(
         Sync::None | Sync::Tiles | Sync::Transforms | Sync::Entities => {}
         Sync::Respawn | Sync::Rebuild => {
             let mut def = editor.map().def.clone();
+            // the editor keeps the scene where the document says
+            def.settings.origin_distance = 0.0;
             // prefabs bring no light of their own
             if editor.active_prefab.is_some() {
                 def.entities.push(preview_light());

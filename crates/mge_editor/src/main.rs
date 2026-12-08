@@ -7,6 +7,7 @@
 mod anim;
 mod anim_graph;
 mod bench;
+mod beside;
 mod browse;
 mod build;
 mod bvh;
@@ -392,6 +393,7 @@ fn main() {
     app.add_plugins(nav::plugin);
     app.add_plugins(path_edit::plugin);
     app.add_plugins(decal_edit::plugin);
+    app.add_plugins(beside::plugin);
     match bench {
         Some(config) => bench::plugin(&mut app, config),
         None => pace::plugin(&mut app),

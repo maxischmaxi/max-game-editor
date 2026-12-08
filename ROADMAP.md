@@ -99,7 +99,8 @@ Engine:
 - [ ] open: the nav mesh of a map stays one asset that is loaded as a whole
 - [x] origin shifting: a map with an origin distance moves the whole scene back by a multiple of 64 when its stream anchor or camera is farther out; physics, nav meshes and agents, follow cameras and particles move along, `WorldOrigin` tells where the scene is and `OriginShifted` when it moved
 - [ ] open: only tested without a window; terrain layers and waves whose size does not divide 64 jump at a shift, the network sends places of the scene, a game that keeps places of its own has to watch `OriginShifted`
-- [ ] editor: additive maps instead of one active map, a view of the cells
+- [x] editor: other maps of the project are shown beside the open one (Map > Show Beside), the stream cells of the open map and its distances are drawn around the focus of the view (View > Show Stream Cells), both also as the operation `overlay_set`; seen in a window
+- [ ] open: only the open map is edited, a map beside cannot be selected and shows its terrain as it was saved
 
 Accepted when the stress map `open_l` is flown through without a loading hitch
 above 16.7 ms and with constant memory.

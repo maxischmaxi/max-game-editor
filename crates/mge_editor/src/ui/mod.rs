@@ -1015,6 +1015,11 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoS
         set_snap(gizmo, &editor.settings, snap);
     }
     ui.checkbox(&mut editor.show_colliders, "Show Colliders");
+    ui.checkbox(&mut editor.show_cells, "Show Stream Cells")
+        .on_hover_text(
+            "The squares of scenery the game spawns and despawns, brighter where a camera \
+             at the focus of the view would hold them, and the terrain distance in orange.",
+        );
     ui.checkbox(&mut editor.show_lod, "Show Detail Levels");
     ui.checkbox(&mut editor.preview_dof, "Preview Depth of Field")
         .on_hover_text("Looks through the lens of the selected camera.");
@@ -1098,6 +1103,26 @@ fn map_menu(ui: &mut egui::Ui, editor: &mut Editor) {
             switch = Some(index);
             ui.close();
         }
+    }
+    let others: Vec<usize> = (0..editor.project.maps.len())
+        .filter(|index| editor.fits_beside(*index))
+        .collect();
+    if editor.active_prefab.is_none() && !others.is_empty() {
+        ui.menu_button("Show Beside", |ui| {
+            for index in others {
+                let mut shown = editor.shown_maps.contains(&index);
+                let map = &editor.project.maps[index];
+                let label = map_label(&map.name, map.dirty);
+                let hint = "Shows the map in the viewport next to the open one. \
+                            It can be looked at, not selected or changed.";
+                if ui.checkbox(&mut shown, label).on_hover_text(hint).changed() {
+                    match shown {
+                        true => editor.shown_maps.insert(index),
+                        false => editor.shown_maps.remove(&index),
+                    };
+                }
+            }
+        });
     }
     ui.separator();
     for (label, kind) in [("New 3D Map", MapKind::D3), ("New 2D Map", MapKind::D2)] {
