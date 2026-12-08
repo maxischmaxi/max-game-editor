@@ -28,8 +28,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use bevy::asset::embedded_asset;
 use bevy::camera::{
-    CameraOutputMode,
-    ImageRenderTarget, RenderTarget, ScalingMode, Viewport, primitives::Aabb,
+    CameraOutputMode, ImageRenderTarget, RenderTarget, ScalingMode, Viewport, primitives::Aabb,
     visibility::RenderLayers,
 };
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
@@ -392,12 +391,14 @@ fn step(
     for (root, bake, mut progress) in &mut bakes {
         if progress.started.elapsed() > PATIENCE {
             fail(&mut commands, root, "baking took too long");
-            commands.entity(root).remove::<Progress>();
+            // whoever hears of the end may take the entity away at once
+            commands.entity(root).try_remove::<Progress>();
             continue;
         }
         if bake.parts.is_empty() {
             fail(&mut commands, root, "there is no model to bake");
-            commands.entity(root).remove::<Progress>();
+            // whoever hears of the end may take the entity away at once
+            commands.entity(root).try_remove::<Progress>();
             continue;
         }
         let scenes = bake
@@ -468,7 +469,8 @@ fn step(
                 .collect();
             if meshes.is_empty() {
                 fail(&mut commands, root, "the model has nothing to draw");
-                commands.entity(root).remove::<Progress>();
+                // whoever hears of the end may take the entity away at once
+                commands.entity(root).try_remove::<Progress>();
                 continue;
             }
             let (mut min, mut max) = (Vec3::MAX, Vec3::MIN);
@@ -658,8 +660,7 @@ fn step(
             if stage.pictures.iter().any(Option::is_none) {
                 continue;
             }
-            let pictures: Vec<Vec<u8>> =
-                stage.pictures.iter_mut().flat_map(Option::take).collect();
+            let pictures: Vec<Vec<u8>> = stage.pictures.iter_mut().flat_map(Option::take).collect();
             let (cards, size, recipe) = (stage.cards.clone(), stage.size, bake.recipe);
             stage.building = Some(crate::jobs::Job::quiet("impostor", move |_| {
                 Ok(build(&cards, size, &pictures, &recipe))
@@ -670,14 +671,17 @@ fn step(
             continue;
         };
         stage.building = None;
-        match built.unwrap_or(Err(Flaw::Broken("the picture of the model could not be saved"))) {
+        match built.unwrap_or(Err(Flaw::Broken(
+            "the picture of the model could not be saved",
+        ))) {
             Ok(file) => {
                 commands.trigger(Baked {
                     entity: root,
                     radius: stage.radius,
                     file: Ok(file),
                 });
-                commands.entity(root).remove::<Progress>();
+                // whoever hears of the end may take the entity away at once
+                commands.entity(root).try_remove::<Progress>();
             }
             // shaders may still be compiling, the pictures are taken again
             Err(Flaw::Empty) => {
@@ -687,7 +691,8 @@ fn step(
             }
             Err(Flaw::Broken(error)) => {
                 fail(&mut commands, root, error);
-                commands.entity(root).remove::<Progress>();
+                // whoever hears of the end may take the entity away at once
+                commands.entity(root).try_remove::<Progress>();
             }
         }
     }
@@ -1292,7 +1297,10 @@ mod tests {
             data.extend([9; 4]);
         }
         let pixels = rows(&data, 2, 2).unwrap_or_default();
-        assert_eq!(pixels, [0, 1, 2, 255, 0, 4, 5, 255, 1, 1, 2, 255, 1, 4, 5, 255]);
+        assert_eq!(
+            pixels,
+            [0, 1, 2, 255, 0, 4, 5, 255, 1, 1, 2, 255, 1, 4, 5, 255]
+        );
         // rows without padding come out as they are
         assert_eq!(rows(&pixels, 2, 2).unwrap_or_default(), pixels);
     }

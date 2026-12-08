@@ -172,8 +172,14 @@ pub fn plugin(app: &mut App) {
     );
 }
 
-/// Takes the baked mesh: writes its file and notes it in the map.
 fn finish(mut editor: ResMut<Editor>) {
+    if editor.nav.baking() {
+        finish_bake(&mut editor);
+    }
+}
+
+/// Takes the baked mesh once it is there: writes its file and notes it in the map.
+pub fn finish_bake(editor: &mut Editor) {
     let Some(result) = editor
         .nav
         .baking

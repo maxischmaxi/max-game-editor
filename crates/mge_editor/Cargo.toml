@@ -36,6 +36,13 @@ ron.workspace = true
 miniz_oxide.workspace = true
 rerecast.workspace = true
 intel_tex_2 = "0.5"
+rmcp = { version = "3.12.1", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "io-std", "net", "time", "macros"] }
+tokio-util = "0.7"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+getrandom = "0.4"
 
 [features]
 # spans of every system for a profiler, see tools/bench.sh

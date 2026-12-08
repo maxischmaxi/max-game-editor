@@ -1,0 +1,1321 @@
+//! Prefabs in a map, what a map is set to, its terrain and its tiles.
+
+use bevy::math::Vec3Swizzles;
+use std::path::PathBuf;
+
+use bevy::math::{IVec2, Vec2, Vec3};
+use mge_format::{
+    ComponentDef, EntityId, MapKind, NavSettingsDef, SeaDef, SkyDef, TerrainDef, TerrainLayerDef,
+};
+use mge_runtime::terrain::{
+    brush::{self, Brush, BrushEdit},
+    noise::Rng,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{
+    Ctx, OpError, OpResult, OpSpec, Reply, doc_edit, doc_property, done, object, open_for_edit,
+    parse, patched,
+};
+use crate::{
+    history::Edit,
+    state::Editor,
+    terraform::{Heightmap, apply_heightmap, to_heightmap},
+};
+
+/// Seconds of a stroke one step of a brush stands for, as in the viewport.
+const BRUSH_STEP: f32 = 1.0 / 30.0;
+/// Most steps of a brush one call takes.
+const MOST_STEPS: usize = 20_000;
+/// Most tiles one call paints.
+const MOST_CELLS: usize = 100_000;
+
+const fn op(
+    name: &'static str,
+    group: &'static str,
+    verb: &'static str,
+    title: &'static str,
+    description: &'static str,
+    input_schema: fn() -> Value,
+    destructive: bool,
+    run: fn(&mut Ctx, Value) -> super::Outcome,
+) -> OpSpec {
+    OpSpec {
+        name,
+        group,
+        verb,
+        title,
+        description,
+        input_schema,
+        live_only: false,
+        read_only: false,
+        destructive,
+        run,
+    }
+}
+
+pub const OPS: &[OpSpec] = &[
+    op(
+        "prefab_place",
+        "prefab",
+        "place",
+        "Place a prefab",
+        "Adds an instance of a prefab to a map or to another prefab. Answers with the id of \
+         the new entity.",
+        || {
+            object(
+                json!({
+                    "doc": doc_property(),
+                    "prefab": {"type": "string", "description": "Name of the prefab."},
+                    "name": {"type": "string", "description": "Name of the entity, default: the name of the prefab."},
+                    "parent": {"type": ["integer", "null"], "description": "Id of the entity it hangs under."},
+                    "translation": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "minItems": 3,
+                        "maxItems": 3,
+                        "description": "Where it stands, x,y,z.",
+                    },
+                }),
+                &["prefab"],
+            )
+        },
+        false,
+        done!(prefab_place),
+    ),
+    op(
+        "prefab_make",
+        "prefab",
+        "make",
+        "Turn an entity into a prefab",
+        "Moves an entity with everything below it into a new prefab and leaves an instance \
+         of it in its place.",
+        || {
+            object(
+                json!({
+                    "doc": doc_property(),
+                    "id": {"type": "integer", "description": "Id of the entity."},
+                }),
+                &["id"],
+            )
+        },
+        false,
+        done!(prefab_make),
+    ),
+    op(
+        "map_create",
+        "map",
+        "create",
+        "Create a map",
+        "Adds a map to the project. The same as doc_create with kind map.",
+        || {
+            object(
+                json!({
+                    "name": {"type": "string", "description": "Name of the map, default: map_N."},
+                    "map_kind": {"type": "string", "enum": ["D3", "D2"], "description": "Default: D3."},
+                }),
+                &[],
+            )
+        },
+        false,
+        done!(map_create),
+    ),
+    op(
+        "map_delete",
+        "map",
+        "delete",
+        "Delete a map",
+        "Deletes a map with its file. The last map of a project stays.",
+        || {
+            object(
+                json!({"name": {"type": "string", "description": "Name of the map."}}),
+                &["name"],
+            )
+        },
+        true,
+        done!(map_delete),
+    ),
+    op(
+        "map_settings_set",
+        "map",
+        "set",
+        "Change the settings of a map",
+        "Changes the settings, the sea, the navigation settings or the sky of a map. Each \
+         argument is a json merge patch on what doc_get shows under that name, so only what \
+         it names changes. null for sea or sky takes them away, a patch on a missing sea or \
+         sky starts from the default one. One step of undo.",
+        || {
+            object(
+                json!({
+                    "doc": doc_property(),
+                    "settings": {"type": "object", "description": "clear_color, ambient_color, ambient_brightness, gravity, streaming."},
+                    "sea": {"type": ["object", "null"], "description": "The sea, null removes it."},
+                    "nav": {"type": "object", "description": "How the navigation mesh is baked."},
+                    "sky": {"type": ["object", "null"], "description": "The sky, null removes it. Maps in 3d only."},
+                }),
+                &[],
+            )
+        },
+        false,
+        done!(map_settings_set),
+    ),
+    op(
+        "terrain_create",
+        "terrain",
+        "create",
+        "Give a map a terrain",
+        "Adds a flat terrain of four tiles around the origin to a map in 3d that has none.",
+        || {
+            object(
+                json!({
+                    "doc": doc_property(),
+                    "tile_size": {"type": "number", "description": "Edge of a tile in world units, default 64."},
+                    "cells": {"type": "integer", "description": "Cells along one edge of a tile, default 64."},
+                }),
+                &[],
+            )
+        },
+        false,
+        done!(terrain_create),
+    ),
+    op(
+        "terrain_remove",
+        "terrain",
+        "remove",
+        "Take the terrain away",
+        "Removes the terrain of a map with its tiles. Undo brings it back.",
+        || object(json!({"doc": doc_property()}), &[]),
+        true,
+        done!(terrain_remove),
+    ),
+    op(
+        "terrain_layer",
+        "terrain",
+        "layer",
+        "Add, change or remove a material layer",
+        "The layers the terrain is painted with. add appends one, update changes the one at \
+         index, remove takes it away together with what was painted with it.",
+        || {
+            object(
+                json!({
+                    "doc": doc_property(),
+                    "action": {"type": "string", "enum": ["add", "update", "remove"]},
+                    "index": {"type": "integer", "description": "Place of the layer, for update and remove."},
+                    "name": {"type": "string"},
+                    "material": {"type": ["string", "null"], "description": "Path of a material file, as doc_list shows it."},
+                    "size": {"type": "number", "description": "World units one repeat of the textures covers."},
+                }),
+                &["action"],
+            )
+        },
+        false,
+        done!(terrain_layer),
+    ),
+    op(
+        "terrain_edit",
+        "terrain",
+        "edit",
+        "Work on the terrain with a brush",
+        "Holds a brush on each of the points in turn, as a stroke in the viewport would. \
+         One step of undo. raise and lower move the surface by about strength * seconds * \
+         30 units in the middle of the brush, flatten pulls it to height, smooth, noise and \
+         erode shape it, paint and erase work on a material layer, hole cuts cells out and \
+         fill closes them, ramp blends a straight slope from the first point to the second \
+         (points as x,y,z there). Raising, flattening, noise and ramps grow the terrain \
+         where there is none yet.",
+        || {
+            object(
+                json!({
+                    "doc": doc_property(),
+                    "tool": {
+                        "type": "string",
+                        "enum": ["raise", "lower", "smooth", "flatten", "noise", "erode", "paint", "erase", "hole", "fill", "ramp"],
+                    },
+                    "points": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 3},
+                        "description": "Centers of the brush as [x, z], for a ramp two points as [x, y, z].",
+                    },
+                    "radius": {"type": "number", "description": "Default 8."},
+                    "strength": {"type": "number", "description": "0 to 1, default 0.5."},
+                    "hardness": {"type": "number", "description": "Part of the radius with full strength, default 0.3."},
+                    "seconds": {"type": "number", "description": "How long the brush stays on each point, default 1."},
+                    "height": {"type": "number", "description": "For flatten."},
+                    "layer": {"type": "integer", "description": "For paint and erase: place of the layer."},
+                    "scale": {"type": "number", "description": "For noise: size of its features, default 16."},
+                    "seed": {"type": "integer", "description": "For noise."},
+                    "talus": {"type": "number", "description": "For erode: slopes steeper than this slide, in radians, default 0.6."},
+                }),
+                &["tool", "points"],
+            )
+        },
+        false,
+        done!(terrain_edit),
+    ),
+    op(
+        "heightmap_import",
+        "terrain",
+        "import",
+        "Read the heights from a picture",
+        "Stretches a heightmap (png, r16 or raw) over the tiles the terrain has. Black \
+         becomes the height low, white the height high. One step of undo.",
+        || {
+            object(
+                json!({
+                    "doc": doc_property(),
+                    "path": {"type": "string", "description": "The file, absolute or from the project folder."},
+                    "low": {"type": "number", "description": "Default 0."},
+                    "high": {"type": "number", "description": "Default 100."},
+                }),
+                &["path"],
+            )
+        },
+        false,
+        done!(heightmap_import),
+    ),
+    OpSpec {
+        read_only: true,
+        ..op(
+            "heightmap_export",
+            "terrain",
+            "export",
+            "Write the heights as a picture",
+            "Writes the heights of the terrain as a heightmap (png, r16 or raw by the \
+             ending, png without one) and answers with the heights black and white stand \
+             for.",
+            || {
+                object(
+                    json!({
+                        "doc": doc_property(),
+                        "path": {"type": "string", "description": "The file, absolute or from the project folder."},
+                    }),
+                    &["path"],
+                )
+            },
+            false,
+            done!(heightmap_export),
+        )
+    },
+    op(
+        "tiles_paint",
+        "tiles",
+        "paint",
+        "Set tiles of a tilemap layer",
+        "Sets cells of the tilemap layer an entity carries. One step of undo. Tile 0 \
+         clears a cell.",
+        || {
+            object(
+                json!({
+                    "doc": doc_property(),
+                    "id": {"type": "integer", "description": "Id of the entity with the tilemap layer."},
+                    "cells": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {"type": "array", "items": {"type": "integer"}, "minItems": 3, "maxItems": 3},
+                        "description": "Each as [x, y, tile].",
+                    },
+                    "rect": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "minItems": 5,
+                        "maxItems": 5,
+                        "description": "Fills a rectangle: [x, y, width, height, tile].",
+                    },
+                }),
+                &["id"],
+            )
+        },
+        false,
+        done!(tiles_paint),
+    ),
+];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Place {
+    doc: Option<String>,
+    prefab: String,
+    name: Option<String>,
+    parent: Option<u64>,
+    translation: Option<[f32; 3]>,
+}
+
+fn prefab_place(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: Place = parse(args)?;
+    let editor = &mut *ctx.editor;
+    let doc = open_for_edit(editor, args.doc.as_deref())?;
+    let prefab = editor
+        .project
+        .prefabs
+        .iter()
+        .find(|prefab| prefab.name == args.prefab);
+    let Some(prefab) = prefab else {
+        return Err(OpError::not_found(format!(
+            "there is no prefab called {}",
+            args.prefab
+        )));
+    };
+    if doc == format!("prefab:{}", args.prefab) {
+        return Err(OpError::invalid("a prefab cannot hold itself"));
+    }
+    let instance = ComponentDef::PrefabInstance(mge_format::PrefabInstanceDef {
+        prefab: prefab.path.clone(),
+        overrides: Vec::new(),
+    });
+    let parent = args.parent.map(EntityId);
+    if let Some(parent) = parent
+        && editor.entity(parent).is_none()
+    {
+        return Err(OpError::not_found(format!(
+            "{doc} has no entity {}",
+            parent.0
+        )));
+    }
+    let name = args.name.unwrap_or_else(|| args.prefab.clone());
+    let id = ctx.grouped(|editor| {
+        let id = editor.add_entity(&name, parent, vec![instance]);
+        if let Some(translation) = args.translation
+            && let Some(mut entity) = editor.entity(id).cloned()
+        {
+            entity.transform.translation = Vec3::from(translation);
+            editor.set_entity(entity, false);
+        }
+        id
+    });
+    Ok(Reply::said(
+        format!("placed {} in {doc} as entity {}", args.prefab, id.0),
+        json!({"doc": doc, "id": id.0}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OneEntity {
+    doc: Option<String>,
+    id: u64,
+}
+
+fn prefab_make(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: OneEntity = parse(args)?;
+    let editor = &mut *ctx.editor;
+    let doc = open_for_edit(editor, args.doc.as_deref())?;
+    let id = EntityId(args.id);
+    if editor.entity(id).is_none() {
+        return Err(OpError::not_found(format!("{doc} has no entity {}", id.0)));
+    }
+    let before = editor.project.prefabs.len();
+    doc_edit::reported(editor, |editor| editor.make_prefab(id))?;
+    if editor.project.prefabs.len() == before {
+        return Err(OpError::failed("no prefab was made"));
+    }
+    let prefab = editor
+        .project
+        .prefabs
+        .last()
+        .map(|prefab| prefab.name.clone())
+        .unwrap_or_default();
+    Ok(Reply::said(
+        format!("made prefab {prefab} from entity {} of {doc}", id.0),
+        json!({"doc": doc, "prefab": prefab, "instance": editor.selection.map(|id| id.0)}),
+    ))
+}
+
+fn map_create(ctx: &mut Ctx, args: Value) -> OpResult {
+    let mut args = match args {
+        Value::Object(fields) => fields,
+        Value::Null => serde_json::Map::new(),
+        _ => return Err(OpError::invalid("the arguments are an object")),
+    };
+    if args
+        .keys()
+        .any(|key| !matches!(key.as_str(), "name" | "map_kind"))
+    {
+        return Err(OpError::invalid("a map takes a name and a map_kind"));
+    }
+    args.insert("kind".to_owned(), json!("map"));
+    doc_edit::create(ctx, Value::Object(args))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Named {
+    name: String,
+}
+
+fn map_delete(ctx: &mut Ctx, args: Value) -> OpResult {
+    let Named { name } = parse(args)?;
+    doc_edit::delete(ctx, json!({"kind": "map", "name": name}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MapSet {
+    doc: Option<String>,
+    settings: Option<Value>,
+    // null takes it away, so "not given" and null have to stay apart
+    #[serde(default, deserialize_with = "given")]
+    sea: Option<Value>,
+    nav: Option<Value>,
+    #[serde(default, deserialize_with = "given")]
+    sky: Option<Value>,
+}
+
+/// Keeps a null that was written apart from a field that was left out.
+fn given<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(from).map(Some)
+}
+
+fn map_settings_set(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: MapSet = parse(args)?;
+    let editor = &mut *ctx.editor;
+    let doc = open_for_edit(editor, args.doc.as_deref())?;
+    if args.settings.is_none() && args.sea.is_none() && args.nav.is_none() && args.sky.is_none() {
+        return Err(OpError::invalid("name settings, sea, nav or sky"));
+    }
+    // everything is checked before anything changes
+    let def = &editor.map().def;
+    let settings = match &args.settings {
+        Some(patch) => Some(patched(&def.settings, patch, "the settings")?),
+        None => None,
+    };
+    let sea: Option<Option<SeaDef>> = match &args.sea {
+        Some(Value::Null) => Some(None),
+        Some(patch) => {
+            let base = def.sea.clone().unwrap_or_default();
+            Some(Some(patched(&base, patch, "the sea")?))
+        }
+        None => None,
+    };
+    let nav: Option<NavSettingsDef> = match &args.nav {
+        Some(patch) => Some(patched(&def.nav, patch, "the navigation settings")?),
+        None => None,
+    };
+    let sky: Option<Option<SkyDef>> = match &args.sky {
+        Some(Value::Null) => Some(None),
+        Some(patch) => {
+            if !editor.sky_allowed() {
+                return Err(OpError::invalid("only a map in 3d has a sky"));
+            }
+            let base = editor.sky().cloned().unwrap_or_default();
+            Some(Some(patched(&base, patch, "the sky")?))
+        }
+        None => None,
+    };
+    let mut changed = Vec::new();
+    ctx.grouped(|editor| {
+        let revision = |editor: &Editor| editor.map().revision();
+        let mut step =
+            |editor: &mut Editor, what: &'static str, run: &mut dyn FnMut(&mut Editor)| {
+                let before = revision(editor);
+                run(editor);
+                if revision(editor) != before {
+                    changed.push(what);
+                }
+            };
+        if let Some(settings) = settings {
+            step(editor, "settings", &mut |editor| {
+                editor.set_settings(settings)
+            });
+        }
+        if let Some(sea) = sea {
+            let mut sea = Some(sea);
+            step(editor, "sea", &mut |editor| {
+                editor.set_sea(sea.take().flatten(), false)
+            });
+        }
+        if let Some(nav) = nav {
+            let mut nav = Some(nav);
+            step(editor, "nav", &mut |editor| {
+                if let Some(nav) = nav.take() {
+                    editor.set_nav(nav);
+                }
+            });
+        }
+        if let Some(sky) = sky {
+            let mut sky = Some(sky);
+            step(editor, "sky", &mut |editor| match sky.take().flatten() {
+                // a new sky takes over a sun that is already placed
+                Some(sky) if editor.sky().is_none() => editor.create_sky(sky),
+                after => editor.set_sky(after, false),
+            });
+        }
+    });
+    let text = match changed.is_empty() {
+        true => format!("{doc} already was like that"),
+        false => format!("changed {} of {doc}", changed.join(", ")),
+    };
+    Ok(Reply::said(text, json!({"doc": doc, "changed": changed})))
+}
+
+/// The open map has to be one a terrain fits in.
+fn terrain_map(editor: &mut Editor, doc: Option<&str>) -> Result<String, OpError> {
+    let doc = open_for_edit(editor, doc)?;
+    if !editor.terrain_allowed() {
+        let why = match editor.map().def.kind {
+            MapKind::D2 => "a map in 2d has no terrain",
+            MapKind::D3 => "a prefab has no terrain",
+        };
+        return Err(OpError::invalid(why));
+    }
+    Ok(doc)
+}
+
+/// The open map has to have a terrain.
+fn with_terrain(editor: &mut Editor, doc: Option<&str>) -> Result<(String, TerrainDef), OpError> {
+    let doc = terrain_map(editor, doc)?;
+    match editor.terrain().cloned() {
+        Some(terrain) => Ok((doc, terrain)),
+        None => Err(OpError::not_found(format!(
+            "{doc} has no terrain, terrain_create makes one"
+        ))),
+    }
+}
+
+fn about(editor: &Editor, doc: &str) -> Value {
+    let field = editor.field();
+    let terrain = editor.terrain();
+    json!({
+        "doc": doc,
+        "tiles": field.coords().iter().map(|coord| [coord.x, coord.y]).collect::<Vec<_>>(),
+        "tile_size": terrain.map(|terrain| terrain.tile_size),
+        "cells": terrain.map(|terrain| terrain.cells),
+        "layers": terrain.map(|terrain| terrain.layers.iter().map(|layer| layer.name.clone()).collect::<Vec<_>>()),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewTerrain {
+    doc: Option<String>,
+    tile_size: Option<f32>,
+    cells: Option<u32>,
+}
+
+fn terrain_create(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: NewTerrain = parse(args)?;
+    let editor = &mut *ctx.editor;
+    let doc = terrain_map(editor, args.doc.as_deref())?;
+    if editor.terrain().is_some() {
+        return Err(OpError::failed(format!("{doc} already has a terrain")));
+    }
+    let mut def = TerrainDef::default();
+    if let Some(tile_size) = args.tile_size {
+        if !(1.0..=4096.0).contains(&tile_size) {
+            return Err(OpError::invalid("tile_size is between 1 and 4096"));
+        }
+        def.tile_size = tile_size;
+    }
+    if let Some(cells) = args.cells {
+        if !(2..=512).contains(&cells) {
+            return Err(OpError::invalid("cells is between 2 and 512"));
+        }
+        def.cells = cells;
+    }
+    editor.create_terrain(def);
+    if editor.terrain().is_none() {
+        return Err(OpError::failed("the terrain could not be made"));
+    }
+    Ok(Reply::said(
+        format!("{doc} has a terrain now"),
+        about(editor, &doc),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OnlyDoc {
+    doc: Option<String>,
+}
+
+fn terrain_remove(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: OnlyDoc = parse(args)?;
+    let editor = &mut *ctx.editor;
+    let (doc, _) = with_terrain(editor, args.doc.as_deref())?;
+    editor.remove_terrain();
+    Ok(Reply::said(
+        format!("took the terrain of {doc} away"),
+        json!({"doc": doc}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Layer {
+    doc: Option<String>,
+    action: String,
+    index: Option<usize>,
+    name: Option<String>,
+    #[serde(default, deserialize_with = "given")]
+    material: Option<Value>,
+    size: Option<f32>,
+}
+
+fn terrain_layer(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: Layer = parse(args)?;
+    let editor = &mut *ctx.editor;
+    let (doc, mut terrain) = with_terrain(editor, args.doc.as_deref())?;
+    let material = match &args.material {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(path)) => {
+            if !editor
+                .project
+                .materials
+                .iter()
+                .any(|material| material.path.as_str() == path)
+            {
+                return Err(OpError::not_found(format!(
+                    "there is no material at {path}"
+                )));
+            }
+            Some(Some(mge_format::AssetRef::new(path.clone())))
+        }
+        Some(_) => {
+            return Err(OpError::invalid(
+                "material is the path of a material or null",
+            ));
+        }
+    };
+    if let Some(size) = args.size
+        && size <= 0.0
+    {
+        return Err(OpError::invalid("size is more than 0"));
+    }
+    let place = |count: usize| match args.index {
+        Some(index) if index < count => Ok(index),
+        Some(index) => Err(OpError::not_found(format!(
+            "the terrain has {count} layers, none at {index}"
+        ))),
+        None => Err(OpError::invalid("index says which layer")),
+    };
+    let fill = |layer: &mut TerrainLayerDef| {
+        if let Some(name) = &args.name {
+            layer.name = name.clone();
+        }
+        if let Some(material) = &material {
+            layer.material = material.clone();
+        }
+        if let Some(size) = args.size {
+            layer.size = size;
+        }
+    };
+    let index = match args.action.as_str() {
+        "add" => {
+            if terrain.layers.len() >= mge_format::MAX_TERRAIN_LAYERS {
+                return Err(OpError::failed(format!(
+                    "a terrain has at most {} layers",
+                    mge_format::MAX_TERRAIN_LAYERS
+                )));
+            }
+            let mut layer = TerrainLayerDef {
+                name: format!("layer_{}", terrain.layers.len() + 1),
+                ..Default::default()
+            };
+            fill(&mut layer);
+            terrain.layers.push(layer);
+            editor.set_terrain(terrain, false);
+            editor
+                .terrain()
+                .map_or(0, |terrain| terrain.layers.len() - 1)
+        }
+        "update" => {
+            let index = place(terrain.layers.len())?;
+            fill(&mut terrain.layers[index]);
+            editor.set_terrain(terrain, false);
+            index
+        }
+        "remove" => {
+            let index = place(terrain.layers.len())?;
+            editor.remove_terrain_layer(index);
+            index
+        }
+        other => {
+            return Err(OpError::invalid(format!(
+                "{other:?} is no action, there is add, update and remove"
+            )));
+        }
+    };
+    let mut answer = about(editor, &doc);
+    answer["index"] = json!(index);
+    Ok(Reply::said(
+        format!(
+            "{} layer {index} of the terrain of {doc}",
+            match args.action.as_str() {
+                "add" => "added",
+                "update" => "changed",
+                _ => "removed",
+            }
+        ),
+        answer,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stroke {
+    doc: Option<String>,
+    tool: String,
+    points: Vec<Vec<f32>>,
+    radius: Option<f32>,
+    strength: Option<f32>,
+    hardness: Option<f32>,
+    seconds: Option<f32>,
+    height: Option<f32>,
+    layer: Option<u8>,
+    scale: Option<f32>,
+    seed: Option<u32>,
+    talus: Option<f32>,
+}
+
+fn terrain_edit(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: Stroke = parse(args)?;
+    let editor = &mut *ctx.editor;
+    let (doc, terrain) = with_terrain(editor, args.doc.as_deref())?;
+    let default = Brush::default();
+    let brush = Brush {
+        radius: args.radius.unwrap_or(default.radius),
+        strength: args.strength.unwrap_or(default.strength),
+        hardness: args.hardness.unwrap_or(default.hardness),
+    };
+    if !(0.01..=2000.0).contains(&brush.radius) {
+        return Err(OpError::invalid("radius is between 0.01 and 2000"));
+    }
+    if !(0.0..=1.0).contains(&brush.strength) || !(0.0..=1.0).contains(&brush.hardness) {
+        return Err(OpError::invalid(
+            "strength and hardness are between 0 and 1",
+        ));
+    }
+    let seconds = args.seconds.unwrap_or(1.0);
+    if !(0.0..=600.0).contains(&seconds) {
+        return Err(OpError::invalid("seconds is between 0 and 600"));
+    }
+    let layer = || match args.layer {
+        Some(layer) if usize::from(layer) < terrain.layers.len() => Ok(layer),
+        Some(layer) => Err(OpError::not_found(format!(
+            "the terrain has {} layers, none at {layer}",
+            terrain.layers.len()
+        ))),
+        None => Err(OpError::invalid("layer says which one")),
+    };
+    let tool = args.tool.as_str();
+    if tool == "ramp" {
+        let [from, to] = args.points.as_slice() else {
+            return Err(OpError::invalid("a ramp has two points"));
+        };
+        let (&[fx, fy, fz], &[tx, ty, tz]) = (from.as_slice(), to.as_slice()) else {
+            return Err(OpError::invalid("the points of a ramp are [x, y, z]"));
+        };
+        let (from, to) = (Vec3::new(fx, fy, fz), Vec3::new(tx, ty, tz));
+        editor.edit_terrain(|field| {
+            field.ensure_under(from.xz(), brush.radius);
+            field.ensure_under(to.xz(), brush.radius);
+            brush::ramp(field, brush, from, to);
+        });
+        return Ok(Reply::said(
+            format!("blended a ramp into the terrain of {doc}"),
+            about(editor, &doc),
+        ));
+    }
+    let (edit, grows) = match tool {
+        "raise" => (BrushEdit::Raise { direction: 1.0 }, true),
+        "lower" => (BrushEdit::Raise { direction: -1.0 }, true),
+        "smooth" => (BrushEdit::Smooth, false),
+        "flatten" => {
+            let height = args
+                .height
+                .ok_or_else(|| OpError::invalid("flatten needs a height"))?;
+            (BrushEdit::Flatten { height }, true)
+        }
+        "noise" => {
+            let scale = args.scale.unwrap_or(16.0);
+            if scale <= 0.0 {
+                return Err(OpError::invalid("scale is more than 0"));
+            }
+            (
+                BrushEdit::Noise {
+                    scale,
+                    seed: args.seed.unwrap_or(1),
+                },
+                true,
+            )
+        }
+        "erode" => (
+            BrushEdit::Erode {
+                talus: args.talus.unwrap_or(0.6),
+            },
+            false,
+        ),
+        "paint" => (
+            BrushEdit::Paint {
+                layer: layer()?,
+                erase: false,
+            },
+            false,
+        ),
+        "erase" => (
+            BrushEdit::Paint {
+                layer: layer()?,
+                erase: true,
+            },
+            false,
+        ),
+        "hole" => (BrushEdit::Hole { open: true }, false),
+        "fill" => (BrushEdit::Hole { open: false }, false),
+        other => {
+            return Err(OpError::invalid(format!(
+                "{other:?} is no tool of the terrain"
+            )));
+        }
+    };
+    let mut centers = Vec::with_capacity(args.points.len());
+    for point in &args.points {
+        match *point.as_slice() {
+            [x, z] => centers.push(Vec2::new(x, z)),
+            // the height of a point does not matter to a brush
+            [x, _, z] => centers.push(Vec2::new(x, z)),
+            _ => return Err(OpError::invalid("a point is [x, z]")),
+        }
+    }
+    let steps = ((seconds / BRUSH_STEP).ceil() as usize).max(1);
+    if steps * centers.len() > MOST_STEPS {
+        return Err(OpError::invalid(format!(
+            "that is {} steps of the brush, one call takes {MOST_STEPS}: fewer points or seconds",
+            steps * centers.len()
+        )));
+    }
+    let dt = seconds / steps as f32;
+    let mut rng = Rng(u64::from(args.seed.unwrap_or(1)).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    editor.edit_terrain(|field| {
+        for center in &centers {
+            if grows {
+                field.ensure_under(*center, brush.radius);
+            }
+            for _ in 0..steps {
+                brush::apply(field, edit, brush, *center, dt, &mut rng);
+            }
+        }
+    });
+    let heights: Vec<Value> = centers
+        .iter()
+        .take(64)
+        .map(|center| json!(editor.field().height_at(*center)))
+        .collect();
+    let mut answer = about(editor, &doc);
+    answer["heights"] = json!(heights);
+    Ok(Reply::said(
+        format!("{tool} on {} points of the terrain of {doc}", centers.len()),
+        answer,
+    ))
+}
+
+/// A file an agent names, from the project folder unless it is absolute.
+pub fn file(editor: &Editor, path: &str) -> PathBuf {
+    let path = PathBuf::from(path);
+    match path.is_absolute() {
+        true => path,
+        false => editor.project.root.join(path),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HeightsIn {
+    doc: Option<String>,
+    path: String,
+    low: Option<f32>,
+    high: Option<f32>,
+}
+
+fn heightmap_import(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: HeightsIn = parse(args)?;
+    let editor = &mut *ctx.editor;
+    let (doc, _) = with_terrain(editor, args.doc.as_deref())?;
+    if editor.field().is_empty() {
+        return Err(OpError::failed("the terrain has no tiles"));
+    }
+    let (low, high) = (args.low.unwrap_or(0.0), args.high.unwrap_or(100.0));
+    let path = file(editor, &args.path);
+    let map = Heightmap::read(&path)
+        .map_err(|error| OpError::failed(format!("{}: {error}", path.display())))?;
+    editor.edit_terrain(|field| apply_heightmap(field, &map, low, high));
+    Ok(Reply::said(
+        format!("read the heights of {doc} from {}", path.display()),
+        json!({"doc": doc, "low": low, "high": high}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HeightsOut {
+    doc: Option<String>,
+    path: String,
+}
+
+fn heightmap_export(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: HeightsOut = parse(args)?;
+    let editor = &mut *ctx.editor;
+    let (doc, _) = with_terrain(editor, args.doc.as_deref())?;
+    let mut path = file(editor, &args.path);
+    if path.extension().is_none() {
+        // without an ending the kind of picture is unknown
+        path.set_extension("png");
+    }
+    let Some((map, low, high)) = to_heightmap(editor.field()) else {
+        return Err(OpError::failed("the terrain has no tiles"));
+    };
+    if let Some(folder) = path.parent() {
+        let _ = std::fs::create_dir_all(folder);
+    }
+    map.write(&path)
+        .map_err(|error| OpError::failed(format!("{}: {error}", path.display())))?;
+    Ok(Reply::said(
+        format!(
+            "wrote the heights of {doc} to {}, black is {low} and white {high}",
+            path.display()
+        ),
+        json!({"doc": doc, "path": path, "low": low, "high": high}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Tiles {
+    doc: Option<String>,
+    id: u64,
+    #[serde(default)]
+    cells: Vec<[i64; 3]>,
+    rect: Option<[i64; 5]>,
+}
+
+fn tiles_paint(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: Tiles = parse(args)?;
+    let editor = &mut *ctx.editor;
+    let doc = open_for_edit(editor, args.doc.as_deref())?;
+    let id = EntityId(args.id);
+    let Some(entity) = editor.entity(id) else {
+        return Err(OpError::not_found(format!("{doc} has no entity {}", id.0)));
+    };
+    let layer = entity
+        .components
+        .iter()
+        .find_map(|component| match component {
+            ComponentDef::TilemapLayer(layer) => Some(layer),
+            _ => None,
+        });
+    let Some(layer) = layer.filter(|layer| layer.chunk_size > 0) else {
+        return Err(OpError::invalid(format!(
+            "entity {} carries no tilemap layer",
+            id.0
+        )));
+    };
+    let mut wanted = args.cells.clone();
+    if let Some([x, y, width, height, tile]) = args.rect {
+        if width < 0 || height < 0 || width.saturating_mul(height) > MOST_CELLS as i64 {
+            return Err(OpError::invalid(format!(
+                "a rectangle has up to {MOST_CELLS} cells"
+            )));
+        }
+        for row in 0..height {
+            for column in 0..width {
+                wanted.push([x + column, y + row, tile]);
+            }
+        }
+    }
+    if wanted.is_empty() {
+        return Err(OpError::invalid("name cells or a rect"));
+    }
+    if wanted.len() > MOST_CELLS {
+        return Err(OpError::invalid(format!(
+            "one call paints up to {MOST_CELLS} cells"
+        )));
+    }
+    // the last word on a cell counts, and only cells that change are kept
+    let mut last = std::collections::BTreeMap::new();
+    for [x, y, tile] in wanted {
+        let (Ok(x), Ok(y), Ok(tile)) = (i32::try_from(x), i32::try_from(y), u16::try_from(tile))
+        else {
+            return Err(OpError::invalid(format!(
+                "[{x}, {y}, {tile}] is no cell and tile"
+            )));
+        };
+        last.insert((x, y), tile);
+    }
+    let cells: Vec<(IVec2, u16, u16)> = last
+        .into_iter()
+        .filter_map(|((x, y), tile)| {
+            let cell = IVec2::new(x, y);
+            let before = layer.tile(cell);
+            (before != tile).then_some((cell, before, tile))
+        })
+        .collect();
+    let count = cells.len();
+    if count > 0 {
+        editor.apply(Edit::Tiles { entity: id, cells }, false);
+    }
+    Ok(Reply::said(
+        format!("set {count} tiles of entity {} in {doc}", id.0),
+        json!({"doc": doc, "id": id.0, "changed": count}),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::ops::{
+        OpError,
+        tests::{editor, run},
+    };
+
+    #[test]
+    fn a_map_is_set_with_patches() {
+        let (mut editor, root) = editor("map_set");
+        let main = editor.project.maps[0].name.clone();
+        let before = run(
+            &mut editor,
+            "doc_get",
+            json!({"kind": "map", "name": main, "pointer": "/settings"}),
+        );
+        let before = before.unwrap().structured;
+        let changed = run(
+            &mut editor,
+            "map_settings_set",
+            json!({"settings": {"ambient_brightness": 321.0}, "sea": {"level": 2.5}}),
+        );
+        assert_eq!(
+            changed.unwrap().structured["changed"],
+            json!(["settings", "sea"])
+        );
+        let map = run(&mut editor, "doc_get", json!({"kind": "map", "name": main}))
+            .unwrap()
+            .structured;
+        assert_eq!(map["settings"]["ambient_brightness"], 321.0);
+        assert_eq!(map["settings"]["gravity"], before["gravity"]);
+        assert_eq!(map["sea"]["level"], 2.5);
+
+        // one step for both, and null takes the sea away
+        run(&mut editor, "undo", json!({})).unwrap();
+        let map = run(&mut editor, "doc_get", json!({"kind": "map", "name": main}))
+            .unwrap()
+            .structured;
+        assert_eq!(map["settings"], before);
+        assert!(map["sea"].is_null());
+        run(&mut editor, "redo", json!({})).unwrap();
+        run(&mut editor, "map_settings_set", json!({"sea": null})).unwrap();
+        let map = run(&mut editor, "doc_get", json!({"kind": "map", "name": main}))
+            .unwrap()
+            .structured;
+        assert!(map["sea"].is_null());
+
+        let wrong = run(
+            &mut editor,
+            "map_settings_set",
+            json!({"settings": {"gravity": "down"}, "sea": {}}),
+        );
+        assert_eq!(wrong.err().unwrap().code, OpError::INVALID);
+        let map = run(&mut editor, "doc_get", json!({"kind": "map", "name": main}))
+            .unwrap()
+            .structured;
+        assert!(map["sea"].is_null());
+        assert_eq!(
+            run(&mut editor, "map_settings_set", json!({}))
+                .err()
+                .unwrap()
+                .code,
+            OpError::INVALID
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_terrain_is_made_shaped_and_written() {
+        let (mut editor, root) = editor("map_terrain");
+        let none = run(
+            &mut editor,
+            "terrain_edit",
+            json!({"tool": "raise", "points": [[0, 0]]}),
+        );
+        assert_eq!(none.err().unwrap().code, OpError::NOT_FOUND);
+        let made = run(&mut editor, "terrain_create", json!({"cells": 16}))
+            .unwrap()
+            .structured;
+        assert_eq!(made["tiles"].as_array().unwrap().len(), 4);
+        assert!(run(&mut editor, "terrain_create", json!({})).is_err());
+
+        let raised = run(
+            &mut editor,
+            "terrain_edit",
+            json!({"tool": "raise", "points": [[4, 4]], "radius": 6, "strength": 1, "seconds": 0.5}),
+        );
+        let height = raised.unwrap().structured["heights"][0].as_f64().unwrap();
+        assert!((height - 15.0).abs() < 0.5, "{height}");
+        let flat = run(
+            &mut editor,
+            "terrain_edit",
+            json!({"tool": "flatten", "points": [[4, 4]], "height": 3, "strength": 1, "seconds": 2}),
+        );
+        let height = flat.unwrap().structured["heights"][0].as_f64().unwrap();
+        assert!((height - 3.0).abs() < 0.05, "{height}");
+        // far out the terrain grows
+        let far = run(
+            &mut editor,
+            "terrain_edit",
+            json!({"tool": "raise", "points": [[300, 300]]}),
+        );
+        assert!(far.unwrap().structured["tiles"].as_array().unwrap().len() > 4);
+        run(&mut editor, "undo", json!({"count": 2})).unwrap();
+        assert!(
+            (editor
+                .field()
+                .height_at(bevy::math::Vec2::new(4.0, 4.0))
+                .unwrap()
+                - 15.0)
+                .abs()
+                < 0.5
+        );
+
+        // layers
+        let painted = run(
+            &mut editor,
+            "terrain_edit",
+            json!({"tool": "paint", "points": [[0, 0]], "layer": 0}),
+        );
+        assert_eq!(painted.err().unwrap().code, OpError::NOT_FOUND);
+        let added = run(
+            &mut editor,
+            "terrain_layer",
+            json!({"action": "add", "name": "grass", "size": 2}),
+        );
+        assert_eq!(added.unwrap().structured["layers"], json!(["grass"]));
+        run(&mut editor, "terrain_layer", json!({"action": "add"})).unwrap();
+        run(
+            &mut editor,
+            "terrain_edit",
+            json!({"tool": "paint", "points": [[0, 0]], "layer": 1}),
+        )
+        .unwrap();
+        let renamed = run(
+            &mut editor,
+            "terrain_layer",
+            json!({"action": "update", "index": 1, "name": "rock"}),
+        );
+        assert_eq!(
+            renamed.unwrap().structured["layers"],
+            json!(["grass", "rock"])
+        );
+        let gone = run(
+            &mut editor,
+            "terrain_layer",
+            json!({"action": "remove", "index": 0}),
+        );
+        assert_eq!(gone.unwrap().structured["layers"], json!(["rock"]));
+        let missing = run(
+            &mut editor,
+            "terrain_layer",
+            json!({"action": "update", "index": 0, "material": "nope.mat.ron"}),
+        );
+        assert_eq!(missing.err().unwrap().code, OpError::NOT_FOUND);
+
+        // out as a picture and back in
+        let out = run(&mut editor, "heightmap_export", json!({"path": "heights"}))
+            .unwrap()
+            .structured;
+        assert!(root.join("heights.png").is_file());
+        let (low, high) = (out["low"].as_f64().unwrap(), out["high"].as_f64().unwrap());
+        run(&mut editor, "terrain_edit", json!({"tool": "flatten", "points": [[4, 4]], "height": 0, "strength": 1, "seconds": 2})).unwrap();
+        run(
+            &mut editor,
+            "heightmap_import",
+            json!({"path": "heights.png", "low": low, "high": high}),
+        )
+        .unwrap();
+        assert!(
+            (editor
+                .field()
+                .height_at(bevy::math::Vec2::new(4.0, 4.0))
+                .unwrap()
+                - 15.0)
+                .abs()
+                < 1.0
+        );
+        assert!(run(&mut editor, "heightmap_import", json!({"path": "nope.png"})).is_err());
+
+        run(&mut editor, "terrain_remove", json!({})).unwrap();
+        assert!(editor.terrain().is_none());
+        run(&mut editor, "undo", json!({})).unwrap();
+        assert!(editor.terrain().is_some());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn prefabs_are_made_and_placed() {
+        let (mut editor, root) = editor("map_prefab");
+        let main = editor.project.maps[0].name.clone();
+        let parent = run(&mut editor, "entity_create", json!({"name": "tree"}))
+            .unwrap()
+            .structured["id"]
+            .clone();
+        run(
+            &mut editor,
+            "entity_create",
+            json!({"name": "leaf", "parent": parent}),
+        )
+        .unwrap();
+        let made = run(&mut editor, "prefab_make", json!({"id": parent}))
+            .unwrap()
+            .structured;
+        let prefab = made["prefab"].as_str().unwrap().to_owned();
+        let listed = run(&mut editor, "doc_list", json!({"kind": "prefab"}))
+            .unwrap()
+            .structured;
+        assert_eq!(listed["prefab"], json!([prefab]));
+
+        let placed = run(
+            &mut editor,
+            "prefab_place",
+            json!({"doc": format!("map:{main}"), "prefab": prefab, "name": "second", "translation": [1, 2, 3]}),
+        );
+        let id = placed.unwrap().structured["id"].clone();
+        let entity = run(&mut editor, "entity_get", json!({"id": id}))
+            .unwrap()
+            .structured["entity"]
+            .clone();
+        assert_eq!(entity["name"], "second");
+        assert_eq!(entity["transform"]["translation"], json!([1.0, 2.0, 3.0]));
+        // one step
+        run(&mut editor, "undo", json!({})).unwrap();
+        assert_eq!(
+            run(&mut editor, "entity_get", json!({"id": id}))
+                .err()
+                .unwrap()
+                .code,
+            OpError::NOT_FOUND
+        );
+
+        let inside = run(
+            &mut editor,
+            "prefab_place",
+            json!({"doc": format!("prefab:{prefab}"), "prefab": prefab}),
+        );
+        assert_eq!(inside.err().unwrap().code, OpError::INVALID);
+        let none = run(
+            &mut editor,
+            "prefab_place",
+            json!({"doc": format!("map:{main}"), "prefab": "nope"}),
+        );
+        assert_eq!(none.err().unwrap().code, OpError::NOT_FOUND);
+
+        run(
+            &mut editor,
+            "map_create",
+            json!({"name": "cave", "map_kind": "D2"}),
+        )
+        .unwrap();
+        let flat = run(&mut editor, "terrain_create", json!({"doc": "map:cave"}));
+        assert_eq!(flat.err().unwrap().code, OpError::INVALID);
+        run(&mut editor, "map_delete", json!({"name": "cave"})).unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

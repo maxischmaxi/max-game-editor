@@ -55,6 +55,10 @@ pub struct Settings {
     pub assets_tile: f32,
     pub assets_sort: crate::browse::Sort,
     pub assets_descending: bool,
+    /// Lets agents and commands work in the open editor.
+    pub mcp_enabled: bool,
+    /// Port the server answers http on, zero takes any free one.
+    pub mcp_port: u16,
     /// Colors last set in color fields, newest first.
     pub recent_colors: Vec<mge_format::Rgba>,
     /// Colors saved by the user in the color picker.
@@ -87,6 +91,8 @@ impl Default for Settings {
             assets_tile: 96.0,
             assets_sort: crate::browse::Sort::Name,
             assets_descending: false,
+            mcp_enabled: false,
+            mcp_port: 0,
             recent_colors: Vec::new(),
             color_palette: Vec::new(),
         }

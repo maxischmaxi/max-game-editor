@@ -1,0 +1,411 @@
+//! Undo, redo, several operations as one step, and saving.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{
+    Ctx, OpError, OpResult, OpSpec, Outcome, Reply, doc_property, done, object, open_for_edit,
+    parse, start,
+};
+
+/// Most steps one call takes back.
+const MOST_STEPS: usize = 1000;
+
+pub const OPS: &[OpSpec] = &[
+    OpSpec {
+        name: "undo",
+        group: "history",
+        verb: "undo",
+        title: "Undo",
+        description: "Takes back the newest steps of a map or prefab, or of the project \
+                      (added, renamed and deleted documents), whichever is newer. Steps of \
+                      the user count like those of an agent.",
+        input_schema: steps_schema,
+        live_only: false,
+        read_only: false,
+        destructive: false,
+        run: done!(undo),
+    },
+    OpSpec {
+        name: "redo",
+        group: "history",
+        verb: "redo",
+        title: "Redo",
+        description: "Brings back steps that undo took back.",
+        input_schema: steps_schema,
+        live_only: false,
+        read_only: false,
+        destructive: false,
+        run: done!(redo),
+    },
+    OpSpec {
+        name: "batch",
+        group: "history",
+        verb: "batch",
+        title: "Several operations as one step",
+        description: "Runs operations in order. The edits of one map or prefab become a \
+                      single step of undo. When one fails, the edits before it are taken \
+                      back and nothing stays. An argument \"$0\" stands for the id the \
+                      first operation answered with, \"$1\" for the second, and so on. \
+                      Changes to the project itself (documents, assets) are steps of their \
+                      own, and operations that take time (save, import, build) do not run \
+                      in a batch.",
+        input_schema: || {
+            object(
+                json!({
+                    "ops": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "op": {"type": "string", "description": "Name of the operation."},
+                                "args": {"type": "object"},
+                            },
+                            "required": ["op"],
+                            "additionalProperties": false,
+                        },
+                    },
+                }),
+                &["ops"],
+            )
+        },
+        live_only: false,
+        read_only: false,
+        destructive: false,
+        run: done!(batch),
+    },
+    OpSpec {
+        name: "save",
+        group: "project",
+        verb: "save",
+        title: "Save",
+        description: "Writes everything that is unsaved to the files of the project.",
+        input_schema: || object(json!({}), &[]),
+        live_only: false,
+        read_only: false,
+        destructive: false,
+        run: save,
+    },
+];
+
+fn steps_schema() -> Value {
+    object(
+        json!({
+            "doc": doc_property(),
+            "count": {"type": "integer", "minimum": 1, "description": "How many steps, one unless given."},
+        }),
+        &[],
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Steps {
+    doc: Option<String>,
+    count: Option<usize>,
+}
+
+fn steps(ctx: &mut Ctx, args: Value, back: bool) -> OpResult {
+    let args: Steps = parse(args)?;
+    if ctx.batch {
+        return Err(OpError::invalid("undo and redo do not run in a batch"));
+    }
+    let doc = open_for_edit(ctx.editor, args.doc.as_deref())?;
+    let asked = args.count.unwrap_or(1).min(MOST_STEPS);
+    let mut done = 0;
+    while done < asked {
+        let stepped = match back {
+            true => ctx.editor.undo_scene(),
+            false => ctx.editor.redo_scene(),
+        };
+        if !stepped {
+            break;
+        }
+        done += 1;
+    }
+    let word = if back { "took back" } else { "brought back" };
+    Ok(Reply::said(
+        match done {
+            0 => format!(
+                "there is nothing to {} in {doc}",
+                if back { "undo" } else { "redo" }
+            ),
+            _ => format!("{word} {done} steps in {doc}"),
+        },
+        json!({"doc": doc, "steps": done}),
+    ))
+}
+
+fn undo(ctx: &mut Ctx, args: Value) -> OpResult {
+    steps(ctx, args, true)
+}
+
+fn redo(ctx: &mut Ctx, args: Value) -> OpResult {
+    steps(ctx, args, false)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Batch {
+    ops: Vec<Call>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Call {
+    op: String,
+    #[serde(default)]
+    args: Value,
+}
+
+/// Puts the ids earlier operations answered with where `"$n"` stands.
+fn fill(value: &mut Value, ids: &[Value]) -> Result<(), OpError> {
+    match value {
+        Value::String(text) => {
+            let Some(index) = text.strip_prefix('$').and_then(|n| n.parse::<usize>().ok()) else {
+                return Ok(());
+            };
+            match ids.get(index) {
+                Some(id) if !id.is_null() => *value = id.clone(),
+                Some(_) => {
+                    return Err(OpError::invalid(format!(
+                        "operation {index} answered with no id"
+                    )));
+                }
+                None => {
+                    return Err(OpError::invalid(format!(
+                        "{text} names an operation that did not run yet"
+                    )));
+                }
+            }
+            Ok(())
+        }
+        Value::Array(values) => values.iter_mut().try_for_each(|value| fill(value, ids)),
+        Value::Object(fields) => fields.values_mut().try_for_each(|value| fill(value, ids)),
+        _ => Ok(()),
+    }
+}
+
+fn batch(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: Batch = parse(args)?;
+    if ctx.batch {
+        return Err(OpError::invalid("a batch does not run in a batch"));
+    }
+    if args.ops.is_empty() {
+        return Err(OpError::invalid("a batch needs at least one operation"));
+    }
+    ctx.editor.begin_group();
+    ctx.batch = true;
+    let mut ids = Vec::new();
+    let mut results = Vec::new();
+    let mut lines = Vec::new();
+    let mut failed = None;
+    for (index, mut call) in args.ops.into_iter().enumerate() {
+        let outcome = match fill(&mut call.args, &ids) {
+            Ok(()) => start(ctx, &call.op, call.args),
+            Err(error) => Outcome::Done(Err(error)),
+        };
+        let result = match outcome {
+            Outcome::Done(result) => result,
+            Outcome::Pending(_) => Err(OpError::invalid(format!(
+                "{} takes time and does not run in a batch",
+                call.op
+            ))),
+        };
+        match result {
+            Ok(reply) => {
+                ids.push(reply.structured.get("id").cloned().unwrap_or(Value::Null));
+                lines.push(reply.text);
+                results.push(reply.structured);
+            }
+            Err(error) => {
+                failed = Some((index, call.op, error));
+                break;
+            }
+        }
+    }
+    ctx.batch = false;
+    let recorded = ctx.editor.end_group();
+    if let Some((index, op, error)) = failed {
+        if recorded {
+            // nothing of a failed batch stays, not as a step to redo either
+            ctx.editor.drop_step();
+        }
+        return Err(OpError {
+            code: error.code,
+            message: format!(
+                "operation {index} ({op}) failed, nothing was changed: {}",
+                error.message
+            ),
+        });
+    }
+    Ok(Reply::said(
+        super::capped(lines.join("\n")),
+        json!({"results": results}),
+    ))
+}
+
+fn save(ctx: &mut Ctx, args: Value) -> Outcome {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Nothing {}
+    if let Err(error) = parse::<Nothing>(args) {
+        return Outcome::Done(Err(error));
+    }
+    if !ctx.editor.project.is_dirty() && !ctx.editor.project.saving() {
+        return Outcome::Done(Ok(Reply::said("nothing to save", json!({"saved": false}))));
+    }
+    ctx.editor.save();
+    Outcome::Pending(Box::new(|ctx| {
+        // the editor picks up the end of the save once a frame
+        if ctx.editor.project.saving() {
+            return None;
+        }
+        Some(saved(ctx))
+    }))
+}
+
+fn saved(ctx: &mut Ctx) -> OpResult {
+    let status = ctx.editor.status.clone();
+    let failed = status.starts_with("save failed") || status.starts_with("could not save");
+    // with a window the user may have gone on editing meanwhile
+    let left = ctx.mode == super::Mode::Headless && ctx.editor.project.is_dirty();
+    if failed || left {
+        return Err(OpError::failed(match failed {
+            true => status,
+            false => "not everything could be saved".to_owned(),
+        }));
+    }
+    Ok(Reply::said("saved", json!({"saved": true})))
+}
+
+#[cfg(test)]
+mod tests {
+    use mge_format::EntityId;
+
+    use super::*;
+    use crate::ops::tests::{editor, run};
+
+    #[test]
+    fn a_batch_is_one_step() {
+        let (mut editor, root) = editor("batch");
+        let before = editor.map().def.entities.len();
+        let reply = run(
+            &mut editor,
+            "batch",
+            json!({"ops": [
+                {"op": "entity_create", "args": {"name": "house"}},
+                {"op": "entity_create", "args": {"name": "door", "parent": "$0"}},
+                {"op": "entity_update", "args": {"id": "$1", "patch": {"tags": ["wood"]}}},
+            ]}),
+        )
+        .unwrap();
+        let house = reply.structured["results"][0]["id"].as_u64().unwrap();
+        let door = reply.structured["results"][1]["id"].as_u64().unwrap();
+        let entity = editor.entity(EntityId(door)).unwrap();
+        assert_eq!(
+            (entity.parent, entity.tags.len()),
+            (Some(EntityId(house)), 1)
+        );
+
+        let undone = run(&mut editor, "undo", json!({})).unwrap();
+        assert_eq!(undone.structured["steps"], 1);
+        assert_eq!(editor.map().def.entities.len(), before);
+        let redone = run(&mut editor, "redo", json!({"count": 5})).unwrap();
+        assert_eq!(redone.structured["steps"], 1);
+        assert_eq!(editor.map().def.entities.len(), before + 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_failed_batch_changes_nothing() {
+        let (mut editor, root) = editor("failed_batch");
+        let before = editor.map().def.clone();
+        let error = run(
+            &mut editor,
+            "batch",
+            json!({"ops": [
+                {"op": "entity_create", "args": {"name": "house"}},
+                {"op": "entity_delete", "args": {"ids": [424242]}},
+            ]}),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.code, OpError::NOT_FOUND);
+        assert!(
+            error.message.contains("operation 1 (entity_delete)"),
+            "{}",
+            error.message
+        );
+        assert_eq!(editor.map().def, before);
+        assert!(!editor.map().history.can_redo());
+
+        for ops in [
+            json!([{"op": "save"}]),
+            json!([{"op": "batch", "args": {"ops": [{"op": "undo"}]}}]),
+            json!([{"op": "entity_get", "args": {"id": "$3"}}]),
+            json!([]),
+        ] {
+            let error = run(&mut editor, "batch", json!({"ops": ops}))
+                .err()
+                .unwrap();
+            assert_eq!(error.code, OpError::INVALID, "{}", error.message);
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn steps_of_an_agent_never_grow_into_each_other() {
+        let (mut editor, root) = editor("sealed");
+        let id = run(&mut editor, "entity_create", json!({"name": "a"}))
+            .unwrap()
+            .structured["id"]
+            .as_u64()
+            .unwrap();
+        for x in [1.0, 2.0] {
+            let patch = json!({"transform": {"translation": [x, 0.0, 0.0]}});
+            run(
+                &mut editor,
+                "entity_update",
+                json!({"id": id, "patch": patch}),
+            )
+            .unwrap();
+            // what the user drags right after is a step of its own
+            let mut after = editor.entity(EntityId(id)).unwrap().clone();
+            after.transform.translation.y = x;
+            editor.set_entity(after, true);
+        }
+        // four steps and the creation
+        let undone = run(&mut editor, "undo", json!({"count": 4})).unwrap();
+        assert_eq!(undone.structured["steps"], 4);
+        let entity = editor.entity(EntityId(id)).unwrap();
+        assert_eq!(entity.transform.translation.to_array(), [0.0; 3]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn save_writes_the_files() {
+        let (mut editor, root) = editor("save");
+        run(
+            &mut editor,
+            "entity_create",
+            json!({"name": "written_by_an_op"}),
+        )
+        .unwrap();
+        assert!(editor.project.is_dirty());
+        let reply = run(&mut editor, "save", json!({})).unwrap();
+        assert_eq!(reply.structured["saved"], true);
+        let reopened = crate::project::Project::open(&root).unwrap();
+        let names = |map: &crate::project::MapDoc| {
+            map.def
+                .entities
+                .iter()
+                .any(|entity| entity.name == "written_by_an_op")
+        };
+        assert!(reopened.maps.iter().any(names));
+        let again = run(&mut editor, "save", json!({})).unwrap();
+        assert_eq!(again.structured["saved"], false);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

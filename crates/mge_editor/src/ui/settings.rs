@@ -45,10 +45,11 @@ pub enum Category {
     Saving,
     Assets,
     Audio,
+    Agents,
 }
 
 impl Category {
-    pub const ALL: [Category; 8] = [
+    pub const ALL: [Category; 9] = [
         Category::Mouse,
         Category::Camera,
         Category::Viewport,
@@ -57,6 +58,7 @@ impl Category {
         Category::Saving,
         Category::Assets,
         Category::Audio,
+        Category::Agents,
     ];
 
     pub fn label(self) -> &'static str {
@@ -69,6 +71,7 @@ impl Category {
             Category::Saving => "Saving",
             Category::Assets => "Asset Browser",
             Category::Audio => "Audio",
+            Category::Agents => "Agents",
         }
     }
 
@@ -82,6 +85,7 @@ impl Category {
             Category::Saving => "When the project is saved.",
             Category::Assets => "How the asset browser lists files.",
             Category::Audio => "What the editor plays. A game has its own volumes.",
+            Category::Agents => "Lets programs on this computer work in the editor.",
         }
     }
 
@@ -95,6 +99,7 @@ impl Category {
             Category::Saving => icon::FLOPPY_DISK,
             Category::Assets => icon::FOLDER_SIMPLE,
             Category::Audio => icon::SPEAKER_HIGH,
+            Category::Agents => icon::ROBOT,
         }
     }
 }
@@ -708,7 +713,75 @@ const ENTRIES: &[Entry] = &[
         "reverse order sorting",
         |ui, s| toggle(ui, &mut s.assets_descending)
     ),
+    entry!(
+        Agents,
+        mcp_enabled,
+        "Let agents in",
+        "Serves the editor to agents and to the commands of mge_editor, over the model \
+         context protocol. Only programs on this computer that know the token get in.",
+        "mcp server claude ai model context protocol cli command remote",
+        |ui, s| toggle(ui, &mut s.mcp_enabled)
+    ),
+    entry!(
+        Agents,
+        mcp_port,
+        "Port",
+        "Where the server answers over http. Zero takes any free port, a client started \
+         with `mge_editor mcp` finds the editor either way.",
+        "mcp http address endpoint",
+        |ui, s| {
+            ui.add(egui::DragValue::new(&mut s.mcp_port).speed(1.0));
+        }
+    ),
+    Entry {
+        category: Category::Agents,
+        group: "",
+        label: "Connection",
+        help: "Copies what a client needs to its settings: the command that finds this \
+               editor, or the address with the token. A new token locks out every client \
+               that has the old one.",
+        keywords: "mcp token secret url address config client copy",
+        reload: false,
+        blocked: |s| (!s.mcp_enabled).then_some("The server is off."),
+        show: connection,
+        same: |_, _| true,
+        reset: |_, _| {},
+    },
 ];
+
+/// What a client is told, and where the server answers.
+fn connection(ui: &mut egui::Ui, _: &mut Settings) {
+    use crate::mcp;
+    let status = mcp::status();
+    if theme::icon_button(ui, icon::ARROWS_CLOCKWISE, "Make a new token").clicked() {
+        mcp::discovery::renew_token();
+    }
+    if let Some(url) = &status.http_url
+        && theme::icon_button(ui, icon::PLUGS_CONNECTED, "Copy the http client settings, with the token")
+            .clicked()
+    {
+        let config = serde_json::json!({"mcpServers": {"mge_editor": {
+            "type": "http",
+            "url": url,
+            "headers": {"Authorization": format!("Bearer {}", mcp::discovery::token())},
+        }}});
+        ui.ctx().copy_text(serde_json::to_string_pretty(&config).unwrap_or_default());
+    }
+    if theme::icon_button(ui, icon::COPY, "Copy the client settings that start `mge_editor mcp`").clicked() {
+        let program = std::env::current_exe().unwrap_or_else(|_| "mge_editor".into());
+        let config = serde_json::json!({"mcpServers": {"mge_editor": {
+            "command": program,
+            "args": ["mcp", "--project", status.project],
+        }}});
+        ui.ctx().copy_text(serde_json::to_string_pretty(&config).unwrap_or_default());
+    }
+    let (text, color) = match (&status.error, &status.http_url) {
+        (Some(error), _) => (error.clone(), theme::WARN),
+        (None, Some(url)) => (url.trim_start_matches("http://").to_owned(), ui.visuals().text_color()),
+        (None, None) => ("off".to_owned(), ui.visuals().weak_text_color()),
+    };
+    ui.add(egui::Label::new(egui::RichText::new(text).color(color).small()).truncate());
+}
 
 fn factor(ui: &mut egui::Ui, value: &mut f32) {
     ui.add(theme::Slider::new(value, 0.05..=3.0).fixed_decimals(2));

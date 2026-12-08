@@ -11,6 +11,7 @@ mod browse;
 mod build;
 mod bvh;
 mod camera;
+mod cli;
 mod collider;
 mod decal_edit;
 mod export;
@@ -20,13 +21,16 @@ mod game_crate;
 mod glb_write;
 mod handoff;
 mod gltf_anim;
+mod headless;
 mod history;
 mod hit;
 mod import;
 mod import_plan;
 mod jobs;
+mod mcp;
 mod nav;
 mod nav_bake;
+mod ops;
 mod pace;
 mod path_edit;
 mod save;
@@ -122,6 +126,10 @@ fn main() {
         .num_threads(jobs::threads())
         .build_global();
     let args: Vec<String> = std::env::args().collect();
+    // a command runs without a window and ends
+    if let Some(code) = cli::try_run(&args) {
+        std::process::exit(code);
+    }
     let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) else {
         launcher::run(launcher::Start::Home);
         return;
@@ -205,6 +213,11 @@ fn main() {
             });
         }
     };
+    let serves = !export && bench.is_none() && shoot.is_none();
+    if serves {
+        // a session without a window saves and makes room
+        mcp::retire_sessions(&path);
+    }
     let project = match Project::open_with(&path, &mut reading) {
         Ok(project) => project,
         Err(error) => {
@@ -383,6 +396,10 @@ fn main() {
         Some(config) => bench::plugin(&mut app, config),
         None => pace::plugin(&mut app),
     }
+    if serves {
+        mcp::plugin(&mut app);
+    }
     app.run();
+    mcp::discovery::remove_own();
     recent::follow();
 }

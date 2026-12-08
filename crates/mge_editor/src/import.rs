@@ -501,7 +501,7 @@ fn converting(mut editor: ResMut<Editor>) {
     }
 }
 
-fn follow_conversion(editor: &mut Editor) {
+pub fn follow_conversion(editor: &mut Editor) {
     let Some(conversion) = &mut editor.conversion else {
         return;
     };

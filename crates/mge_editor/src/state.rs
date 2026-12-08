@@ -112,6 +112,8 @@ pub struct Editor {
     /// Inbox of the message log, moved into `messages` every frame.
     pub status: String,
     pub messages: Vec<Message>,
+    /// How many messages the log dropped to stay short.
+    pub messages_gone: usize,
     pub show_messages: bool,
     pub settings: Settings,
     pub show_settings: bool,
@@ -140,6 +142,8 @@ pub struct Editor {
     pub hud: Option<Hud>,
     /// Undo steps of edits outside the open map or prefab.
     pub project_history: ProjectHistory,
+    /// Edits that become one step, with the document they belong to.
+    group: Option<((Option<usize>, usize), Vec<Edit>)>,
     /// Material shown in the inspector instead of the selected entity.
     pub selected_material: Option<usize>,
     /// Name of the sound cue the inspector shows.
@@ -269,6 +273,7 @@ impl Editor {
         // keeps the log bounded
         if self.messages.len() > 200 {
             self.messages.remove(0);
+            self.messages_gone += 1;
         }
     }
 
@@ -568,6 +573,8 @@ impl Editor {
             import_reading: None,
             conversion: None,
             export_requested: false,
+            group: None,
+            messages_gone: 0,
             show_game_settings: false,
             show_output: false,
             build_requested: false,
@@ -1021,7 +1028,61 @@ impl Editor {
     fn record(&mut self, edit: Edit, coalesce: bool) {
         self.request(&edit);
         self.project_history.clear_redo();
-        self.map_mut().history.push(edit, coalesce);
+        let open = (self.active_prefab, self.active_map);
+        if self.group.as_ref().is_some_and(|group| group.0 != open) {
+            // a group is one step of one document
+            self.close_group();
+            self.group = Some((open, Vec::new()));
+        }
+        match &mut self.group {
+            Some((_, edits)) => edits.push(edit),
+            None => self.map_mut().history.push(edit, coalesce),
+        }
+    }
+
+    /// Everything recorded until `end_group` becomes one step of undo.
+    pub fn begin_group(&mut self) {
+        if self.group.is_none() {
+            self.group = Some(((self.active_prefab, self.active_map), Vec::new()));
+        }
+    }
+
+    /// Ends what `begin_group` started. Answers whether anything was recorded.
+    pub fn end_group(&mut self) -> bool {
+        let recorded = self.group.as_ref().is_some_and(|group| !group.1.is_empty());
+        self.close_group();
+        recorded
+    }
+
+    fn close_group(&mut self) {
+        let Some(((prefab, map), mut edits)) = self.group.take() else {
+            return;
+        };
+        let doc = match prefab {
+            Some(index) => self.project.prefabs.get_mut(index),
+            None => self.project.maps.get_mut(map),
+        };
+        let Some(doc) = doc else {
+            return;
+        };
+        match edits.len() {
+            0 => {}
+            1 => doc.history.push(edits.remove(0), false),
+            _ => doc.history.push(Edit::Group(edits), false),
+        }
+        doc.history.seal();
+    }
+
+    /// Takes back the newest step of the open document for good.
+    pub fn drop_step(&mut self) {
+        if self.undo_scene() {
+            self.map_mut().history.clear_redo();
+        }
+    }
+
+    /// The next edit is a step of its own, it never grows the one before.
+    pub fn seal_history(&mut self) {
+        self.map_mut().history.seal();
     }
 
     /// The table of texts the data workspace shows.
@@ -1282,19 +1343,29 @@ impl Editor {
             doc.undo();
             return;
         }
+        self.undo_scene();
+    }
+
+    /// Takes back the newest step of the open map or of the project,
+    /// whatever workspace is shown. Answers whether there was one.
+    pub fn undo_scene(&mut self) -> bool {
         // a stroke that is still drawn becomes a step first
         self.end_stroke();
+        self.close_group();
         if self.project_history.undo_stamp() > self.map().history.undo_stamp() {
-            if let Some(edit) = self.project_history.undo() {
-                self.put_project(&edit, false);
-            }
-            return;
+            let Some(edit) = self.project_history.undo() else {
+                return false;
+            };
+            self.put_project(&edit, false);
+            return true;
         }
         let map = self.map_mut();
-        if let Some(edit) = map.history.undo(&mut map.def, &mut map.field).cloned() {
-            self.request(&edit);
-            self.drop_stale_selection();
-        }
+        let Some(edit) = map.history.undo(&mut map.def, &mut map.field).cloned() else {
+            return false;
+        };
+        self.request(&edit);
+        self.drop_stale_selection();
+        true
     }
 
     pub fn redo(&mut self) {
@@ -1363,21 +1434,31 @@ impl Editor {
             doc.redo();
             return;
         }
+        self.redo_scene();
+    }
+
+    /// Brings back a step of the open map or of the project, whatever
+    /// workspace is shown. Answers whether there was one.
+    pub fn redo_scene(&mut self) -> bool {
         self.end_stroke();
+        self.close_group();
         // the oldest step that was taken back comes back first
         let project = self.project_history.redo_stamp();
         let map = self.map().history.redo_stamp();
         if project.is_some() && map.is_none_or(|map| project < Some(map)) {
-            if let Some(edit) = self.project_history.redo() {
-                self.put_project(&edit, true);
-            }
-            return;
+            let Some(edit) = self.project_history.redo() else {
+                return false;
+            };
+            self.put_project(&edit, true);
+            return true;
         }
         let map = self.map_mut();
-        if let Some(edit) = map.history.redo(&mut map.def, &mut map.field).cloned() {
-            self.request(&edit);
-            self.drop_stale_selection();
-        }
+        let Some(edit) = map.history.redo(&mut map.def, &mut map.field).cloned() else {
+            return false;
+        };
+        self.request(&edit);
+        self.drop_stale_selection();
+        true
     }
 
     /// Changes a material, the preview reloads it.

@@ -606,7 +606,6 @@ fn sample_bounds(field: &TerrainField) -> Option<(IVec2, IVec2)> {
 }
 
 /// Picture of the whole terrain and the heights black and white stand for.
-#[cfg(test)]
 pub fn to_heightmap(field: &TerrainField) -> Option<(Heightmap, f32, f32)> {
     let (min, max) = sample_bounds(field)?;
     picture_of(&field.window(min, max))
@@ -647,7 +646,6 @@ fn picture_of(window: &mge_runtime::terrain::field::Window) -> Option<(Heightmap
 }
 
 /// Stretches a heightmap over all tiles of the terrain.
-#[cfg(test)]
 pub fn apply_heightmap(field: &mut TerrainField, map: &Heightmap, low: f32, high: f32) {
     let Some((min, max)) = sample_bounds(field) else {
         return;

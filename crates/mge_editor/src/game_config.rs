@@ -36,9 +36,24 @@ pub struct GameConfig {
     pub program: String,
     /// The name the game saves under, empty for the name of its package.
     pub game_name: String,
+    /// The play button runs `hot_command` in place of the build and the program.
+    pub hot_patch: bool,
+    /// Builds and runs the game and patches changed code into it while it runs.
+    pub hot_command: String,
     /// How the game is built for players.
     pub package: BuildConfig,
     pub steam: SteamConfig,
+}
+
+/// What a new game crate patches itself with.
+pub const HOT_COMMAND: &str = "dx serve --hot-patch --features hotpatch";
+
+impl GameConfig {
+    /// The command that runs the game with hot patching, when that is wanted.
+    pub fn hot(&self) -> Option<&str> {
+        let command = self.hot_command.trim();
+        (self.hot_patch && !command.is_empty()).then_some(command)
+    }
 }
 
 /// The game on Steam. Passwords are never kept.
@@ -203,7 +218,9 @@ impl BuildConfig {
         let manifest = fs::read_to_string(folder.join("Cargo.toml")).ok()?;
         let mut config = Self::defaults(&package_name(&manifest)?, dev_by_default(&manifest));
         if folder.join("assets").is_dir() {
-            config.extra.push(("assets".to_owned(), "assets".to_owned()));
+            config
+                .extra
+                .push(("assets".to_owned(), "assets".to_owned()));
         }
         Some(config)
     }
@@ -270,10 +287,45 @@ impl Default for GameConfig {
             build: "cargo build".to_owned(),
             program: String::new(),
             game_name: String::new(),
+            hot_patch: false,
+            hot_command: HOT_COMMAND.to_owned(),
             package: BuildConfig::default(),
             steam: SteamConfig::default(),
         }
     }
+}
+
+/// A line without the codes a terminal colours it with, the panel and agents show plain text.
+pub fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut letters = text.chars().peekable();
+    while let Some(letter) = letters.next() {
+        if letter != '\u{1b}' {
+            // what a progress line overwrote is gone on a terminal as well
+            if letter == '\r' {
+                out.clear();
+            } else {
+                out.push(letter);
+            }
+        } else if letters.next_if_eq(&'[').is_some() {
+            // parameters, then one letter that ends the code
+            while letters
+                .next()
+                .is_some_and(|code| !('\u{40}'..='\u{7e}').contains(&code))
+            {}
+        } else if letters.next_if_eq(&']').is_some() {
+            // a title or a link, it ends with a bell or with escape and backslash
+            while let Some(code) = letters.next() {
+                if code == '\u{7}' || (code == '\u{1b}' && letters.next_if_eq(&'\\').is_some()) {
+                    break;
+                }
+            }
+        } else {
+            // any other code is one more letter
+            letters.next();
+        }
+    }
+    out
 }
 
 /// File of the game config inside a project folder.
@@ -368,8 +420,8 @@ fn read_shared(project: &Path) -> Option<GameConfig> {
 pub fn write_shared(project: &Path, config: &GameConfig) -> std::io::Result<()> {
     let mut config = config.clone();
     config.folder = portable(project, &config.folder);
-    let text = ron::ser::to_string_pretty(&config, Default::default())
-        .map_err(std::io::Error::other)?;
+    let text =
+        ron::ser::to_string_pretty(&config, Default::default()).map_err(std::io::Error::other)?;
     fs::write(project.join(FILE), text + "\n")
 }
 
@@ -587,7 +639,7 @@ pub fn run_until(
             };
             // output that is not text must not end the reading, the pipe would fill up
             for text in BufReader::new(stream).split(b'\n').map_while(Result::ok) {
-                let text = String::from_utf8_lossy(&text).trim_end().to_owned();
+                let text = plain(String::from_utf8_lossy(&text).trim_end());
                 if sender.send(Line { text, error }).is_err() {
                     break;
                 }
@@ -626,6 +678,18 @@ pub struct Output {
     running: Option<Running>,
     /// The label of the command that just ended and whether it worked, until somebody takes it.
     pub done: Option<(String, bool)>,
+    /// How the last command ended, until the next one starts.
+    pub last: Option<Ended>,
+}
+
+/// The end of a command.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ended {
+    pub label: String,
+    /// What went wrong, `None` when it worked.
+    pub failure: Option<String>,
+    /// It was asked to end.
+    pub stopped: bool,
 }
 
 struct Running {
@@ -697,6 +761,7 @@ impl Output {
         }
         self.title = command.to_owned();
         self.lines.clear();
+        self.last = None;
         let (sender, lines) = channel();
         let (folder, command) = (folder.to_owned(), command.to_owned());
         let env: Vec<(String, String)> = env
@@ -725,8 +790,228 @@ impl Output {
     }
 }
 
+/// Runs the build command of the game once it was asked for.
+fn build(mut editor: ResMut<Editor>, mut output: ResMut<Output>) {
+    if !std::mem::take(&mut editor.build_requested) {
+        return;
+    }
+    let config = of(&editor.project.root).filter(|config| !config.folder.as_os_str().is_empty());
+    let Some(config) = config else {
+        editor.show_game_settings = true;
+        return;
+    };
+    if config.build.trim().is_empty() {
+        editor.status = "the game has no build command".to_owned();
+    } else if !config.program.trim().is_empty() {
+        // a build may have changed the components, so they are read again
+        editor.refresh_requested = true;
+    } else if !output.start(BUILD, &config.folder, &config.build, &[]) {
+        editor.status = "a command is still running".to_owned();
+    }
+}
+
+/// What a row of commands of the game is waiting for.
+#[derive(Resource, Default, PartialEq)]
+pub enum Stage {
+    #[default]
+    Idle,
+    /// The build of a refresh.
+    Build,
+    Dump,
+    /// The build in front of a start of the game.
+    PlayBuild,
+    /// The new build tells its components before it starts.
+    PlayDump,
+    /// The project is still being written, the game reads it from the disk.
+    PlaySave,
+    Play,
+}
+
+pub const BUILD: &str = "Building";
+pub const DUMP: &str = "Reading components";
+pub const PLAY: &str = "Game";
+
+/// The config of a game whose folder is known, the settings open without one.
+fn config_or_settings(editor: &mut Editor) -> Option<GameConfig> {
+    let config = of(&editor.project.root).filter(|config| !config.folder.as_os_str().is_empty());
+    if config.is_none() {
+        editor.show_game_settings = true;
+    }
+    config
+}
+
+/// Runs what was asked for in the game menu: a refresh of the components, or the game itself.
+fn refresh(mut editor: ResMut<Editor>, mut output: ResMut<Output>, mut stage: ResMut<Stage>) {
+    let done = output.done.take();
+    if std::mem::take(&mut editor.stop_requested) && editor.playing {
+        if *stage == Stage::PlaySave {
+            editor.status = "game stopped".to_owned();
+        }
+        *stage = Stage::Idle;
+        output.stop();
+    }
+    if std::mem::take(&mut editor.refresh_requested)
+        && let Some(config) = config_or_settings(&mut editor)
+    {
+        if config.program.trim().is_empty() {
+            editor.status = "could not read the game's components: no program is set".to_owned();
+            editor.show_game_settings = true;
+        } else if output.running() {
+            editor.status = "a command is still running".to_owned();
+        } else if config.build.trim().is_empty() {
+            *stage = dump(&mut output, &editor, &config);
+        } else if output.start(BUILD, &config.folder, &config.build, &[]) {
+            *stage = Stage::Build;
+        }
+    }
+    if std::mem::take(&mut editor.play_requested)
+        && let Some(config) = config_or_settings(&mut editor)
+    {
+        let hot = config.hot().is_some();
+        if !hot && config.program.trim().is_empty() {
+            editor.status = "could not start the game: no program is set".to_owned();
+            editor.show_game_settings = true;
+        } else if output.running() {
+            editor.status = "a command is still running".to_owned();
+        } else {
+            // the game reads the project from the disk
+            if editor.project.is_dirty() {
+                editor.save_quietly();
+            }
+            // the command for hot patching builds the game itself
+            if hot || config.build.trim().is_empty() {
+                *stage = Stage::PlaySave;
+            } else if output.start(BUILD, &config.folder, &config.build, &[]) {
+                *stage = Stage::PlayBuild;
+            }
+        }
+    }
+    if let Some((label, ok)) = done {
+        match std::mem::take(&mut *stage) {
+            Stage::Build if label == BUILD && ok => {
+                if let Some(config) = of(&editor.project.root) {
+                    *stage = dump(&mut output, &editor, &config);
+                }
+            }
+            Stage::Dump if label == DUMP && ok => {
+                editor.status = match editor.project.reload_schema() {
+                    Ok(1) => "found 1 game component".to_owned(),
+                    Ok(count) => format!("found {count} game components"),
+                    Err(error) => format!("could not read the game's components: {error}"),
+                };
+            }
+            Stage::PlayBuild if label == BUILD && ok => {
+                *stage = match of(&editor.project.root) {
+                    Some(config) => match dump(&mut output, &editor, &config) {
+                        Stage::Dump => Stage::PlayDump,
+                        other => other,
+                    },
+                    None => Stage::Idle,
+                };
+            }
+            Stage::PlayDump if label == DUMP => {
+                // a game that cannot tell its components still starts
+                if ok && let Err(error) = editor.project.reload_schema() {
+                    editor.status = format!("could not read the game's components: {error}");
+                }
+                *stage = Stage::PlaySave;
+            }
+            Stage::Play if label == PLAY && ok => editor.status = "the game ended".to_owned(),
+            // a failed command reported itself
+            _ => {}
+        }
+    }
+    if *stage == Stage::PlaySave && !editor.project.saving() {
+        *stage = match of(&editor.project.root) {
+            Some(config) => play(&mut output, &mut editor, &config),
+            None => Stage::Idle,
+        };
+    }
+    editor.playing = matches!(
+        *stage,
+        Stage::PlayBuild | Stage::PlayDump | Stage::PlaySave | Stage::Play
+    );
+}
+
+/// What the game is told about the project: the folder, its world and the map that is open.
+fn play_env(editor: &Editor) -> [(&'static str, String); 3] {
+    use mge_runtime::launch::{ENV_MAP, ENV_PROJECT, ENV_WORLD};
+    [
+        (
+            ENV_PROJECT,
+            editor.project.root.to_string_lossy().into_owned(),
+        ),
+        (ENV_WORLD, editor.project.world_file.clone()),
+        (ENV_MAP, editor.map().name.clone()),
+    ]
+}
+
+/// Starts the game on the project.
+fn play(output: &mut Output, editor: &mut Editor, config: &GameConfig) -> Stage {
+    let command = match config.hot() {
+        Some(command) => command.to_owned(),
+        None => {
+            let program = config.folder.join(config.program.trim());
+            if !program.is_file() {
+                editor.status =
+                    format!("could not start the game: {} is missing", program.display());
+                editor.show_game_settings = true;
+                return Stage::Idle;
+            }
+            format!("\"{}\"", program.display())
+        }
+    };
+    let env = play_env(editor);
+    // the assets of the game itself lie in its crate, like under `cargo run`
+    let own = config.folder.to_string_lossy();
+    let mut env: Vec<(&str, &str)> = env
+        .iter()
+        .map(|(key, value)| (*key, value.as_str()))
+        .collect();
+    env.push(("BEVY_ASSET_ROOT", &own));
+    if output.play(PLAY, &config.folder, &command, &env) {
+        editor.status = match config.hot() {
+            Some(_) => format!(
+                "the game builds and runs on {}, changed code is patched in",
+                editor.map().name
+            ),
+            None => format!("the game runs on {}", editor.map().name),
+        };
+        Stage::Play
+    } else {
+        Stage::Idle
+    }
+}
+
+/// Starts the game so that it only writes its schema.
+fn dump(output: &mut Output, editor: &Editor, config: &GameConfig) -> Stage {
+    let program = config.folder.join(config.program.trim());
+    let command = format!("\"{}\"", program.display());
+    let file = editor.project.root.join(mge_format::SchemaDef::FILE);
+    let file = file.to_string_lossy();
+    if output.start(DUMP, &config.folder, &command, &[("MGE_SCHEMA", &file)]) {
+        Stage::Dump
+    } else {
+        Stage::Idle
+    }
+}
+
+impl Stage {
+    /// A row of commands is still under way, a running game included.
+    pub fn busy(&self) -> bool {
+        *self != Stage::Idle
+    }
+
+    /// The game itself runs.
+    pub fn plays(&self) -> bool {
+        *self == Stage::Play
+    }
+}
+
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Output>().add_systems(Update, collect);
+    app.init_resource::<Output>()
+        .init_resource::<Stage>()
+        .add_systems(Update, (collect, build, refresh).chain());
 }
 
 /// Picks up the lines of a running command and its end.
@@ -757,7 +1042,12 @@ pub fn collect(mut output: ResMut<Output>, mut editor: ResMut<Editor>) {
         }),
         Err(error) => Some(error),
     };
-    output.done = Some((ended, failure.is_none()));
+    output.done = Some((ended.clone(), failure.is_none()));
+    output.last = Some(Ended {
+        label: ended,
+        failure: failure.clone(),
+        stopped,
+    });
     match failure {
         None => editor.status = format!("{label} done"),
         // asked for, so nothing to look at
@@ -785,6 +1075,24 @@ mod tests {
     }
 
     #[test]
+    fn colour_codes_are_taken_out_of_a_line() {
+        assert_eq!(
+            plain("\u{1b}[2m12:00\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m ok"),
+            "12:00  INFO ok"
+        );
+        assert_eq!(
+            plain("\u{1b}[33mwarning\u{1b}[0m: waiting"),
+            "warning: waiting"
+        );
+        assert_eq!(
+            plain("\u{1b}]8;;http://a\u{1b}\\link\u{1b}]8;;\u{7} here"),
+            "link here"
+        );
+        assert_eq!(plain("building 1/9\rbuilding 9/9"), "building 9/9");
+        assert_eq!(plain("größer ✓"), "größer ✓");
+    }
+
+    #[test]
     fn the_save_folder_follows_the_name_of_the_game() {
         let dir = scratch("saves");
         fs::write(dir.join("Cargo.toml"), "[package]\nname = \"clicker\"\n").unwrap();
@@ -796,7 +1104,13 @@ mod tests {
         assert!(folder.ends_with("saves"));
         assert!(folder.to_string_lossy().contains("clicker"));
         config.game_name = "other".to_owned();
-        assert!(config.save_folder().unwrap().to_string_lossy().contains("other"));
+        assert!(
+            config
+                .save_folder()
+                .unwrap()
+                .to_string_lossy()
+                .contains("other")
+        );
         config.folder = PathBuf::from("/nowhere");
         config.game_name.clear();
         assert_eq!(config.save_folder(), None);
@@ -812,6 +1126,8 @@ mod tests {
             build: "cargo build --features dev".to_owned(),
             program: "target/debug/my-game".to_owned(),
             game_name: "my-game".to_owned(),
+            hot_patch: true,
+            hot_command: "dx serve --hot-patch".to_owned(),
             package: BuildConfig::defaults("my-game", true),
             steam: SteamConfig {
                 app_id: 480,
@@ -869,7 +1185,10 @@ mod tests {
         let moved = dir.join("elsewhere/a");
         fs::create_dir_all(&moved).unwrap();
         fs::copy(project.join(FILE), moved.join(FILE)).unwrap();
-        assert_eq!(of_in(&moved, None).unwrap().folder, dir.join("elsewhere/game"));
+        assert_eq!(
+            of_in(&moved, None).unwrap().folder,
+            dir.join("elsewhere/game")
+        );
 
         fs::write(project.join(FILE), "not ron").unwrap();
         assert_eq!(of_in(&project, Some(&machine)), None);
@@ -919,7 +1238,10 @@ mod tests {
         // back in the project the machine keeps only the account
         remember_in(&project, Some(&machine), config.clone(), false).unwrap();
         assert!(!local_in(&project, Some(&machine)));
-        assert_eq!(of_in(&project, None).unwrap().folder, Path::new("/code/mine"));
+        assert_eq!(
+            of_in(&project, None).unwrap().folder,
+            Path::new("/code/mine")
+        );
         assert_eq!(of_in(&project, Some(&machine)), Some(config.clone()));
         config.steam.user.clear();
         remember_in(&project, Some(&machine), config, false).unwrap();
@@ -978,7 +1300,11 @@ mod tests {
         let config = BuildConfig::defaults("my-game", false);
         assert_eq!(config.name, "my-game");
         assert_eq!(config.version, "0.1.0");
-        let names: Vec<&str> = config.targets.iter().map(|target| target.name.as_str()).collect();
+        let names: Vec<&str> = config
+            .targets
+            .iter()
+            .map(|target| target.name.as_str())
+            .collect();
         assert_eq!(names, ["linux", "windows", "web"]);
         let web = &config.targets[2];
         assert!(!web.enabled && web.kind == TargetKind::Web);
@@ -994,7 +1320,8 @@ mod tests {
         );
 
         let dir = scratch("defaults");
-        let manifest = "[package]\nname = \"clicker\"\n\n[features]\ndefault = [\"dev\"]\ndev = []\n";
+        let manifest =
+            "[package]\nname = \"clicker\"\n\n[features]\ndefault = [\"dev\"]\ndev = []\n";
         fs::write(dir.join("Cargo.toml"), manifest).unwrap();
         fs::create_dir_all(dir.join("assets")).unwrap();
         let mut config = BuildConfig::default();

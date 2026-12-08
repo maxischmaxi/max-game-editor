@@ -28,6 +28,36 @@ cargo run -p mge_runtime --example basic_3d --features avian3d
 More examples are in `crates/mge_runtime/examples`, each says in its first
 lines what it shows and which features it needs.
 
+## Commands and agents
+
+Everything the editor does to a project is also an operation with a name: one
+command on the command line, and one tool of the model context protocol.
+
+```sh
+mge_editor help                                  # the groups and their commands
+mge_editor entity create --name crate --preset cube --project <project>
+mge_editor entity tree --json
+mge_editor history batch --args @steps.json      # several operations, one step of undo
+```
+
+Without `--project` the project is the one the current folder is in. A command
+saves what it changed unless `--no-save` is given. Exit codes: 0 fine, 1 the
+operation failed, 2 wrong usage, 3 no project, 4 needs a window, 5 timed out.
+
+For an agent, `mge_editor mcp` serves the same operations over stdin and
+stdout:
+
+```json
+{ "mcpServers": { "mge": { "command": "mge_editor", "args": ["mcp", "--project", "<project>"] } } }
+```
+
+When an editor has the project open and "Let agents in" is on (Settings >
+Agents, off by default), commands and agents work in that editor: changes show
+up at once, every operation is one step of undo, and the tools that need a
+window work too (screenshot, camera, selection, generating colliders and
+detail levels). Otherwise the project is opened without a window. The server
+of the editor listens on this computer only and wants a token.
+
 ## Crates
 
 | crate          | what it is                                                                                  |

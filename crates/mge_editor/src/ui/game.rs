@@ -34,30 +34,8 @@ pub struct View {
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<View>()
-        .add_systems(Update, (build, refresh).chain().after(game_config::collect))
         .add_systems(Pass(Kind::GameSettings), settings)
         .add_systems(Pass(Kind::Output), output);
-}
-
-/// Runs the build command of the game once it was asked for.
-fn build(mut editor: ResMut<Editor>, mut output: ResMut<Output>) {
-    if !std::mem::take(&mut editor.build_requested) {
-        return;
-    }
-    let config = game_config::of(&editor.project.root)
-        .filter(|config| !config.folder.as_os_str().is_empty());
-    let Some(config) = config else {
-        editor.show_game_settings = true;
-        return;
-    };
-    if config.build.trim().is_empty() {
-        editor.status = "the game has no build command".to_owned();
-    } else if !config.program.trim().is_empty() {
-        // a build may have changed the components, so they are read again
-        editor.refresh_requested = true;
-    } else if !output.start("Building", &config.folder, &config.build, &[]) {
-        editor.status = "a command is still running".to_owned();
-    }
 }
 
 /// Shows the folder the game keeps its saves in. Answers with the status line.
@@ -86,173 +64,6 @@ pub(super) fn reveal(folder: &std::path::Path) -> String {
     match std::process::Command::new(program).arg(folder).spawn() {
         Ok(_) => format!("opened {}", folder.display()),
         Err(error) => format!("could not open {}: {error}", folder.display()),
-    }
-}
-
-/// What a row of commands of the game is waiting for.
-#[derive(Default, PartialEq)]
-enum Stage {
-    #[default]
-    Idle,
-    /// The build of a refresh.
-    Build,
-    Dump,
-    /// The build in front of a start of the game.
-    PlayBuild,
-    /// The new build tells its components before it starts.
-    PlayDump,
-    /// The project is still being written, the game reads it from the disk.
-    PlaySave,
-    Play,
-}
-
-const BUILD: &str = "Building";
-const DUMP: &str = "Reading components";
-const PLAY: &str = "Game";
-
-/// The config of a game whose folder is known, the settings open without one.
-fn config_or_settings(editor: &mut Editor) -> Option<GameConfig> {
-    let config = game_config::of(&editor.project.root)
-        .filter(|config| !config.folder.as_os_str().is_empty());
-    if config.is_none() {
-        editor.show_game_settings = true;
-    }
-    config
-}
-
-/// Runs what was asked for in the game menu: a refresh of the components, or the game itself.
-fn refresh(mut editor: ResMut<Editor>, mut output: ResMut<Output>, mut stage: Local<Stage>) {
-    let done = output.done.take();
-    if std::mem::take(&mut editor.stop_requested) && editor.playing {
-        if *stage == Stage::PlaySave {
-            editor.status = "game stopped".to_owned();
-        }
-        *stage = Stage::Idle;
-        output.stop();
-    }
-    if std::mem::take(&mut editor.refresh_requested)
-        && let Some(config) = config_or_settings(&mut editor)
-    {
-        if config.program.trim().is_empty() {
-            editor.status = "could not read the game's components: no program is set".to_owned();
-            editor.show_game_settings = true;
-        } else if output.running() {
-            editor.status = "a command is still running".to_owned();
-        } else if config.build.trim().is_empty() {
-            *stage = dump(&mut output, &editor, &config);
-        } else if output.start(BUILD, &config.folder, &config.build, &[]) {
-            *stage = Stage::Build;
-        }
-    }
-    if std::mem::take(&mut editor.play_requested)
-        && let Some(config) = config_or_settings(&mut editor)
-    {
-        if config.program.trim().is_empty() {
-            editor.status = "could not start the game: no program is set".to_owned();
-            editor.show_game_settings = true;
-        } else if output.running() {
-            editor.status = "a command is still running".to_owned();
-        } else {
-            // the game reads the project from the disk
-            if editor.project.is_dirty() {
-                editor.save_quietly();
-            }
-            if config.build.trim().is_empty() {
-                *stage = Stage::PlaySave;
-            } else if output.start(BUILD, &config.folder, &config.build, &[]) {
-                *stage = Stage::PlayBuild;
-            }
-        }
-    }
-    if let Some((label, ok)) = done {
-        match std::mem::take(&mut *stage) {
-            Stage::Build if label == BUILD && ok => {
-                if let Some(config) = game_config::of(&editor.project.root) {
-                    *stage = dump(&mut output, &editor, &config);
-                }
-            }
-            Stage::Dump if label == DUMP && ok => {
-                editor.status = match editor.project.reload_schema() {
-                    Ok(1) => "found 1 game component".to_owned(),
-                    Ok(count) => format!("found {count} game components"),
-                    Err(error) => format!("could not read the game's components: {error}"),
-                };
-            }
-            Stage::PlayBuild if label == BUILD && ok => {
-                *stage = match game_config::of(&editor.project.root) {
-                    Some(config) => match dump(&mut output, &editor, &config) {
-                        Stage::Dump => Stage::PlayDump,
-                        other => other,
-                    },
-                    None => Stage::Idle,
-                };
-            }
-            Stage::PlayDump if label == DUMP => {
-                // a game that cannot tell its components still starts
-                if ok && let Err(error) = editor.project.reload_schema() {
-                    editor.status = format!("could not read the game's components: {error}");
-                }
-                *stage = Stage::PlaySave;
-            }
-            Stage::Play if label == PLAY && ok => editor.status = "the game ended".to_owned(),
-            // a failed command reported itself
-            _ => {}
-        }
-    }
-    if *stage == Stage::PlaySave && !editor.project.saving() {
-        *stage = match game_config::of(&editor.project.root) {
-            Some(config) => play(&mut output, &mut editor, &config),
-            None => Stage::Idle,
-        };
-    }
-    editor.playing = matches!(
-        *stage,
-        Stage::PlayBuild | Stage::PlayDump | Stage::PlaySave | Stage::Play
-    );
-}
-
-/// What the game is told about the project: the folder, its world and the map that is open.
-fn play_env(editor: &Editor) -> [(&'static str, String); 3] {
-    use mge_runtime::launch::{ENV_MAP, ENV_PROJECT, ENV_WORLD};
-    [
-        (ENV_PROJECT, editor.project.root.to_string_lossy().into_owned()),
-        (ENV_WORLD, editor.project.world_file.clone()),
-        (ENV_MAP, editor.map().name.clone()),
-    ]
-}
-
-/// Starts the game on the project.
-fn play(output: &mut Output, editor: &mut Editor, config: &GameConfig) -> Stage {
-    let program = config.folder.join(config.program.trim());
-    if !program.is_file() {
-        editor.status = format!("could not start the game: {} is missing", program.display());
-        editor.show_game_settings = true;
-        return Stage::Idle;
-    }
-    let command = format!("\"{}\"", program.display());
-    let env = play_env(editor);
-    // the assets of the game itself lie in its crate, like under `cargo run`
-    let own = config.folder.to_string_lossy();
-    let mut env: Vec<(&str, &str)> = env.iter().map(|(key, value)| (*key, value.as_str())).collect();
-    env.push(("BEVY_ASSET_ROOT", &own));
-    if output.play(PLAY, &config.folder, &command, &env) {
-        editor.status = format!("the game runs on {}", editor.map().name);
-        Stage::Play
-    } else {
-        Stage::Idle
-    }
-}
-
-/// Starts the game so that it only writes its schema.
-fn dump(output: &mut Output, editor: &Editor, config: &GameConfig) -> Stage {
-    let program = config.folder.join(config.program.trim());
-    let command = format!("\"{}\"", program.display());
-    let file = editor.project.root.join(mge_format::SchemaDef::FILE);
-    let file = file.to_string_lossy();
-    if output.start(DUMP, &config.folder, &command, &[("MGE_SCHEMA", &file)]) {
-        Stage::Dump
-    } else {
-        Stage::Idle
     }
 }
 
@@ -390,6 +201,19 @@ pub(super) fn settings_body(
                     {
                         draft.program = program;
                     }
+                });
+            });
+            ui.end_row();
+
+            ui.label("Hot patching").on_hover_text(
+                "The play button runs this command in place of the build and the program. It \
+                 builds the game, starts it and patches changed systems into it while it runs. \
+                 Needs the dx tool: cargo install dioxus-cli@0.7.10",
+            );
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut draft.hot_patch, "");
+                ui.add_enabled_ui(draft.hot_patch, |ui| {
+                    theme::text_field(ui, &mut draft.hot_command, game_config::HOT_COMMAND, 330.0);
                 });
             });
             ui.end_row();

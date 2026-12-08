@@ -25,8 +25,8 @@ use serde::{Deserialize, Serialize};
 const GAME: &str = "{package}";
 /// The map a start without the editor opens.
 const MAP: &str = "{map}";
-const HUD: &str = "ui/hud.ui.ron";
-const WELCOME: &str = "ui/welcome_back.ui.ron";
+const HUD: &str = "hud";
+const WELCOME: &str = "welcome_back";
 const SLOT: &str = "main";
 /// What a prestige takes away.
 const RUN_STATE: &str = "run";

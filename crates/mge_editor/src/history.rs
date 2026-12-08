@@ -357,6 +357,11 @@ impl History {
         }
     }
 
+    /// The next edit starts a step of its own, however soon it comes.
+    pub fn seal(&mut self) {
+        self.last_push = None;
+    }
+
     /// Records an edit that was already applied.
     pub fn push(&mut self, edit: Edit, coalesce: bool) {
         self.clear_redo();

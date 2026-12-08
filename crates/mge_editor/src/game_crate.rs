@@ -132,7 +132,8 @@ mge_runtime = { path = "{engine}/mge_runtime", features = ["audio", "{physics}",
 default = ["dev"]
 # reloads maps, prefabs and materials when the editor saves; release builds use --no-default-features
 dev = ["bevy/file_watcher"]
-# changed systems are patched into the running game: `dx serve --hot-patch --features hotpatch`
+# changed systems are patched into the running game, the editor does it with "Hot patching" in the
+# game settings: `dx serve --hot-patch --features hotpatch`, from `cargo install dioxus-cli@0.7.10`
 hotpatch = ["bevy/hotpatching"]
 
 # what the editor builds to give away

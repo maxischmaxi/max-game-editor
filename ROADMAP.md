@@ -53,7 +53,7 @@ Engine:
 - [x] game config in the project folder (`crates/mge_editor/src/game_config.rs`), the config of the machine only overrides it
 - [x] templates optionally create a game crate (`crates/mge_editor/src/templates.rs`); a new template "incremental"
 - [x] play in editor as a child process: play and stop in the toolbar, the game starts with `MGE_PROJECT`, `MGE_WORLD` and `MGE_MAP`, its output lands in the output window, live save reloads the data
-- [ ] hot patching (subsecond): new game crates have a `hotpatch` feature that compiles against Bevy 0.20; open: try it with `dx serve --hot-patch`, then offer it from the play button
+- [x] hot patching (subsecond): new game crates have a `hotpatch` feature, with "Hot patching" in the game settings the play button runs `dx serve --hot-patch --features hotpatch` and a changed system is in the running game after a few seconds; needs `cargo install dioxus-cli@0.7.10`, the version Bevy 0.20 patches with
 - [x] schema refresh after every build, a warning in the inspector for field types it cannot show
 
 Game:
@@ -134,6 +134,15 @@ graphics memory drops through compression.
 - [ ] 2d: follow and pixel perfect camera, tilemap rectangle, fill and autotiling
 - [ ] reimport and import settings per asset, undo panel, project switch without restart
 - [ ] macOS packaging, a documentation site, an interface for mods and plugins
+
+## Beside the milestones: commands and agents
+
+- [x] every action of the editor as a named operation (`crates/mge_editor/src/ops`), 81 of them
+- [x] `mge_editor <group> <command>` runs one on a project without a window
+- [x] `mge_editor mcp` serves them as tools of the model context protocol, with resources and prompts
+- [x] an open editor takes commands and agents in when Settings > Agents allows it
+- [x] the tools that need a window were run in one: screenshot, camera, selection, gizmo, panels, sound, colliders, detail levels, impostors
+- [x] retargeting made a clip for a second model in a window; both had the same skeleton, two different ones are still untried
 
 ## Order
 

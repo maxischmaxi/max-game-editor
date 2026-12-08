@@ -1396,8 +1396,8 @@ fn scene_tools(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizm
     );
 }
 
-/// Menu entries creating a new entity below `parent`.
-pub fn add_menu(ui: &mut egui::Ui, editor: &mut Editor, parent: Option<mge_format::EntityId>) {
+/// What the add menu offers for the open document: the label and the components of each entry.
+pub fn presets(editor: &Editor) -> Vec<(&'static str, Vec<ComponentDef>)> {
     let mesh = |shape| {
         vec![ComponentDef::Mesh(MeshDef {
             shape,
@@ -1530,11 +1530,15 @@ pub fn add_menu(ui: &mut egui::Ui, editor: &mut Editor, parent: Option<mge_forma
         ),
         ("marker", marker()),
     ];
-    let entries: Vec<_> = match editor.view_kind() {
+    match editor.view_kind() {
         MapKind::D2 => flat.into_iter().collect(),
         MapKind::D3 => entries.into_iter().collect(),
-    };
-    for (label, components) in entries {
+    }
+}
+
+/// Menu entries creating a new entity below `parent`.
+pub fn add_menu(ui: &mut egui::Ui, editor: &mut Editor, parent: Option<mge_format::EntityId>) {
+    for (label, components) in presets(editor) {
         if ui.button(theme::title(label)).clicked() {
             editor.add_entity(label, parent, components);
             ui.close();
