@@ -1556,6 +1556,8 @@ mod tests {
     fn context() -> egui::Context {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
+        // off by default in release builds
+        ctx.options_mut(|options| options.warn_on_id_clash = true);
         // fonts are bound from the second pass on
         ctx.run_ui(egui::RawInput::default(), |_| {})
             .textures_delta
