@@ -95,7 +95,7 @@ impl FollowCamera {
     /// Turns and zooms by what the game asked for.
     fn steer(&mut self, input: CameraInput) {
         let def = &self.def;
-        if def.mode == FollowMode::Orbit {
+        if def.mode.turns() {
             self.yaw -= input.rotate.x;
             let (low, high) = (
                 def.min_pitch.min(def.max_pitch),
@@ -104,7 +104,7 @@ impl FollowCamera {
             self.pitch = (self.pitch + input.rotate.y)
                 .clamp(low.max(-89.0).to_radians(), high.min(89.0).to_radians());
         }
-        if def.mode != FollowMode::Fixed {
+        if !matches!(def.mode, FollowMode::Fixed | FollowMode::FirstPerson) {
             let base = def.distance.max(0.01);
             self.distance = (self.distance - input.zoom).clamp(base * NEAREST, base * FARTHEST);
         }
@@ -300,22 +300,37 @@ fn advance(
             continue;
         };
         let aim = place.translation() + Vec3::Y * camera.def.height;
+        let eyes = camera.def.mode == FollowMode::FirstPerson;
         let pivot = match camera.pivot {
-            Some(pivot) => pivot.lerp(aim, catch_up(camera.def.smoothing, dt)),
-            None => aim,
+            // eyes that lag behind their head make the picture swim
+            Some(pivot) if !eyes => pivot.lerp(aim, catch_up(camera.def.smoothing, dt)),
+            _ => aim,
         };
         if camera.pivot != Some(pivot) {
             camera.pivot = Some(pivot);
         }
         let rotation = camera.rotation();
         let back = rotation * Vec3::Z;
-        let mut distance = camera.distance;
+        let mut from = pivot;
+        let mut distance = if eyes { 0.0 } else { camera.distance };
+        let side = camera.def.side;
+        if camera.def.mode == FollowMode::Shoulder && side != 0.0 {
+            let out = rotation * Vec3::X * side.signum();
+            let mut reach = side.abs();
+            if camera.def.collide
+                && let Ok(out) = Dir3::new(out)
+            {
+                reach = clear(pivot, out, reach, target);
+            }
+            from += out * reach;
+        }
         if camera.def.collide
+            && distance > 0.0
             && let Ok(back) = Dir3::new(back)
         {
-            distance = clear(pivot, back, distance, target);
+            distance = clear(from, back, distance, target);
         }
-        let next = Transform::from_translation(pivot + back * distance).with_rotation(rotation);
+        let next = Transform::from_translation(from + back * distance).with_rotation(rotation);
         if let Ok(mut transform) = transforms.p1().get_mut(entity)
             && *transform != next
         {
@@ -378,6 +393,26 @@ mod tests {
         let before = fixed.clone();
         fixed.steer(turn);
         assert_eq!(fixed, before);
+    }
+
+    #[test]
+    fn eyes_and_a_shoulder_turn_like_an_orbit() {
+        let turn = CameraInput {
+            rotate: Vec2::new(0.5, 0.2),
+            zoom: 1.0,
+        };
+        let mut eyes = camera(FollowMode::FirstPerson);
+        let before = eyes.clone();
+        eyes.steer(turn);
+        assert_eq!(eyes.yaw, before.yaw - 0.5);
+        assert_eq!(eyes.pitch, before.pitch + 0.2);
+        // nothing to zoom at no distance
+        assert_eq!(eyes.distance, before.distance);
+        let mut shoulder = camera(FollowMode::Shoulder);
+        let before = shoulder.clone();
+        shoulder.steer(turn);
+        assert_eq!(shoulder.yaw, before.yaw - 0.5);
+        assert!(shoulder.distance < before.distance);
     }
 
     #[test]

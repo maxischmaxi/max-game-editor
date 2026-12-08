@@ -409,6 +409,82 @@ fn a_follow_camera_stays_behind_its_target() {
 }
 
 #[test]
+fn a_first_person_camera_sits_in_the_eyes() {
+    let (mut app, hero) = standing();
+    let def = FollowCameraDef {
+        mode: FollowMode::FirstPerson,
+        pitch: 0.0,
+        yaw: 0.0,
+        ..default()
+    };
+    let camera = app
+        .world_mut()
+        .spawn(FollowCamera::new(def).with_target(hero))
+        .id();
+    walk(&mut app, hero, Vec3::X);
+    run(&mut app, 1.0);
+    // no lag and no distance, also while it walks
+    let eye = *app.world().get::<Transform>(camera).unwrap();
+    let eyes = place(&app, hero) + Vec3::Y * def.height;
+    assert!(eye.translation.distance(eyes) < 0.05, "{eye:?} {eyes}");
+    assert!(eye.forward().dot(Vec3::NEG_Z) > 0.999);
+    // it looks where the player turns it
+    let turn = CameraInput {
+        rotate: Vec2::new(-std::f32::consts::FRAC_PI_2, 0.0),
+        zoom: 3.0,
+    };
+    *app.world_mut().get_mut::<CameraInput>(camera).unwrap() = turn;
+    run(&mut app, 0.1);
+    let eye = *app.world().get::<Transform>(camera).unwrap();
+    assert!(eye.forward().dot(Vec3::NEG_X) > 0.999, "{:?}", eye.forward());
+    let eyes = place(&app, hero) + Vec3::Y * def.height;
+    assert!(eye.translation.distance(eyes) < 0.05, "{eye:?} {eyes}");
+}
+
+#[test]
+fn a_shoulder_camera_sits_to_the_side_and_gives_way_to_walls() {
+    let (mut app, hero) = standing();
+    let def = FollowCameraDef {
+        mode: FollowMode::Shoulder,
+        distance: 2.0,
+        pitch: 0.0,
+        yaw: 0.0,
+        side: 0.6,
+        smoothing: 0.0,
+        ..default()
+    };
+    let camera = app
+        .world_mut()
+        .spawn(FollowCamera::new(def).with_target(hero))
+        .id();
+    run(&mut app, 0.2);
+    let pivot = place(&app, hero) + Vec3::Y * def.height;
+    let eye = *app.world().get::<Transform>(camera).unwrap();
+    let from = eye.translation - pivot;
+    assert!(from.abs_diff_eq(Vec3::new(0.6, 0.0, 2.0), 0.02), "{from}");
+    // it looks ahead past the target, not at it
+    assert!(eye.forward().dot(Vec3::NEG_Z) > 0.999);
+
+    // a wall right of the target pushes it back towards the middle
+    let wall = Vec3::new(pivot.x + 0.4 + 0.5, 3.0, 0.0);
+    block(&mut app, wall, Vec3::new(1.0, 3.0, 40.0), Quat::IDENTITY);
+    run(&mut app, 0.2);
+    let eye = app.world().get::<Transform>(camera).unwrap().translation;
+    let side = eye.x - pivot.x;
+    assert!(side < 0.25 && side > -0.01, "the camera is {side} to the side");
+
+    // the left shoulder is free
+    app.world_mut()
+        .get_mut::<FollowCamera>(camera)
+        .unwrap()
+        .def
+        .side = -0.6;
+    run(&mut app, 0.2);
+    let eye = app.world().get::<Transform>(camera).unwrap().translation;
+    assert!((eye.x - pivot.x + 0.6).abs() < 0.02, "the camera is at {eye}");
+}
+
+#[test]
 fn a_sensor_notices_it() {
     let (mut app, hero) = standing();
     let seen = Arc::new(Mutex::new(Vec::new()));

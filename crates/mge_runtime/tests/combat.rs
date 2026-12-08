@@ -461,3 +461,100 @@ fn damage_heals_below_zero_and_stays_in_its_bounds() {
         vec![(target, 20.0, 30.0), (target, -500.0, 50.0)]
     );
 }
+
+#[test]
+fn a_reload_takes_its_shots_from_the_inventory() {
+    let mut app = app();
+    let target = dummy(&mut app, Vec3::new(6.0, 1.0, 0.0), 1000.0);
+    let mut carried = Inventory::default();
+    carried.add("bullets", 4);
+    let holder = app.world_mut().spawn((Transform::default(), carried)).id();
+    let pistol = Weapon {
+        damage: 1.0,
+        rate: 0.0,
+        magazine: 3,
+        reload: 0.1,
+        ammo: "bullets".into(),
+        ..default()
+    };
+    let gun = weapon(&mut app, pistol);
+    app.world_mut().entity_mut(holder).add_child(gun);
+    steps(&mut app, 4);
+    let left = |app: &App| {
+        app.world()
+            .get::<Inventory>(holder)
+            .unwrap()
+            .count("bullets")
+    };
+    // it comes loaded
+    assert_eq!(left(&app), 4);
+
+    pull(&mut app, gun, true);
+    steps(&mut app, 3);
+    assert_eq!(health(&app, target), 997.0);
+    // the reload of 0.1 s, then three of the four
+    steps(&mut app, 12);
+    assert_eq!(left(&app), 1);
+    assert_eq!(health(&app, target), 994.0);
+    // the last one, and then nothing: no reload starts without a reserve
+    steps(&mut app, 40);
+    assert_eq!(left(&app), 0);
+    assert_eq!(health(&app, target), 993.0);
+    let state = *app.world().get::<WeaponState>(gun).unwrap();
+    assert_eq!((state.ammo, state.reloading), (0, 0.0));
+
+    app.world_mut()
+        .get_mut::<Inventory>(holder)
+        .unwrap()
+        .add("bullets", 2);
+    steps(&mut app, 20);
+    assert_eq!(health(&app, target), 991.0);
+}
+
+#[test]
+fn only_the_weapon_in_the_hand_shoots() {
+    let mut app = app();
+    let target = dummy(&mut app, Vec3::new(6.0, 1.0, 0.0), 1000.0);
+    let light = Weapon {
+        damage: 1.0,
+        rate: 0.0,
+        magazine: 0,
+        ..default()
+    };
+    let heavy = Weapon {
+        damage: 100.0,
+        ..light.clone()
+    };
+    let (light, heavy) = (weapon(&mut app, light), weapon(&mut app, heavy));
+    let loadout = Loadout {
+        weapons: vec![light, heavy],
+        active: 0,
+    };
+    let aim = WeaponIntent {
+        fire: true,
+        origin: Vec3::Y,
+        direction: Vec3::X,
+        ..default()
+    };
+    let holder = app.world_mut().spawn((loadout, aim)).id();
+    steps(&mut app, 4);
+    // a step may be missed or doubled by the clock, the kind of shot is not
+    let lost = 1000.0 - health(&app, target);
+    assert!((3.0..=5.0).contains(&lost), "{lost}");
+
+    let mut loadout = app.world_mut().get_mut::<Loadout>(holder).unwrap();
+    loadout.cycle(1);
+    assert_eq!(loadout.weapon(), Some(heavy));
+    let before = health(&app, target);
+    steps(&mut app, 2);
+    let lost = before - health(&app, target);
+    assert!(lost >= 100.0 && lost % 100.0 == 0.0, "{lost}");
+    // around the end, and not past it
+    let mut loadout = app.world_mut().get_mut::<Loadout>(holder).unwrap();
+    loadout.cycle(1);
+    assert_eq!(loadout.weapon(), Some(light));
+    loadout.cycle(-1);
+    assert_eq!(loadout.weapon(), Some(heavy));
+    loadout.select(7);
+    assert_eq!(loadout.active, 1);
+}

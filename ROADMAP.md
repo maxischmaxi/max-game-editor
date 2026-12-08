@@ -108,9 +108,10 @@ above 16.7 ms and with constant memory.
 
 ### m4 — shooter basics and network prediction
 
-- [ ] physics queries (raycast, shapecast, overlap) as an engine layer over avian
-- [ ] hitboxes per bone, hitscan and ballistics, damage events
-- [ ] first person and shoulder camera, weapon and inventory building blocks
+- [x] physics queries (raycast, shapecast, overlap) as an engine layer over avian: `Casts`, `CastFilter` and `Hit` in `mge_runtime::cast`
+- [x] hitboxes per bone, hitscan and ballistics, damage events: `Health`, `Damage`, `Weapon`, `Projectile` and `HitZones` in `mge_runtime::combat`, tested without a window
+- [ ] open: a game that has a component called `Health`, `HitZones`, `Weapon`, `Inventory` or `Loadout` of its own does not start, the names are taken by the engine
+- [x] first person and shoulder camera, weapon and inventory building blocks: `FollowMode::FirstPerson` and `Shoulder`, `Inventory`, `Loadout` and reloading from a reserve in `mge_runtime::combat`, tested without a window
 - [ ] `mge_net`: client prediction and reconciliation on `MoveIntent`, interpolation, lag compensation for hits
 - [ ] `examples/shooter_testbed`: a crate and an editor project in this repository
 - [ ] editor: prefab apply and revert, configurable key bindings

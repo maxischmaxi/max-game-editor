@@ -70,6 +70,17 @@ pub enum FollowMode {
     TopDown,
     /// Keeps its angles, only follows.
     Fixed,
+    /// Sits at the height of the eyes and looks where the player looks.
+    FirstPerson,
+    /// An orbit close behind the target, moved to the side by `side`.
+    Shoulder,
+}
+
+impl FollowMode {
+    /// The player turns the camera.
+    pub fn turns(self) -> bool {
+        matches!(self, Self::Orbit | Self::FirstPerson | Self::Shoulder)
+    }
 }
 
 /// Makes the camera on the same entity follow another entity. Angles are
@@ -91,6 +102,9 @@ pub struct FollowCameraDef {
     pub smoothing: f32,
     /// Comes closer rather than looking through a wall.
     pub collide: bool,
+    /// Metres to the right of the target for a shoulder camera, less than
+    /// zero is the left shoulder.
+    pub side: f32,
 }
 
 impl Default for FollowCameraDef {
@@ -106,6 +120,7 @@ impl Default for FollowCameraDef {
             max_pitch: 75.0,
             smoothing: 0.12,
             collide: true,
+            side: 0.5,
         }
     }
 }
@@ -116,6 +131,8 @@ impl FollowCameraDef {
         match mode {
             FollowMode::TopDown => 55.0,
             FollowMode::Orbit | FollowMode::Fixed => 15.0,
+            FollowMode::FirstPerson => 0.0,
+            FollowMode::Shoulder => 10.0,
         }
     }
 }

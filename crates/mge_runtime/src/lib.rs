@@ -347,8 +347,8 @@ pub mod prelude {
     pub use crate::cast::{CastFilter, Casts, Hit};
     #[cfg(feature = "avian3d")]
     pub use crate::combat::{
-        Damage, Damaged, Died, Health, HitZone, HitZones, Projectile, ProjectileHit, ShotFired,
-        Weapon, WeaponIntent, WeaponState,
+        Damage, Damaged, Died, Health, HitZone, HitZones, Inventory, ItemStack, Loadout,
+        Projectile, ProjectileHit, ShotFired, Weapon, WeaponIntent, WeaponState,
     };
     pub use crate::dof::{DofSettings, MgeDepthOfField};
     pub use crate::origin::{OriginShifted, WorldOrigin};

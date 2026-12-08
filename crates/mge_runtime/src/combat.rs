@@ -5,6 +5,10 @@
 //! where it aims and whether the trigger is held, the same way it fills a
 //! `MoveIntent` to walk. Everything runs in the fixed step.
 //!
+//! A holder with several weapons has a [`Loadout`] and one intent for all of
+//! them. A weapon that names an item reloads from the [`Inventory`] of its
+//! holder.
+//!
 //! With [`HitZones`] a hit counts by the bone its collider follows. Colliders
 //! of a model that follow a bone are the hit boxes, make them sensors so
 //! nothing bumps into them.
@@ -133,6 +137,9 @@ pub struct Weapon {
     pub automatic: bool,
     /// The collision layers a shot can hit, a bit each.
     pub layers: u32,
+    /// The item a reload takes its shots from, out of the nearest
+    /// [`Inventory`] from the weapon up. Empty reloads for nothing.
+    pub ammo: String,
     /// Who shoots: never hit, and named as the source of the damage. Without
     /// one it is the nearest entity above the weapon that has [`Health`].
     pub owner: Option<Entity>,
@@ -152,7 +159,81 @@ impl Default for Weapon {
             gravity: 1.0,
             automatic: true,
             layers: u32::MAX,
+            ammo: String::new(),
             owner: None,
+        }
+    }
+}
+
+/// A number of one kind of thing.
+#[derive(Reflect, Debug, Clone, PartialEq, Default)]
+#[reflect(Default)]
+pub struct ItemStack {
+    pub item: String,
+    pub count: u32,
+}
+
+/// What somebody carries, counted by name.
+#[derive(Component, Reflect, Debug, Clone, PartialEq, Default)]
+#[reflect(Component, Default)]
+pub struct Inventory {
+    pub items: Vec<ItemStack>,
+}
+
+impl Inventory {
+    pub fn count(&self, item: &str) -> u32 {
+        let stack = self.items.iter().find(|stack| stack.item == item);
+        stack.map_or(0, |stack| stack.count)
+    }
+
+    pub fn add(&mut self, item: &str, count: u32) {
+        match self.items.iter_mut().find(|stack| stack.item == item) {
+            Some(stack) => stack.count = stack.count.saturating_add(count),
+            None => self.items.push(ItemStack {
+                item: item.to_owned(),
+                count,
+            }),
+        }
+    }
+
+    /// Takes up to `count` and says how many it were.
+    pub fn take(&mut self, item: &str, count: u32) -> u32 {
+        let Some(stack) = self.items.iter_mut().find(|stack| stack.item == item) else {
+            return 0;
+        };
+        let taken = stack.count.min(count);
+        stack.count -= taken;
+        taken
+    }
+}
+
+/// The weapons somebody carries. The [`WeaponIntent`] next to it goes to the
+/// one in the hand, the others hold still.
+#[derive(Component, Reflect, Debug, Clone, PartialEq, Default)]
+#[reflect(Component, Default)]
+#[require(WeaponIntent)]
+pub struct Loadout {
+    pub weapons: Vec<Entity>,
+    /// Which of them is in the hand.
+    pub active: u32,
+}
+
+impl Loadout {
+    pub fn weapon(&self) -> Option<Entity> {
+        self.weapons.get(self.active as usize).copied()
+    }
+
+    /// Takes the weapon `steps` further, around the ends.
+    pub fn cycle(&mut self, steps: i32) {
+        let count = self.weapons.len() as i32;
+        if count > 0 {
+            self.active = (self.active as i32 + steps).rem_euclid(count) as u32;
+        }
+    }
+
+    pub fn select(&mut self, index: u32) {
+        if (index as usize) < self.weapons.len() {
+            self.active = index;
         }
     }
 }
@@ -227,10 +308,12 @@ pub(crate) fn plugin(app: &mut App) {
         .register_game_component::<Health>()
         .register_game_component::<HitZones>()
         .register_game_component::<Weapon>()
+        .register_game_component::<Inventory>()
+        .register_game_component::<Loadout>()
         .add_systems(
             FixedUpdate,
             (
-                (fire, fly)
+                (hand, fire, fly)
                     .chain()
                     // a game may leave the physics out, then nothing shoots
                     .run_if(resource_exists::<avian3d::collider_tree::ColliderTrees>),
@@ -259,11 +342,14 @@ enum Met {
 }
 
 impl Targets<'_, '_> {
+    /// `entity` and what it hangs under, nearest first.
+    fn up(&self, entity: Entity) -> impl Iterator<Item = Entity> + '_ {
+        std::iter::once(entity).chain(self.parents.iter_ancestors(entity))
+    }
+
     /// The nearest entity from `entity` up that has health.
     fn owner(&self, entity: Entity) -> Option<Entity> {
-        std::iter::once(entity)
-            .chain(self.parents.iter_ancestors(entity))
-            .find(|entity| self.health.contains(*entity))
+        self.up(entity).find(|entity| self.health.contains(*entity))
     }
 
     fn meet(&self, hit: &Hit, sensor: bool) -> Met {
@@ -332,6 +418,42 @@ pub fn spread(aim: Dir3, spread: f32, shot: u32, pellet: u32) -> Dir3 {
     Dir3::new(turned).unwrap_or(aim)
 }
 
+/// Gives the intent of a holder to the weapon in the hand.
+fn hand(
+    mut holders: Query<(&Loadout, &mut WeaponIntent), Without<Weapon>>,
+    mut weapons: Query<&mut WeaponIntent, With<Weapon>>,
+) {
+    for (loadout, mut wanted) in &mut holders {
+        let active = loadout.weapon();
+        for weapon in &loadout.weapons {
+            let Ok(mut intent) = weapons.get_mut(*weapon) else {
+                continue;
+            };
+            let next = match Some(*weapon) == active {
+                true => *wanted,
+                false => WeaponIntent::default(),
+            };
+            if *intent != next {
+                *intent = next;
+            }
+        }
+        // asked once, like on the weapon itself
+        if wanted.reload {
+            wanted.reload = false;
+        }
+    }
+}
+
+/// Fills the magazine, from the reserve when the weapon names one.
+fn refill(weapon: &Weapon, state: &mut WeaponState, reserve: Option<&mut Inventory>) {
+    let missing = weapon.magazine.saturating_sub(state.ammo);
+    state.ammo += match (weapon.ammo.is_empty(), reserve) {
+        (true, _) => missing,
+        (false, Some(reserve)) => reserve.take(&weapon.ammo, missing),
+        (false, None) => 0,
+    };
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fire(
     time: Res<Time>,
@@ -346,11 +468,20 @@ fn fire(
         &mut WeaponIntent,
         &GlobalTransform,
     )>,
+    mut inventories: Query<&mut Inventory>,
     mut damage: MessageWriter<Damage>,
     mut commands: Commands,
 ) {
     let dt = time.delta_secs();
     for (entity, weapon, mut state, mut intent, place) in &mut weapons {
+        let holder = targets
+            .up(entity)
+            .find(|above| inventories.contains(*above));
+        let mut reserve = holder.and_then(|holder| inventories.get_mut(holder).ok());
+        let stocked = weapon.ammo.is_empty()
+            || reserve
+                .as_ref()
+                .is_some_and(|reserve| reserve.count(&weapon.ammo) > 0);
         if !state.loaded {
             state.loaded = true;
             state.ammo = weapon.magazine;
@@ -367,23 +498,25 @@ fn fire(
             if state.reloading > 0.0 {
                 continue;
             }
-            state.ammo = weapon.magazine;
+            refill(weapon, &mut state, reserve.as_deref_mut());
         }
         let limited = weapon.magazine > 0;
         let wants = intent.fire && (weapon.automatic || pressed);
         let empty = limited && state.ammo == 0;
-        if limited && state.ammo < weapon.magazine && (intent.reload || (empty && wants)) {
+        let asked = intent.reload || (empty && wants);
+        if limited && stocked && state.ammo < weapon.magazine && asked {
             intent.reload = false;
             state.reloading = weapon.reload.max(0.0);
             if state.reloading > 0.0 {
                 continue;
             }
-            state.ammo = weapon.magazine;
+            refill(weapon, &mut state, reserve.as_deref_mut());
         }
         if intent.reload {
             intent.reload = false;
         }
-        if !wants || state.cooldown > 0.0 {
+        // nothing left to load either
+        if !wants || state.cooldown > 0.0 || (limited && state.ammo == 0) {
             continue;
         }
         let (origin, aim) = match Dir3::new(intent.direction) {

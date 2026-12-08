@@ -1151,11 +1151,19 @@ fn follow_camera_ui(ui: &mut egui::Ui, camera: &mut mge_format::FollowCameraDef,
         });
     }
     row(ui, "target", |ui| fields::entity_field(ui, &mut camera.target, catalog));
-    let modes = [FollowMode::Orbit, FollowMode::TopDown, FollowMode::Fixed];
+    let modes = [
+        FollowMode::Orbit,
+        FollowMode::TopDown,
+        FollowMode::Fixed,
+        FollowMode::FirstPerson,
+        FollowMode::Shoulder,
+    ];
     let shown = [
         (theme::icon::ARROWS_CLOCKWISE, "Orbit: the player turns it"),
         (theme::icon::ARROW_DOWN, "Top down: from above, only zooms"),
         (theme::icon::LOCK, "Fixed: always from the same angle"),
+        (theme::icon::EYE, "First person: from the eyes of the target"),
+        (theme::icon::USER, "Shoulder: close behind and to the side"),
     ];
     row(ui, "mode", |ui| {
         let now = modes.iter().position(|mode| *mode == camera.mode).unwrap_or(0);
@@ -1167,7 +1175,14 @@ fn follow_camera_ui(ui: &mut egui::Ui, camera: &mut mge_format::FollowCameraDef,
             camera.mode = modes[picked];
         }
     });
-    row(ui, "distance", |ui| drag(ui, &mut camera.distance, 0.05, 0.1));
+    if camera.mode != FollowMode::FirstPerson {
+        row(ui, "distance", |ui| drag(ui, &mut camera.distance, 0.05, 0.1));
+    }
+    if camera.mode == FollowMode::Shoulder {
+        row_hint(ui, "side", "Metres to the right, less than zero is the left shoulder.", |ui| {
+            fill(ui, DragValue::new(&mut camera.side).speed(0.01));
+        });
+    }
     row_hint(ui, "height", "How far above the target's origin it looks.", |ui| {
         drag(ui, &mut camera.height, 0.01, 0.0);
     });
@@ -1178,7 +1193,7 @@ fn follow_camera_ui(ui: &mut egui::Ui, camera: &mut mge_format::FollowCameraDef,
         degrees(ui, &mut camera.pitch, -89.0..=89.0);
     });
     row(ui, "yaw", |ui| degrees(ui, &mut camera.yaw, -180.0..=180.0));
-    if camera.mode == FollowMode::Orbit {
+    if camera.mode.turns() {
         row(ui, "min pitch", |ui| degrees(ui, &mut camera.min_pitch, -89.0..=89.0));
         row(ui, "max pitch", |ui| degrees(ui, &mut camera.max_pitch, -89.0..=89.0));
     }
