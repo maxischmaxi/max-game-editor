@@ -282,6 +282,8 @@ mod physics2d;
 #[cfg(feature = "avian3d")]
 pub mod cast;
 #[cfg(feature = "avian3d")]
+pub mod combat;
+#[cfg(feature = "avian3d")]
 mod physics3d;
 mod render;
 pub mod shader_material;
@@ -343,6 +345,11 @@ pub mod prelude {
     };
     #[cfg(feature = "avian3d")]
     pub use crate::cast::{CastFilter, Casts, Hit};
+    #[cfg(feature = "avian3d")]
+    pub use crate::combat::{
+        Damage, Damaged, Died, Health, HitZone, HitZones, Projectile, ProjectileHit, ShotFired,
+        Weapon, WeaponIntent, WeaponState,
+    };
     pub use crate::dof::{DofSettings, MgeDepthOfField};
     pub use crate::origin::{OriginShifted, WorldOrigin};
     pub use crate::stream::StreamAnchor;
@@ -631,6 +638,8 @@ impl Plugin for MgePlugin {
         physics3d::plugin(app);
         #[cfg(feature = "avian3d")]
         controller::plugin(app);
+        #[cfg(feature = "avian3d")]
+        combat::plugin(app);
         follow::plugin(app);
         origin::plugin(app);
         nav::plugin(app);

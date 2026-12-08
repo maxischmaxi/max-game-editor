@@ -132,6 +132,10 @@ name = "cast"
 required-features = ["avian3d"]
 
 [[test]]
+name = "combat"
+required-features = ["avian3d"]
+
+[[test]]
 name = "ui"
 required-features = ["ui"]
 
