@@ -6,17 +6,13 @@
 //! without stars, clouds and bodies, and blurred into two small cubes. That
 //! needs nothing of the device, so it is the same on the web.
 
-use bevy::asset::RenderAssetUsages;
-use bevy::image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
-use bevy::render::render_resource::{
-    Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
-};
 use mge_format::SkyState;
 
 use super::material::{SkyMotion, SkyUniform};
 use super::{MapSky, SkyConfig, SkyStatus};
 use crate::assets::linear_of;
+use crate::cubemap::{filtered, image, levels, luminance};
 
 /// Side of the cube that is mirrored, its smaller steps are for rougher
 /// surfaces.
@@ -84,154 +80,16 @@ fn radiance(sky: &SkyUniform, ray: Vec3) -> Vec3 {
     color.lerp(ground, smoothstep(0.0, -0.12, ray.y) * 0.9)
 }
 
-/// Where a texel of a cube looks in the world. The faces are +x -x +y -y +z
-/// -z of a cube that is mirrored along z, as bevy reads them.
-fn direction(face: usize, u: f32, v: f32) -> Vec3 {
-    let (s, t) = (u * 2.0 - 1.0, v * 2.0 - 1.0);
-    let cube = match face {
-        0 => Vec3::new(1.0, -t, -s),
-        1 => Vec3::new(-1.0, -t, s),
-        2 => Vec3::new(s, 1.0, t),
-        3 => Vec3::new(s, -1.0, -t),
-        4 => Vec3::new(s, -t, 1.0),
-        _ => Vec3::new(-s, -t, -1.0),
-    };
-    Vec3::new(cube.x, cube.y, -cube.z).normalize()
-}
-
-/// Two numbers in 0..1 that spread evenly over `count` picks.
-fn spread(index: u32, count: u32) -> (f32, f32) {
-    (
-        (index as f32 + 0.5) / count as f32,
-        index.reverse_bits() as f32 * 2.328_306_4e-10,
-    )
-}
-
-/// The sky as a matte surface facing `normal` is lit by it.
-fn matte(sky: &SkyUniform, normal: Vec3) -> Vec3 {
-    const PICKS: u32 = 64;
-    let (side, other) = normal.any_orthonormal_pair();
-    let mut sum = Vec3::ZERO;
-    for index in 0..PICKS {
-        let (a, b) = spread(index, PICKS);
-        let (sin, cos) = (a * std::f32::consts::TAU).sin_cos();
-        let out = b.sqrt();
-        let ray = side * (out * cos) + other * (out * sin) + normal * (1.0 - b).sqrt();
-        sum += radiance(sky, ray);
-    }
-    sum / PICKS as f32
-}
-
-/// The sky as a surface of a roughness mirrors it towards `normal`.
-fn mirrored(sky: &SkyUniform, normal: Vec3, roughness: f32) -> Vec3 {
-    const PICKS: u32 = 48;
-    if roughness <= 0.0 {
-        return radiance(sky, normal);
-    }
-    let alpha = roughness * roughness;
-    let (side, other) = normal.any_orthonormal_pair();
-    let (mut sum, mut weight) = (Vec3::ZERO, 0.0);
-    for index in 0..PICKS {
-        let (a, b) = spread(index, PICKS);
-        let (sin, cos) = (a * std::f32::consts::TAU).sin_cos();
-        let up = ((1.0 - b) / (1.0 + (alpha * alpha - 1.0) * b)).sqrt();
-        let out = (1.0 - up * up).max(0.0).sqrt();
-        let half = side * (out * cos) + other * (out * sin) + normal * up;
-        let ray = half * (2.0 * normal.dot(half)) - normal;
-        let facing = normal.dot(ray);
-        if facing > 0.0 {
-            sum += radiance(sky, ray) * facing;
-            weight += facing;
-        }
-    }
-    if weight > 0.0 { sum / weight } else { sum }
-}
-
-fn levels(side: u32) -> u32 {
-    side.ilog2() + 1
-}
-
-/// One cube, face after face and in each its steps from the largest.
-fn cube(side: u32, steps: u32, texel: impl Fn(Vec3, u32) -> Vec3) -> Vec<Vec3> {
-    let mut texels = Vec::new();
-    for face in 0..6 {
-        for step in 0..steps {
-            let size = (side >> step).max(1);
-            for y in 0..size {
-                for x in 0..size {
-                    let u = (x as f32 + 0.5) / size as f32;
-                    let v = (y as f32 + 0.5) / size as f32;
-                    texels.push(texel(direction(face, u, v), step));
-                }
-            }
-        }
-    }
-    texels
-}
-
 /// The two cubes of a sky, matte and mirrored, at a brightness of one.
 fn cubes(sky: &SkyUniform) -> (Vec<Vec3>, Vec<Vec3>) {
-    let mut diffuse = cube(DIFFUSE, 1, |ray, _| matte(sky, ray));
-    let steps = levels(SPECULAR);
-    let mut specular = cube(SPECULAR, steps, |ray, step| {
-        mirrored(sky, ray, step as f32 / (steps - 1) as f32)
-    });
-    let luminance = |color: &Vec3| color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
-    let mean = diffuse.iter().map(luminance).sum::<f32>() / diffuse.len() as f32;
+    let (mut diffuse, mut specular) = filtered(DIFFUSE, SPECULAR, Vec3::ONE, &|ray, _| radiance(sky, ray));
+    let mean = diffuse.iter().map(|color| luminance(*color)).sum::<f32>() / diffuse.len() as f32;
     if mean > 1e-6 {
         for texel in diffuse.iter_mut().chain(&mut specular) {
             *texel /= mean;
         }
     }
     (diffuse, specular)
-}
-
-/// A number as the 16 bits a texture holds it in, nothing below zero.
-fn half(value: f32) -> u16 {
-    if value.is_nan() || value <= 0.0 {
-        return 0;
-    }
-    let bits = value.min(65000.0).to_bits();
-    let exponent = ((bits >> 23) & 0xff) as i32 - 112;
-    let mantissa = bits & 0x7f_ffff;
-    if exponent <= 0 {
-        if exponent < -10 {
-            return 0;
-        }
-        return ((((mantissa | 0x80_0000) >> (1 - exponent)) + 0x1000) >> 13) as u16;
-    }
-    (((exponent as u32) << 10) + ((mantissa + 0x1000) >> 13)) as u16
-}
-
-fn image(side: u32, steps: u32, texels: &[Vec3]) -> Image {
-    let mut data = Vec::with_capacity(texels.len() * 8);
-    for texel in texels {
-        for value in [texel.x, texel.y, texel.z, 1.0] {
-            data.extend_from_slice(&half(value).to_le_bytes());
-        }
-    }
-    let mut image = Image {
-        data: Some(data),
-        asset_usage: RenderAssetUsages::RENDER_WORLD,
-        ..default()
-    };
-    image.texture_descriptor.size = Extent3d {
-        width: side,
-        height: side,
-        depth_or_array_layers: 6,
-    };
-    image.texture_descriptor.dimension = TextureDimension::D2;
-    image.texture_descriptor.format = TextureFormat::Rgba16Float;
-    image.texture_descriptor.mip_level_count = steps;
-    image.texture_view_descriptor = Some(TextureViewDescriptor {
-        dimension: Some(TextureViewDimension::Cube),
-        ..default()
-    });
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        mipmap_filter: ImageFilterMode::Linear,
-        ..ImageSamplerDescriptor::linear()
-    });
-    image
 }
 
 /// The numbers of a sky its light depends on.
@@ -315,33 +173,6 @@ mod tests {
     }
 
     #[test]
-    fn numbers_become_halves() {
-        assert_eq!(half(0.0), 0);
-        assert_eq!(half(-3.0), 0);
-        assert_eq!(half(f32::NAN), 0);
-        assert_eq!(half(1.0), 0x3c00);
-        assert_eq!(half(0.5), 0x3800);
-        assert_eq!(half(2.0), 0x4000);
-        assert_eq!(half(65504.0), half(65000.0));
-        // below the smallest whole step there are still parts of one
-        assert_eq!(half(2.0_f32.powi(-15)), 0x0200);
-    }
-
-    #[test]
-    fn the_faces_look_where_bevy_reads_them() {
-        let middle = |face| direction(face, 0.5, 0.5);
-        assert_eq!(middle(0), Vec3::X);
-        assert_eq!(middle(1), Vec3::NEG_X);
-        assert_eq!(middle(2), Vec3::Y);
-        assert_eq!(middle(3), Vec3::NEG_Y);
-        // the cube is mirrored along z
-        assert_eq!(middle(4), Vec3::NEG_Z);
-        assert_eq!(middle(5), Vec3::Z);
-        // the first row of a side face is its top
-        assert!(direction(0, 0.5, 0.1).y > 0.0);
-    }
-
-    #[test]
     fn the_cubes_hold_the_sky_above_and_the_ground_below() {
         let sky = noon();
         let (diffuse, specular) = cubes(&sky);
@@ -357,7 +188,6 @@ mod tests {
                 .all(|c| c.is_finite() && c.min_element() >= 0.0)
         );
 
-        let luminance = |color: Vec3| color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
         let mean = diffuse.iter().map(|c| luminance(*c)).sum::<f32>() / diffuse.len() as f32;
         assert!((mean - 1.0).abs() < 1e-3);
 
@@ -372,7 +202,7 @@ mod tests {
         assert_ne!(up, down);
         // the roughest step is one texel a face and close to the matte light
         let rough = specular[2 * face + face - 1];
-        let matte_up = matte(&sky, Vec3::Y) / (matte(&sky, Vec3::Y).length());
+        let matte_up = crate::cubemap::matte(&|ray| radiance(&sky, ray), Vec3::Y).normalize();
         assert!(rough.normalize().dot(matte_up) > 0.98);
 
         let image = image(SPECULAR, levels(SPECULAR), &specular);

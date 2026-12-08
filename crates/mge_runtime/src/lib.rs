@@ -248,6 +248,7 @@ pub mod assets;
 pub mod bench;
 mod bones;
 pub mod components;
+mod cubemap;
 pub mod controller;
 pub mod decal;
 pub mod sprite_anim;
@@ -293,6 +294,7 @@ pub mod shader_material;
 mod sky;
 mod spawn;
 pub mod origin;
+mod probe;
 pub mod stream;
 pub mod terrain;
 pub mod texture;
@@ -328,6 +330,7 @@ pub use lod::{
 pub use render::{RenderSettings, render_plugin};
 pub use shader_material::{BAKE_DEF, MgeShaderExt, MgeShaderMaterial, TEMPLATE_SHADER};
 pub use look::{LookSettings, LookSystems, MapLookCamera, NoMapLook};
+pub use probe::{ProbeCamera, ProbeSystems, ReflectionProbe, ReflectionProbeSettings};
 pub use sky::{
     MapSky, MapSkyShader, MgeSkyMaterial, NoSkyCamera, SKY_TEMPLATE_SHADER, SkyBodyUniform,
     SkyCamera, SkyCameraSettings, SkyConfig, SkyLight, SkyMoon, SkyMotion, SkyStatus, SkySun,
@@ -359,6 +362,8 @@ pub mod prelude {
     };
     pub use crate::dof::{DofSettings, MgeDepthOfField};
     pub use crate::look::{LookSettings, LookSystems, MapLookCamera, NoMapLook};
+    pub use crate::probe::{ProbeCamera, ProbeSystems, ReflectionProbe, ReflectionProbeSettings};
+    pub use mge_format::ReflectionProbeDef;
     pub use crate::origin::{OriginShifted, WorldOrigin};
     pub use crate::stream::StreamAnchor;
     pub use crate::spline::{
@@ -624,6 +629,7 @@ impl Plugin for MgePlugin {
         terrain::sync::plugin(app);
         sky::plugin(app, self.sky.clone());
         look::plugin(app);
+        probe::plugin(app, rendered);
         graphics::plugin(app, self.graphics.clone(), self.graphics_config.clone());
         if rendered {
             // the default plugins leave it out, a map can ask for it

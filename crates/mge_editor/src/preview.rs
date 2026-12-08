@@ -813,6 +813,8 @@ enum Mark {
     Effect,
     /// A decal, it is picked at its middle.
     Decal,
+    /// A reflection probe, with the sides of its box.
+    Probe(Vec3),
 }
 
 /// Radius within which a click takes the mark of a point.
@@ -832,6 +834,9 @@ fn mark_of(entity: &EntityDef) -> Option<(Mark, Color)> {
         }
         ComponentDef::ParticleEmitter(_) => Some((Mark::Effect, Color::srgb(1.0, 0.6, 0.9))),
         ComponentDef::Decal(_) => Some((Mark::Decal, Color::srgb(0.95, 0.6, 0.35))),
+        ComponentDef::ReflectionProbe(probe) => {
+            Some((Mark::Probe(probe.size), Color::srgb(0.6, 0.85, 0.95)))
+        }
         ComponentDef::AudioSource(source) => {
             let reach = (source.spatial).then_some((source.reference_distance, source.max_distance));
             Some((Mark::Sound(reach), Color::srgb(0.45, 0.9, 0.6)))
@@ -956,6 +961,13 @@ fn draw_markers(
         } else if mark == Mark::Decal {
             let flat = transform.rotation() * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
             gizmos.rect(Isometry3d::new(position, flat), Vec2::splat(0.3), color);
+        } else if let Mark::Probe(size) = mark {
+            gizmos.sphere(Isometry3d::from_translation(position), 0.15, color);
+            // the box it lights is drawn when it is the one worked on
+            if editor.selection == Some(entity.id) {
+                let pose = Isometry3d::new(position, transform.rotation());
+                gizmos.primitive_3d(&Cuboid::from_size(size.max(Vec3::splat(0.01))), pose, accent);
+            }
         } else if mark == Mark::Effect {
             gizmos.sphere(Isometry3d::from_translation(position), 0.15, color);
             gizmos.arrow(position, position + transform.up() * 0.6, color);

@@ -707,7 +707,7 @@ fn volumes(
 /// Gives the backend its ears: the listeners, else the first active 3d camera.
 fn listen(
     listeners: Query<Entity, With<AudioListener>>,
-    cameras: Query<(Entity, &Camera), With<Camera3d>>,
+    cameras: Query<(Entity, &Camera), (With<Camera3d>, Without<crate::probe::ProbeCamera>)>,
     ears: Query<Entity, With<SpatialListener3D>>,
     mut commands: Commands,
 ) {

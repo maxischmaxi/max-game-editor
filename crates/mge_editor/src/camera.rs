@@ -12,10 +12,13 @@ use bevy::{
 };
 use bevy_egui::PrimaryEguiContext;
 use mge_format::MapKind;
-use mge_runtime::{DofSettings, GraphicsCamera, SkyCamera};
+use mge_runtime::{DofSettings, GraphicsCamera, ProbeCamera, SkyCamera};
 
 use crate::{preview::LiveIndex, state::Editor, workspace::Workspace};
 
+/// Layer of what only the editor draws, the gizmos and the grid: the
+/// pictures the probes of a map take stay without them.
+const EDITOR_LAYER: usize = 28;
 /// Camera order bevy gives the overlay of the transform gizmo.
 const GIZMO_ORDER: isize = 1;
 /// Radians per pixel at a look sensitivity of one.
@@ -98,6 +101,8 @@ pub fn plugin(app: &mut App) {
         )
         .add_systems(Update, (show_grid, measure, preview_dof, sky_effects, antialiasing))
         .add_systems(Update, keep_map_under_gizmo)
+        .add_systems(PostStartup, gizmos_for_the_editor)
+        .add_systems(PostUpdate, cameras_of_the_editor)
         .add_systems(PostUpdate, rest_gizmo_camera);
 }
 
@@ -106,7 +111,7 @@ fn setup(mut commands: Commands, boot: Option<Res<crate::preload::Boot>>) {
     if boot.is_none() {
         spawn_ui_camera(&mut commands);
     }
-    commands.spawn(InfiniteGrid);
+    commands.spawn((InfiniteGrid, RenderLayers::layer(EDITOR_LAYER)));
 }
 
 /// Camera egui draws the editor with.
@@ -519,10 +524,40 @@ fn orbit(
 
 /// The overlay camera of the transform gizmo would clear the map away.
 fn keep_map_under_gizmo(
-    mut overlays: Query<&mut Camera, (Added<Camera3d>, Without<ViewportCamera>)>,
+    mut overlays: Query<
+        &mut Camera,
+        (Added<Camera3d>, Without<ViewportCamera>, Without<ProbeCamera>),
+    >,
 ) {
     for mut camera in &mut overlays {
         camera.clear_color = ClearColorConfig::None;
+    }
+}
+
+/// Gizmos are drawn by the cameras of the editor only.
+fn gizmos_for_the_editor(mut store: ResMut<GizmoConfigStore>) {
+    for (_, config, _) in store.iter_mut() {
+        config.render_layers = RenderLayers::layer(EDITOR_LAYER);
+    }
+}
+
+/// Every camera that sees the map sees what the editor draws over it,
+/// but for those a probe takes its picture with.
+fn cameras_of_the_editor(
+    mut commands: Commands,
+    cameras: Query<(Entity, Option<&RenderLayers>), (With<Camera>, Without<ProbeCamera>)>,
+    kept: Query<Entity, (Added<Gizmo>, Without<RenderLayers>)>,
+) {
+    // lines that stay from frame to frame are gizmos as well
+    for entity in &kept {
+        commands.entity(entity).try_insert(RenderLayers::layer(EDITOR_LAYER));
+    }
+    let (map, editor) = (RenderLayers::layer(0), RenderLayers::layer(EDITOR_LAYER));
+    for (entity, layers) in &cameras {
+        let layers = layers.cloned().unwrap_or_default();
+        if layers.intersects(&map) && !layers.intersects(&editor) {
+            commands.entity(entity).try_insert(layers.with(EDITOR_LAYER));
+        }
     }
 }
 

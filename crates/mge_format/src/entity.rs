@@ -106,6 +106,8 @@ pub enum ComponentDef {
     Decal(crate::DecalDef),
     /// Plays the animations of the sprite's sheet.
     SpriteAnimator(crate::SpriteAnimatorDef),
+    /// A box in which surfaces mirror what is seen from its middle.
+    ReflectionProbe(crate::ReflectionProbeDef),
 }
 
 /// Reports what enters and leaves the sensor colliders of the entity.

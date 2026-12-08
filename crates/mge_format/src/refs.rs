@@ -142,7 +142,7 @@ impl References for ComponentDef {
             }
             ComponentDef::Water(water) => water.look.normal_map.iter_mut().for_each(visit),
             ComponentDef::Decal(decal) => decal.image.iter_mut().for_each(visit),
-            ComponentDef::SpriteAnimator(_) => {}
+            ComponentDef::SpriteAnimator(_) | ComponentDef::ReflectionProbe(_) => {}
         }
     }
 }

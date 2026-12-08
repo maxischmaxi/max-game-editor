@@ -409,6 +409,7 @@ impl Deps {
                 }
             }
             ComponentDef::AudioListener
+            | ComponentDef::ReflectionProbe(_)
             | ComponentDef::SpriteAnimator(_)
             | ComponentDef::NavModifier(_)
             | ComponentDef::Path(_)

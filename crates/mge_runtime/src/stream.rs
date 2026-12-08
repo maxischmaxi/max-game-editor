@@ -113,6 +113,7 @@ fn is_scenery(def: &EntityDef) -> bool {
             | ComponentDef::Collider(_)
             | ComponentDef::Lod(_)
             | ComponentDef::Decal(_)
+            | ComponentDef::ReflectionProbe(_)
             | ComponentDef::ParticleEmitter(_) => true,
             // the sun lights all of the map
             ComponentDef::Light(light) => !matches!(light.kind, LightKind::Directional { .. }),

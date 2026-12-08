@@ -352,6 +352,10 @@ impl Spawner<'_, '_> {
                 let decal = crate::decal::Decal::new(def.clone(), image.cloned());
                 self.commands.entity(entity).insert(decal);
             }
+            ComponentDef::ReflectionProbe(def) => {
+                let probe = crate::probe::ReflectionProbe::new(def.clone());
+                self.commands.entity(entity).insert(probe);
+            }
             ComponentDef::PathFollower(def) => {
                 match def.path.and_then(|path| ids.get(&path).copied()) {
                     Some(path) => {
@@ -671,6 +675,18 @@ pub fn patch_entity(commands: &mut EntityCommands, def: &EntityDef) {
                         Some(mut decal) => decal.def = def,
                         None => {
                             entity.insert(crate::decal::Decal::new(def, None));
+                        }
+                    }
+                });
+            }
+            ComponentDef::ReflectionProbe(def) => {
+                let def = def.clone();
+                // the picture is taken anew where it no longer fits
+                commands.queue(move |mut entity: EntityWorldMut| {
+                    match entity.get_mut::<crate::probe::ReflectionProbe>() {
+                        Some(mut probe) => probe.def = def,
+                        None => {
+                            entity.insert(crate::probe::ReflectionProbe::new(def));
                         }
                     }
                 });
@@ -1032,7 +1048,7 @@ pub(crate) fn stream_maps(
         With<MgeSpawned>,
     >,
     anchors: Query<&GlobalTransform, With<StreamAnchor>>,
-    cameras: Query<&GlobalTransform, With<Camera>>,
+    cameras: Query<&GlobalTransform, (With<Camera>, Without<crate::probe::ProbeCamera>)>,
 ) {
     let mut left = settings.spawn_budget.map_or(STREAM_SHARE, |_| pace.count);
     for (root, map, place, mut index, stream) in &mut roots {

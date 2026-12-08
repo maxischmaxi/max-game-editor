@@ -188,6 +188,7 @@ impl Edit {
                 }
                 // another image has to be loaded
                 (ComponentDef::Decal(a), ComponentDef::Decal(b)) => a.image == b.image,
+                (ComponentDef::ReflectionProbe(_), ComponentDef::ReflectionProbe(_)) => true,
                 // mesh and baked shapes load assets, those need a respawn
                 (ComponentDef::Collider(a), ComponentDef::Collider(b)) => {
                     a.shape == b.shape || (plain(&a.shape) && plain(&b.shape))

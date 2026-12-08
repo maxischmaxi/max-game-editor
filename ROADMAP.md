@@ -130,7 +130,10 @@ simulated ping without visible rubberbanding.
   - the fog is one box that follows the camera, as dense everywhere; no height falloff and no local volumes
 - [x] the light of the sky from all around: its colors are blurred into two small cubes on the cpu (`sky/light.rs`, `SkyLight`) and light the cameras in place of the flat ambient light, as bright as that was; a switch per sky (`lighting.sky_light`), per camera (`SkyCamera.light`) and in the graphics settings
   - stars, clouds and bodies are not in it, and nothing of the map is: a room is lit by the sky as the open is
-- [ ] reflection probes: cubes baked of the map for rooms and for what mirrors
+- [ ] reflection probes: cubes baked of the map for rooms and for what mirrors — in work
+  - there: the component `ReflectionProbe` (size, falloff, intensity, resolution), the runtime takes the picture itself with six cameras once the map is loaded and anew when the probe, the time of day or a model near it changes (`probe.rs`), blurred on the cpu (`cubemap.rs`); rows, icon and a box in the editor, whose gizmos and grid draw on a layer of their own (`EDITOR_LAYER` in `camera.rs`) and stay out of the pictures
+  - open, a bug: the terrain right under a probe is not in its picture, the cameras that look down and along -z see flat grey where the viewport from the same place sees ground. Suspected are the `VisibilityRange`s of the terrain tiles (`terrain/sync.rs`, `lod_range`) with several cameras at once
+  - open: a switch in the graphics settings (`EffectSettings.reflection_probes`, as `volumetric_fog`), off where bevy cannot do probes; a check in a room; a view is lit by at most 8 probes; nothing takes a picture anew when another entity is edited
 - [ ] reflections on screen: bevy's need deferred drawing, the materials of the engine draw forward, so they come with the probes or not at all
 - [ ] occlusion culling: indirect drawing as the default
 - [ ] gpu texture compression (bcn, ktx2) in builds
