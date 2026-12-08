@@ -32,9 +32,11 @@ pub enum Sync {
     Transforms,
     /// Only tiles changed, patch the spawned tile layers.
     Tiles,
-    /// Respawn the map.
     /// Single entities changed in ways that need no respawn.
     Entities,
+    /// Single entities have to be spawned again, the rest of the map stays.
+    Respawn,
+    /// Respawn the map.
     Rebuild,
 }
 
@@ -74,6 +76,8 @@ pub struct Editor {
     pub sync: Sync,
     /// Entities the preview patches in place on `Sync::Entities`.
     pub patched: Vec<EntityId>,
+    /// Entities the preview spawns again on `Sync::Respawn`.
+    pub respawned: Vec<EntityId>,
     /// Tile cells the preview has to take over from the document.
     pub tile_cells: Vec<(EntityId, IVec2)>,
     /// The terrain of the preview has to be set up again, its tiles stay.
@@ -519,6 +523,7 @@ impl Editor {
             outline: Outline::default(),
             sync: Sync::Rebuild,
             patched: Vec::new(),
+            respawned: Vec::new(),
             tile_cells: Vec::new(),
             terrain_changed: false,
             sky_changed: false,
@@ -987,6 +992,9 @@ impl Editor {
                 self.patched.push(id);
             }
             Sync::Entities
+        } else if let Some(ids) = edit.respawned() {
+            self.respawned.extend(ids);
+            Sync::Respawn
         } else {
             Sync::Rebuild
         };

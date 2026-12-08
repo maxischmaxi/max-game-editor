@@ -140,6 +140,25 @@ impl Edit {
         }
     }
 
+    /// The entities the preview spawns again for the edit, `None` if the whole map has to.
+    pub fn respawned(&self) -> Option<Vec<EntityId>> {
+        match self {
+            Edit::Entity { after, .. } => Some(vec![after.id]),
+            Edit::Add(entities) => Some(entities.iter().map(|entity| entity.id).collect()),
+            Edit::Remove(entities) | Edit::Insert(entities) => {
+                Some(entities.iter().map(|(_, entity)| entity.id).collect())
+            }
+            Edit::Group(edits) => {
+                let mut all = Vec::new();
+                for edit in edits {
+                    all.extend(edit.respawned()?);
+                }
+                Some(all)
+            }
+            _ => None,
+        }
+    }
+
     /// The entity whose spawned copy can be patched in place, if the edit allows that.
     pub fn patchable(&self) -> Option<EntityId> {
         let Edit::Entity { before, after } = self else {

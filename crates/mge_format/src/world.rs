@@ -31,6 +31,8 @@ pub struct WorldDef {
     pub languages: Vec<String>,
     /// Fonts tried in order for what the font of a text cannot show.
     pub fallback_fonts: Vec<AssetRef>,
+    /// An export packs the textures of materials into blocks the gpu reads.
+    pub compress_textures: bool,
 }
 
 impl Default for WorldDef {
@@ -45,6 +47,7 @@ impl Default for WorldDef {
             documents: Vec::new(),
             languages: vec![crate::DEFAULT_LANGUAGE.to_owned()],
             fallback_fonts: Vec::new(),
+            compress_textures: true,
         }
     }
 }

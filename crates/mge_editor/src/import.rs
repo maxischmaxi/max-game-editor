@@ -193,6 +193,8 @@ struct Job {
     work: Work,
     /// Set when the import it came with was stopped.
     stop: Arc<AtomicBool>,
+    /// Keeps the editor awake until the file is dealt with.
+    _busy: crate::jobs::Busy,
 }
 
 impl Job {
@@ -338,6 +340,7 @@ impl Conversion {
             target: target.to_owned(),
             work,
             stop: self.cancel.clone(),
+            _busy: crate::jobs::Busy::new(),
         };
         if self.jobs.send(job).is_ok() {
             self.total += 1;

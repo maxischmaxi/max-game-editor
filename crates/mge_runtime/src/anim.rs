@@ -604,6 +604,8 @@ pub struct MgeSkeleton {
     morph_slots: Vec<(usize, usize)>,
     /// Targets a clip or the game weighs right now, the others are left to the game.
     morph_driven: Vec<bool>,
+    /// The pose is worked out again this frame.
+    fresh: bool,
 }
 
 impl MgeSkeleton {
@@ -1070,8 +1072,6 @@ fn brought_over(
 #[derive(Default)]
 struct Scratch {
     infos: Vec<ClipInfo>,
-    layers: PoseScratch,
-    pose: Vec<BoneTransform>,
     morph_layers: MorphScratch,
     morphs: Vec<Option<f32>>,
 }
@@ -1090,10 +1090,12 @@ fn pose(
     mut scratch: Local<Scratch>,
 ) {
     let scratch = &mut *scratch;
-    for (animator, mut skeleton, mut posed, rig) in &mut animators {
-        let (Some(def), Some(machine)) = (&animator.def, &animator.machine) else {
+    for (animator, mut skeleton, _, rig) in &mut animators {
+        if animator.def.is_none() || animator.machine.is_none() {
+            skeleton.bypass_change_detection().fresh = false;
             continue;
-        };
+        }
+        let Some(def) = &animator.def else { continue };
         // what is kept here is no change of the skeleton, the bones found anew are
         let mut fresh = animator.is_changed() || skeleton.is_changed();
         let skeleton = skeleton.bypass_change_detection();
@@ -1132,33 +1134,55 @@ fn pose(
             fresh = true;
         }
         // an animator that did not move since has its bones where they belong
-        if !fresh {
+        skeleton.fresh = fresh;
+    }
+
+    // the poses only read what is shared, so every core works on its own animators
+    let clips = &*clips;
+    animators.par_iter_mut().for_each_init(
+        || (Vec::new(), PoseScratch::default(), Vec::new()),
+        |(infos_of, layers, pose), (animator, skeleton, mut posed, _)| {
+            let (Some(def), Some(machine)) = (&animator.def, &animator.machine) else {
+                return;
+            };
+            if !skeleton.fresh {
+                return;
+            }
+            infos(&animator.clips, clips, infos_of);
+            let bound = &skeleton.clips;
+            let clip = |index: u32| {
+                let handle = animator.clips.get(index as usize)?;
+                let bound = bound.get(&handle.id())?;
+                let def = match &bound.made {
+                    Some(made) => &**made,
+                    None => &clips.get(handle)?.def,
+                };
+                Some((def, &bound.binding))
+            };
+            pose_layers(
+                def,
+                machine,
+                infos_of,
+                &clip,
+                &skeleton.rest,
+                &skeleton.masks,
+                layers,
+                pose,
+            );
+            posed.local.clone_from(pose);
+        },
+    );
+
+    for (animator, mut skeleton, posed, _) in &mut animators {
+        if !skeleton.fresh {
             continue;
         }
-        infos(&animator.clips, &clips, &mut scratch.infos);
-        let bound = &skeleton.clips;
-        let clip = |index: u32| {
-            let handle = animator.clips.get(index as usize)?;
-            let bound = bound.get(&handle.id())?;
-            let def = match &bound.made {
-                Some(made) => &**made,
-                None => &clips.get(handle)?.def,
-            };
-            Some((def, &bound.binding))
+        let (Some(def), Some(machine)) = (&animator.def, &animator.machine) else {
+            continue;
         };
-        pose_layers(
-            def,
-            machine,
-            &scratch.infos,
-            &clip,
-            &skeleton.rest,
-            &skeleton.masks,
-            &mut scratch.layers,
-            &mut scratch.pose,
-        );
-        posed.local.clone_from(&scratch.pose);
-
-        for (index, bone) in scratch.pose.iter().enumerate() {
+        let skeleton = skeleton.bypass_change_detection();
+        let bound = &skeleton.clips;
+        for (index, bone) in posed.local.iter().enumerate() {
             if !skeleton.moved[index] {
                 continue;
             }
@@ -1187,6 +1211,7 @@ fn pose(
             };
             Some((def, &bound.morphs))
         };
+        infos(&animator.clips, clips, &mut scratch.infos);
         morph_layers(
             def,
             machine,

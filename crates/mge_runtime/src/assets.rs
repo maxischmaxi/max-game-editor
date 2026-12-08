@@ -47,6 +47,8 @@ pub struct MgeMap {
     pub deps: Deps,
     /// The shader of the sky, if the map has one of its own.
     pub sky_shader: Option<MapSkyShader>,
+    /// Which entities come and go with the cameras, none spawns all of them.
+    pub stream: Option<crate::stream::StreamPlan>,
     /// The baked navigation mesh, if the map has one.
     pub nav: Option<Handle<crate::nav::MgeNavMesh>>,
 }
@@ -537,10 +539,12 @@ impl AssetLoader for MgeMapLoader {
         let nav = (def.nav.mesh.as_ref())
             .filter(|_| def.nav.enabled)
             .map(|mesh| ctx.load(resolve(&root, mesh)));
+        let stream = crate::stream::StreamPlan::of(&def);
         Ok(MgeMap {
             def,
             deps,
             sky_shader,
+            stream,
             nav,
         })
     }
@@ -792,7 +796,10 @@ fn load_texture(
                 address_mode_u: ImageAddressMode::Repeat,
                 address_mode_v: ImageAddressMode::Repeat,
                 // keeps tiled ground sharp at flat angles
-                anisotropy_clamp: crate::anisotropy(),
+                anisotropy_clamp: match is_srgb {
+                    true => crate::anisotropy(),
+                    false => crate::data_anisotropy(),
+                },
                 ..ImageSamplerDescriptor::linear()
             });
         })

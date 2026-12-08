@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use bevy::prelude::*;
 use bevy::winit::WinitSettings;
-use mge_runtime::bench::{BenchConfig, BenchPlugin};
+use mge_runtime::bench::{BenchCamera, BenchConfig, BenchPlugin};
 use mge_runtime::prelude::*;
 
 #[derive(Resource)]
@@ -61,7 +61,7 @@ fn main() {
         .insert_resource(Open { world, map })
         .add_plugins(BenchPlugin(config))
         .add_systems(Startup, (setup, crowd))
-        .add_systems(Update, open)
+        .add_systems(Update, (open, fly))
         .run();
 }
 
@@ -72,6 +72,16 @@ fn setup(mut commands: Commands, server: Res<AssetServer>, open: Res<Open>, conf
         .map(|view| view.transform())
         .unwrap_or_else(|| Transform::from_xyz(0.0, 12.0, 30.0).looking_at(Vec3::ZERO, Vec3::Y));
     commands.spawn((Camera3d::default(), transform));
+}
+
+/// Moves the camera along the path of the run.
+fn fly(view: Res<BenchCamera>, mut cameras: Query<&mut Transform, With<Camera3d>>) {
+    let Some(view) = view.0.filter(|_| view.is_changed()) else {
+        return;
+    };
+    for mut transform in &mut cameras {
+        *transform = view.transform();
+    }
 }
 
 /// The toggle `crowd=<n>` fills the map with that many objects of 48

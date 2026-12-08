@@ -125,9 +125,10 @@ pub fn bake(editor: &mut Editor) {
     let hash = nav_bake::hash(&input);
     let name = map.name.clone();
     let label = format!("Baking the navigation of {name}");
-    let job = Job::start(label, move |context| {
+    let job = Job::pooled(label, crate::jobs::Priority::Background, move |context| {
         nav_bake::bake(&input, context.progress(), context.cancel())
-    });
+    })
+    .stoppable();
     editor.nav.baking = Some(Baking {
         map: name,
         hash,

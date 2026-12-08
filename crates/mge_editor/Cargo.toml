@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+rayon = "1"
 mge_collider = { workspace = true }
 mge_lod.workspace = true
 mge_format.workspace = true
@@ -34,6 +35,12 @@ serde.workspace = true
 ron.workspace = true
 miniz_oxide.workspace = true
 rerecast.workspace = true
+intel_tex_2 = "0.5"
+
+[features]
+# spans of every system for a profiler, see tools/bench.sh
+trace_tracy = ["mge_runtime/trace_tracy"]
+trace_chrome = ["mge_runtime/trace_chrome"]
 
 [lints]
 workspace = true

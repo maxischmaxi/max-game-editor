@@ -2,6 +2,7 @@
 
 use avian3d::prelude::*;
 use bevy::math::Affine3A;
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldAssetRoot;
 use mge_format::{
@@ -19,10 +20,17 @@ use crate::terrain::MgeTerrainCollider;
 use crate::{MgeSettings, MgeSystems};
 
 pub(crate) fn plugin(app: &mut App) {
-    app.add_observer(add_rigid_body)
+    app.init_resource::<ColliderCache>()
+        .add_observer(add_rigid_body)
         .add_observer(add_colliders)
         .add_observer(apply_gravity)
-        .add_systems(PreUpdate, rest_colliders.after(MgeSystems::Spawn))
+        .add_systems(
+            PreUpdate,
+            (
+                forget_colliders.before(MgeSystems::Spawn),
+                rest_colliders.after(MgeSystems::Spawn),
+            ),
+        )
         .add_systems(PostUpdate, build_terrain_colliders);
 }
 
@@ -160,6 +168,7 @@ fn locked_axes(def: &RigidBodyDef) -> LockedAxes {
     axes
 }
 
+#[derive(Clone)]
 enum Built {
     Collider(Collider),
     /// Built by avian from the `Mesh3d` of the entity.
@@ -173,6 +182,43 @@ type Bone = (String, Affine3A);
 
 /// Colliders of one definition with their pose relative to its offset.
 type Pieces = Vec<(Transform, Built, Option<Bone>)>;
+
+/// Colliders built from meshes and collider files. Building one takes long,
+/// every entity that names the same asset shares what the first one built.
+#[derive(Resource, Default)]
+struct ColliderCache {
+    baked: HashMap<AssetId<MgeCollider>, Pieces>,
+    /// By mesh and whether its hull is taken, `None` when nothing could be built.
+    meshes: HashMap<(AssetId<Mesh>, bool), Option<Collider>>,
+}
+
+/// Drops what was built from an asset that changed or went away.
+fn forget_colliders(
+    mut cache: ResMut<ColliderCache>,
+    mut baked: MessageReader<AssetEvent<MgeCollider>>,
+    mut meshes: MessageReader<AssetEvent<Mesh>>,
+) {
+    fn gone<A: Asset>(event: &AssetEvent<A>) -> Option<AssetId<A>> {
+        match event {
+            AssetEvent::Modified { id }
+            | AssetEvent::Removed { id }
+            | AssetEvent::Unused { id } => Some(*id),
+            _ => None,
+        }
+    }
+    let cache = cache.bypass_change_detection();
+    for id in baked.read().filter_map(gone) {
+        cache.baked.remove(&id);
+    }
+    if cache.meshes.is_empty() {
+        meshes.clear();
+        return;
+    }
+    for id in meshes.read().filter_map(gone) {
+        cache.meshes.remove(&(id, true));
+        cache.meshes.remove(&(id, false));
+    }
+}
 
 /// Everything `build` looks up to resolve the shapes that live in other assets.
 struct Sources<'a> {
@@ -195,6 +241,7 @@ fn add_colliders(
     )>,
     meshes: Res<Assets<Mesh>>,
     baked: Res<Assets<MgeCollider>>,
+    mut cache: ResMut<ColliderCache>,
     mut commands: Commands,
 ) {
     let Ok((MgeColliders(defs), collider_meshes, collider_assets, has_mesh, has_scene)) =
@@ -214,7 +261,7 @@ fn add_colliders(
         .iter()
         .flat_map(|def| {
             let offset = transform_of(&def.offset);
-            build(def, &sources)
+            build(def, &sources, &mut cache)
                 .into_iter()
                 .map(move |(pose, built, bone)| {
                     let follow = bone.map(|(bone, rest)| {
@@ -266,7 +313,7 @@ fn add_colliders(
     }
 }
 
-fn build(def: &ColliderDef, sources: &Sources) -> Pieces {
+fn build(def: &ColliderDef, sources: &Sources, cache: &mut ColliderCache) -> Pieces {
     let collider = match &def.shape {
         ColliderShape::Box { size } => Collider::cuboid(size.x, size.y, size.z),
         ColliderShape::Sphere { radius } => Collider::sphere(*radius),
@@ -289,16 +336,22 @@ fn build(def: &ColliderDef, sources: &Sources) -> Pieces {
                     Vec::new()
                 };
             };
-            let mesh = sources
+            let handle = sources
                 .collider_meshes
-                .and_then(|collider_meshes| collider_meshes.0.get(source))
-                .and_then(|handle| sources.meshes.get(handle));
-            let collider = mesh.and_then(|mesh| {
-                if convex {
+                .and_then(|collider_meshes| collider_meshes.0.get(source));
+            let collider = handle.and_then(|handle| {
+                let key = (handle.id(), convex);
+                if let Some(built) = cache.meshes.get(&key) {
+                    return built.clone();
+                }
+                let mesh = sources.meshes.get(handle)?;
+                let built = if convex {
                     Collider::convex_hull_from_mesh(mesh)
                 } else {
                     Collider::trimesh_from_mesh(mesh)
-                }
+                };
+                cache.meshes.insert(key, built.clone());
+                built
             });
             let Some(collider) = collider else {
                 warn!("could not build a collider from mesh {:?}", source.as_str());
@@ -307,15 +360,20 @@ fn build(def: &ColliderDef, sources: &Sources) -> Pieces {
             collider
         }
         ColliderShape::Baked { asset } => {
-            let baked = sources
+            let handle = sources
                 .collider_assets
-                .and_then(|assets| assets.0.get(asset))
-                .and_then(|handle| sources.baked.get(handle));
-            let Some(baked) = baked else {
+                .and_then(|assets| assets.0.get(asset));
+            if let Some(pieces) = handle.and_then(|handle| cache.baked.get(&handle.id())) {
+                return pieces.clone();
+            }
+            let baked = handle.and_then(|handle| Some((handle.id(), sources.baked.get(handle)?)));
+            let Some((id, baked)) = baked else {
                 warn!("collider file {:?} is missing", asset.as_str());
                 return Vec::new();
             };
-            return baked_pieces(&baked.def);
+            let pieces = baked_pieces(&baked.def);
+            cache.baked.insert(id, pieces.clone());
+            return pieces;
         }
         // handled by the 2d bridge
         ColliderShape::Rect { .. }

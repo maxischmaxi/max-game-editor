@@ -882,6 +882,8 @@ pub struct ColliderDoc {
     pub dirty: bool,
     /// Outline of every baked shape, in the space of the model.
     pub wires: Vec<Vec<[Vec3; 2]>>,
+    /// Changes whenever the outlines do, no two outlines share one.
+    pub stamp: u64,
     /// Set when the rules changed and the shapes have to be generated again.
     pub stale: Option<Instant>,
     /// Parts the last bake gave no shapes for.
@@ -898,6 +900,7 @@ impl ColliderDoc {
             def,
             dirty,
             wires: Vec::new(),
+            stamp: 0,
             stale: None,
             warnings: Vec::new(),
             undo: Vec::new(),
@@ -910,6 +913,8 @@ impl ColliderDoc {
 
     /// Draws the outlines again after the baked shapes changed.
     pub fn rewire(&mut self) {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.stamp = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.wires = self
             .def
             .baked

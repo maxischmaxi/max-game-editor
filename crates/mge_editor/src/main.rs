@@ -26,6 +26,7 @@ mod import_plan;
 mod jobs;
 mod nav;
 mod nav_bake;
+mod pace;
 mod path_edit;
 mod save;
 mod scan;
@@ -114,6 +115,10 @@ fn shoot_templates(folder: &std::path::Path) -> std::io::Result<()> {
 }
 
 fn main() {
+    // bakes share these threads, two cores stay free for the window
+    let _ = rayon::ThreadPoolBuilder::new()
+        .num_threads(jobs::threads())
+        .build_global();
     let args: Vec<String> = std::env::args().collect();
     let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) else {
         launcher::run(launcher::Start::Home);
@@ -271,6 +276,8 @@ fn main() {
         MgePlugin {
             // clicks in the viewport select, they do not play
             interaction: false,
+            // a big map opens over a few frames, nothing here plays on a half of it
+            spawn_budget: Some(std::time::Duration::from_millis(8)),
             graphics: editor.settings.graphics.clone(),
             // the window is the editor's, and only the viewport is drawn
             // with the settings, not the cameras that bake or draw overlays
@@ -336,8 +343,9 @@ fn main() {
     app.add_plugins(nav::plugin);
     app.add_plugins(path_edit::plugin);
     app.add_plugins(decal_edit::plugin);
-    if let Some(config) = bench {
-        bench::plugin(&mut app, config);
+    match bench {
+        Some(config) => bench::plugin(&mut app, config),
+        None => pace::plugin(&mut app),
     }
     app.run();
     recent::follow();

@@ -139,6 +139,7 @@ fn sample_world() -> WorldDef {
         }],
         languages: vec!["en".into(), "de".into()],
         fallback_fonts: vec![],
+        compress_textures: true,
     }
 }
 

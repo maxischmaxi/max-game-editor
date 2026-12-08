@@ -224,6 +224,7 @@ impl Pack {
                 collision_layers: vec!["default".into()],
                 languages: vec![mge_format::DEFAULT_LANGUAGE.into()],
                 fallback_fonts: Vec::new(),
+                compress_textures: true,
             },
             texts: Vec::new(),
             tiles: Vec::new(),

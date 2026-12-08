@@ -27,6 +27,9 @@ window = ["bevy/bevy_winit", "dep:winit"]
 gamepad = ["bevy/bevy_gilrs"]
 # frame time measurements driven from the command line
 bench = []
+# spans of every system for a profiler, see tools/bench.sh
+trace_tracy = ["bevy/trace_tracy"]
+trace_chrome = ["bevy/trace_chrome"]
 
 [dependencies]
 mge_format.workspace = true
@@ -37,6 +40,7 @@ serde.workspace = true
 bevy_seedling = { workspace = true, optional = true }
 ron.workspace = true
 miniz_oxide.workspace = true
+bcdec_rs = "0.2"
 # only its icon type, bevy decides what else it is built with
 winit = { version = "0.30", default-features = false, optional = true }
 avian3d = { workspace = true, optional = true }

@@ -340,9 +340,14 @@ fn status_bar(ui: &mut egui::Ui, editor: &mut Editor) {
             }
         }
 
-        for (label, share) in crate::jobs::running() {
+        for job in crate::jobs::running() {
             theme::divider(ui);
-            match share {
+            let label = &job.label;
+            match job.share {
+                _ if job.queued => {
+                    let text = format!("{label}: waiting");
+                    ui.label(egui::RichText::new(text).color(theme::TEXT_WEAK));
+                }
                 Some(share) => {
                     let text = format!("{label}… {:.0}%", share * 100.0);
                     ui.label(egui::RichText::new(text).color(theme::TEXT_WEAK));
@@ -356,6 +361,14 @@ fn status_bar(ui: &mut egui::Ui, editor: &mut Editor) {
                     ui.spinner();
                     let text = format!("{label}…");
                     ui.label(egui::RichText::new(text).color(theme::TEXT_WEAK));
+                }
+            }
+            if job.stoppable {
+                let stop = ui.push_id(("stop job", job.id), |ui| {
+                    ui.small_button("Stop").on_hover_text("Stops this job")
+                });
+                if stop.inner.clicked() {
+                    crate::jobs::stop(job.id);
                 }
             }
         }

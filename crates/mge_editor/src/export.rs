@@ -16,7 +16,10 @@ use mge_format::{
     AnimClipDef, AnimatorDef, AssetRef, ColliderAssetDef, ComponentDef, Document, LodAssetDef,
     LodMeshesDef, MapDef, MaterialDef, PrefabDef, References, RigDef, TerrainTile, WorldDef,
 };
-use mge_runtime::texture::{TEXTURE_EXTENSION, bake_texture};
+use mge_runtime::texture::{
+    TEXTURE_EXTENSION, TextureCoding, level_sizes, texture_levels, write_texture,
+};
+use rayon::prelude::*;
 
 use crate::{
     gltf_anim,
@@ -47,19 +50,130 @@ impl ExportReport {
 }
 
 /// The texture slots of a material, with whether they hold color.
-fn texture_slots(def: &mut MaterialDef) -> [(&mut Option<AssetRef>, bool); 7] {
+/// What a texture of a material holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    Color,
+    Data,
+    /// The normal map of the surface, two channels are enough for it.
+    Normal,
+}
+
+impl Kind {
+    fn srgb(self) -> bool {
+        self == Self::Color
+    }
+
+    /// Part of the file name, the same file can be color in one material and data in another.
+    fn space(self, compress: bool) -> &'static str {
+        match self {
+            Self::Color => "srgb",
+            Self::Normal if compress => "normal",
+            Self::Data | Self::Normal => "linear",
+        }
+    }
+}
+
+/// Name of the baked file of a texture.
+fn baked_name(texture: &str, kind: Kind, compress: bool) -> String {
+    Path::new(texture)
+        .with_extension(format!("{}.{TEXTURE_EXTENSION}", kind.space(compress)))
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// Rgba pixels of a level cut into whole blocks, edges repeat.
+fn padded(level: &[u8], width: usize, height: usize) -> (Vec<u8>, usize, usize) {
+    let (wide, high) = (width.next_multiple_of(4), height.next_multiple_of(4));
+    if (wide, high) == (width, height) {
+        return (level.to_vec(), wide, high);
+    }
+    let mut pixels = Vec::with_capacity(wide * high * 4);
+    for y in 0..high {
+        let row = y.min(height - 1) * width;
+        for x in 0..wide {
+            let at = (row + x.min(width - 1)) * 4;
+            pixels.extend_from_slice(&level[at..at + 4]);
+        }
+    }
+    (pixels, wide, high)
+}
+
+/// All levels of a texture as blocks.
+fn blocks(chain: &[u8], width: u32, height: u32, kind: Kind) -> (TextureCoding, Vec<u8>) {
+    let coding = match kind {
+        Kind::Normal => TextureCoding::Bc5,
+        Kind::Color | Kind::Data => TextureCoding::Bc7,
+    };
+    let opaque = chain.chunks_exact(4).all(|pixel| pixel[3] == 255);
+    let settings = if opaque {
+        intel_tex_2::bc7::opaque_basic_settings()
+    } else {
+        intel_tex_2::bc7::alpha_basic_settings()
+    };
+    let mut packed = Vec::new();
+    let mut start = 0;
+    for (width, height) in level_sizes(width, height) {
+        let (width, height) = (width as usize, height as usize);
+        let len = width * height * 4;
+        let (pixels, wide, high) = padded(&chain[start..start + len], width, height);
+        start += len;
+        match coding {
+            TextureCoding::Bc5 => {
+                let pairs: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| [p[0], p[1]]).collect();
+                packed.extend(intel_tex_2::bc5::compress_blocks(&intel_tex_2::RgSurface {
+                    data: &pairs,
+                    width: wide as u32,
+                    height: high as u32,
+                    stride: wide as u32 * 2,
+                }));
+            }
+            _ => packed.extend(intel_tex_2::bc7::compress_blocks(
+                &settings,
+                &intel_tex_2::RgbaSurface {
+                    data: &pixels,
+                    width: wide as u32,
+                    height: high as u32,
+                    stride: wide as u32 * 4,
+                },
+            )),
+        }
+    }
+    (coding, packed)
+}
+
+/// File contents of the baked texture of a source, `None` when it stays as it is.
+fn bake_file(source: &Path, kind: Kind, compress: bool) -> Option<Vec<u8>> {
+    let source = image::open(source).ok()?;
+    if !matches!(
+        source,
+        image::DynamicImage::ImageRgb8(_) | image::DynamicImage::ImageRgba8(_)
+    ) {
+        return None;
+    }
+    let pixels = source.into_rgba8();
+    let (width, height) = pixels.dimensions();
+    let chain = texture_levels(pixels.into_raw(), width, height, kind.srgb())?;
+    if compress && TextureCoding::Bc7.fits(width, height) {
+        let (coding, packed) = blocks(&chain, width, height, kind);
+        return write_texture(coding, &packed, width, height, kind.srgb());
+    }
+    write_texture(TextureCoding::Rgba8, &chain, width, height, kind.srgb())
+}
+
+fn texture_slots(def: &mut MaterialDef) -> [(&mut Option<AssetRef>, Kind); 7] {
     let def = match def {
         MaterialDef::Standard(standard) => standard,
         MaterialDef::Custom(custom) => &mut custom.base,
     };
     [
-        (&mut def.base_color_texture, true),
-        (&mut def.emissive_texture, true),
-        (&mut def.metallic_roughness_texture, false),
-        (&mut def.normal_map_texture, false),
-        (&mut def.occlusion_texture, false),
-        (&mut def.detail.color_texture, true),
-        (&mut def.detail.normal_texture, false),
+        (&mut def.base_color_texture, Kind::Color),
+        (&mut def.emissive_texture, Kind::Color),
+        (&mut def.metallic_roughness_texture, Kind::Data),
+        (&mut def.normal_map_texture, Kind::Normal),
+        (&mut def.occlusion_texture, Kind::Data),
+        (&mut def.detail.color_texture, Kind::Color),
+        (&mut def.detail.normal_texture, Kind::Data),
     ]
 }
 
@@ -70,6 +184,10 @@ struct Exporter<'a> {
     raw: BTreeSet<String>,
     /// Textures written with their mip chain, they have no source to copy.
     baked: BTreeSet<String>,
+    /// Textures go into blocks the gpu reads.
+    compress: bool,
+    /// Textures that keep their pixels, the terrain reads them.
+    plain: BTreeSet<String>,
     report: ExportReport,
 }
 
@@ -111,50 +229,81 @@ impl Exporter<'_> {
         def
     }
 
-    /// Points the textures of a material at files that hold their mip chain.
+    /// Writes the textures of all materials with their mip chain, on all cores.
     ///
-    /// Sources that are not plain 8 bit color images keep their reference.
-    fn bake_textures(&mut self, def: &mut MaterialDef) -> Result<()> {
-        for (slot, srgb) in texture_slots(def) {
-            let Some(texture) = slot else {
+    /// Sources that are not plain 8 bit color images are left out.
+    ///
+    /// `terrain` are the materials of terrain layers, the terrain mixes their pixels itself.
+    fn bake_all(
+        &mut self,
+        materials: &mut [(AssetRef, MaterialDef)],
+        terrain: &BTreeSet<&str>,
+    ) -> Result<()> {
+        for (path, def) in materials.iter_mut() {
+            if !terrain.contains(path.as_str()) {
                 continue;
-            };
-            self.progress.step();
-            // the same file can be color in one material and data in another
-            let space = if srgb { "srgb" } else { "linear" };
-            let baked = Path::new(texture.as_str())
-                .with_extension(format!("{space}.{TEXTURE_EXTENSION}"))
-                .to_string_lossy()
-                .replace('\\', "/");
-            if !self.baked.contains(&baked) {
+            }
+            for (slot, _) in texture_slots(def) {
+                if let Some(texture) = slot {
+                    self.plain.insert(texture.as_str().to_owned());
+                }
+            }
+        }
+        let mut wanted = BTreeSet::new();
+        for (_, def) in materials {
+            for (slot, kind) in texture_slots(def) {
+                let Some(texture) = slot else {
+                    continue;
+                };
                 let inside = Path::new(texture.as_str())
                     .components()
                     .all(|part| matches!(part, Component::Normal(_)));
-                let Some(file) = inside
-                    .then(|| image::open(self.root.join(texture.as_str())).ok())
-                    .flatten()
-                    .and_then(|source| match source {
-                        image::DynamicImage::ImageRgb8(_) | image::DynamicImage::ImageRgba8(_) => {
-                            let pixels = source.into_rgba8();
-                            let (width, height) = pixels.dimensions();
-                            bake_texture(pixels.into_raw(), width, height, srgb)
-                        }
-                        _ => None,
-                    })
-                else {
-                    continue;
+                if inside {
+                    wanted.insert((texture.as_str().to_owned(), kind));
+                }
+            }
+        }
+        let (root, target, plain) = (self.root, self.target, &self.plain);
+        let (progress, compress) = (self.progress, self.compress);
+        let written: Vec<Result<Option<String>>> = wanted
+            .into_par_iter()
+            .map(|(texture, kind)| {
+                let compress = compress && !plain.contains(&texture);
+                let file = bake_file(&root.join(&texture), kind, compress);
+                progress.step();
+                let Some(file) = file else {
+                    return Ok(None);
                 };
-                let target = self.target.join(&baked);
-                if let Some(parent) = target.parent() {
+                let baked = baked_name(&texture, kind, compress);
+                let path = target.join(&baked);
+                if let Some(parent) = path.parent() {
                     fs::create_dir_all(parent)?;
                 }
-                fs::write(target, file)?;
+                fs::write(path, file)?;
+                Ok(Some(baked))
+            })
+            .collect();
+        for baked in written {
+            if let Some(baked) = baked? {
                 self.report.files += 1;
-                self.baked.insert(baked.clone());
+                self.baked.insert(baked);
             }
-            *texture = AssetRef::new(&baked);
         }
         Ok(())
+    }
+
+    /// Points the textures of a material at their baked files.
+    fn bake_textures(&mut self, def: &mut MaterialDef) {
+        for (slot, kind) in texture_slots(def) {
+            let Some(texture) = slot else {
+                continue;
+            };
+            let compress = self.compress && !self.plain.contains(texture.as_str());
+            let baked = baked_name(texture.as_str(), kind, compress);
+            if self.baked.contains(&baked) {
+                *texture = AssetRef::new(&baked);
+            }
+        }
     }
 
     fn copy(&mut self, relative: &str) -> Result<()> {
@@ -344,14 +493,13 @@ impl Snapshot {
         if same_file(&self.root, target) {
             return Err("the export folder must not be the project folder".into());
         }
-        let textures: usize = self
+        let textures = self
             .materials
             .iter_mut()
-            .map(|(_, def)| {
-                let slots = texture_slots(def);
-                slots.iter().filter(|(slot, _)| slot.is_some()).count()
-            })
-            .sum();
+            .flat_map(|(_, def)| texture_slots(def))
+            .filter_map(|(slot, kind)| Some((slot.as_ref()?.as_str().to_owned(), kind)))
+            .collect::<BTreeSet<_>>()
+            .len();
         progress.add(
             1 + self.maps.len()
                 + self.tiles.len()
@@ -371,8 +519,18 @@ impl Snapshot {
             progress,
             raw: BTreeSet::new(),
             baked: BTreeSet::new(),
+            compress: self.world.compress_textures,
+            plain: BTreeSet::new(),
             report: ExportReport::default(),
         };
+        let terrain: BTreeSet<&str> = self
+            .maps
+            .iter()
+            .filter_map(|(_, def)| def.terrain.as_ref())
+            .flat_map(|terrain| &terrain.layers)
+            .filter_map(|layer| layer.material.as_ref().map(AssetRef::as_str))
+            .collect();
+        exporter.bake_all(&mut self.materials, &terrain)?;
         // a game reads one language at a time, the tables stay with the editor
         for language in &self.world.languages {
             let mut lang = mge_format::LangDef::default();
@@ -415,7 +573,7 @@ impl Snapshot {
             exporter.document(&path, def)?;
         }
         for (path, mut def) in self.materials {
-            exporter.bake_textures(&mut def)?;
+            exporter.bake_textures(&mut def);
             exporter.document(&path, def)?;
         }
         for (path, def) in self.colliders {
@@ -564,7 +722,7 @@ impl Running {
     fn start(project: &Project, folder: PathBuf) -> Self {
         let snapshot = Snapshot::of(project);
         let target = folder.clone();
-        let job = Job::start("Exporting", move |context| {
+        let job = Job::pooled("Exporting", crate::jobs::Priority::Background, move |context| {
             snapshot
                 .run(&target, context.progress())
                 .map_err(|error| error.to_string())
@@ -1131,10 +1289,29 @@ mod tests {
         assert_eq!(report.files, 3);
         assert!(!target.join("textures/rock.png").exists());
         assert!(target.join("textures/broken.png").exists());
+        use bevy::render::render_resource::TextureFormat;
+        use mge_runtime::texture::{read_texture, set_block_support};
         let color = fs::read(target.join("textures/rock.srgb.mgetex")).unwrap();
-        let image = mge_runtime::texture::read_texture(&color).unwrap();
+        let image = read_texture(&color).unwrap();
         assert_eq!(image.texture_descriptor.mip_level_count, 3);
-        assert!(target.join("textures/rock.linear.mgetex").exists());
+        assert_eq!(
+            image.texture_descriptor.format,
+            TextureFormat::Bc7RgbaUnormSrgb
+        );
+        let normal = fs::read(target.join("textures/rock.normal.mgetex")).unwrap();
+        let image = read_texture(&normal).unwrap();
+        assert_eq!(image.texture_descriptor.format, TextureFormat::Bc5RgUnorm);
+        // a gpu without blocks gets the pixels back
+        set_block_support(false);
+        let image = read_texture(&color).unwrap();
+        set_block_support(true);
+        assert_eq!(
+            image.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
+        for (got, want) in image.data.unwrap()[..4].iter().zip([200u8, 100, 50, 255]) {
+            assert!(got.abs_diff(want) <= 2, "{got} is not {want}");
+        }
 
         let bytes = fs::read(target.join(material.to_binary().as_str())).unwrap();
         let MaterialDef::Standard(def) = MaterialDef::from_bytes(&bytes).unwrap() else {
@@ -1146,12 +1323,24 @@ mod tests {
         );
         assert_eq!(
             def.normal_map_texture,
-            Some(AssetRef::new("textures/rock.linear.mgetex"))
+            Some(AssetRef::new("textures/rock.normal.mgetex"))
         );
         assert_eq!(
             def.occlusion_texture,
             Some(AssetRef::new("textures/broken.png"))
         );
+
+        // without compression the pixels are stored as they are
+        editor.project.world.compress_textures = false;
+        let plain = base.join("plain");
+        export(&editor.project, &plain).unwrap();
+        let color = fs::read(plain.join("textures/rock.srgb.mgetex")).unwrap();
+        let image = read_texture(&color).unwrap();
+        assert_eq!(
+            image.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
+        assert!(plain.join("textures/rock.linear.mgetex").exists());
         let _ = fs::remove_dir_all(&base);
     }
 }

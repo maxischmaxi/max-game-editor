@@ -155,6 +155,7 @@ fn write_map(
         collision_layers: vec!["default".into()],
         languages: vec!["en".into()],
         fallback_fonts: Vec::new(),
+        compress_textures: true,
     };
     write(&root, "test.world.ron", world.to_ron().unwrap());
 

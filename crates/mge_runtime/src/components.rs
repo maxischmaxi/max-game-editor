@@ -34,6 +34,23 @@ pub struct PrefabByName(pub String);
 #[derive(Component, Debug, Clone, Copy)]
 pub struct MgeSpawned;
 
+/// Set on a map root while its entities are spawned over several frames, see
+/// [`MgePlugin::spawn_budget`](crate::MgePlugin::spawn_budget).
+#[derive(Component, Debug, Clone)]
+pub struct MapSpawning {
+    /// Entities of the map that exist so far.
+    pub done: usize,
+    pub total: usize,
+    pub(crate) ids: HashMap<EntityId, Entity>,
+}
+
+impl MapSpawning {
+    /// How far the map is, from 0 to 1.
+    pub fn progress(&self) -> f32 {
+        self.done as f32 / self.total.max(1) as f32
+    }
+}
+
 /// Set on a root that can not be spawned.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct MgeFailed;
@@ -51,6 +68,31 @@ pub struct MapInfo {
 /// `WorldInstanceReady` on the model entity for those.
 #[derive(EntityEvent, Debug, Clone, Copy)]
 pub struct MapReady {
+    pub entity: Entity,
+}
+
+/// Entities of a spawned map that are spawned again from its document, the others stay.
+///
+/// Their children and whatever refers to them go with them. Ids the document no longer
+/// has are despawned.
+#[derive(Component, Debug, Clone, Default)]
+pub struct Respawn(pub Vec<mge_format::EntityId>);
+
+impl Respawn {
+    /// Asks for entities on top of the ones that are asked for already.
+    pub fn request(root: &mut EntityCommands, ids: Vec<mge_format::EntityId>) {
+        root.queue(move |mut root: EntityWorldMut| match root.get_mut::<Respawn>() {
+            Some(mut respawn) => respawn.0.extend(ids),
+            None => {
+                root.insert(Respawn(ids));
+            }
+        });
+    }
+}
+
+/// Triggered on a map root after some of its entities were spawned again.
+#[derive(EntityEvent, Debug, Clone, Copy)]
+pub struct MapRespawned {
     pub entity: Entity,
 }
 

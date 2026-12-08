@@ -76,6 +76,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let uv = position * scale;
         let albedo = textureSampleGrad(color_texture, color_sampler, uv, layer, ddx * scale, ddy * scale);
         color += albedo.rgb * params.color[layer].rgb * weight;
+        if params.flags.w > 0.5 {
+            // one read: the normal with roughness in blue and occlusion in alpha
+            let data = textureSampleGrad(normal_texture, normal_sampler, uv, layer, ddx * scale, ddy * scale);
+            tangent_normal += vec3<f32>(data.rg * 2.0 - 1.0, 1.0) * weight;
+            occlusion += data.a * weight;
+            roughness += data.b * params.surface[layer].x * weight;
+            metallic += params.surface[layer].y * weight;
+            total += weight;
+            continue;
+        }
         // arrays no layer fills are never read
         if params.flags.x > 0.5 {
             let bump = textureSampleGrad(normal_texture, normal_sampler, uv, layer, ddx * scale, ddy * scale);

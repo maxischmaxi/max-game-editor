@@ -144,7 +144,8 @@ fn start(editor: &mut Editor, view: &mut View, output: &mut Output, draft: &Game
         plan.run(context.progress(), context.cancel(), |event| {
             let _ = sender.send(event);
         })
-    });
+    })
+    .stoppable();
     output.title = format!("Build of {}", draft.package.name);
     output.lines.clear();
     view.reports.clear();
@@ -202,13 +203,19 @@ fn window(
     }
     let progress = (view.running.as_ref()).map(|running| running.job.progress().fraction());
     let mut action = None;
+    let mut compress = editor.project.world.compress_textures;
     windows::show(Kind::Build, &mut canvases, 12, |ui| {
         let on_steam = view.steam.then_some(&mut draft.steam);
-        action = body(ui, &mut draft.package, &draft.folder, on_steam, view, progress);
+        let package = &mut draft.package;
+        action = body(ui, package, &mut compress, &draft.folder, on_steam, view, progress);
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             action = Some(Action::Close);
         }
     });
+    if compress != editor.project.world.compress_textures {
+        editor.project.world.compress_textures = compress;
+        editor.project.world_dirty = true;
+    }
     match action {
         Some(Action::Build) => start(&mut editor, view, &mut output, &draft),
         Some(Action::Cancel) => {
@@ -442,6 +449,7 @@ fn steam_fields(
 fn body(
     ui: &mut egui::Ui,
     config: &mut BuildConfig,
+    compress: &mut bool,
     crate_folder: &std::path::Path,
     on_steam: Option<&mut SteamConfig>,
     view: &mut View,
@@ -474,6 +482,13 @@ fn body(
                         ui.label("Archive")
                             .on_hover_text("Writes a zip of every build.");
                         theme::switch(ui, &mut config.zip);
+                        ui.end_row();
+                        ui.label("Compress textures").on_hover_text(
+                            "Exports pack the textures of materials into blocks the graphics \
+                             card reads, they take a fraction of the memory. Turn it off when \
+                             they must stay exact to the pixel.",
+                        );
+                        theme::switch(ui, compress);
                         ui.end_row();
                     });
                 for (from, to) in &config.extra {
@@ -552,5 +567,6 @@ pub(super) fn sample(ui: &mut egui::Ui) {
         ..Default::default()
     };
     let mut on_steam = SteamConfig::default();
-    body(ui, &mut config, std::path::Path::new(""), Some(&mut on_steam), &mut view, Some(0.5));
+    let folder = std::path::Path::new("");
+    body(ui, &mut config, &mut true, folder, Some(&mut on_steam), &mut view, Some(0.5));
 }

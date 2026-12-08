@@ -148,6 +148,7 @@ fn write_world(name: &str) -> PathBuf {
         collision_layers: vec!["default".into()],
         languages: vec!["en".into()],
         fallback_fonts: Vec::new(),
+        compress_textures: true,
     };
     write(&root, "test.world.ron", world.to_ron().unwrap());
     write(&root, "maps/level.map.ron", level().to_ron().unwrap());
@@ -168,6 +169,10 @@ struct Ready {
 }
 
 fn app(root: PathBuf) -> App {
+    app_with(root, MgePlugin::default())
+}
+
+fn app_with(root: PathBuf, plugin: MgePlugin) -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -175,7 +180,7 @@ fn app(root: PathBuf) -> App {
             file_path: root.to_string_lossy().into_owned(),
             ..default()
         },
-        MgePlugin::default(),
+        plugin,
     ))
     .init_asset::<Mesh>()
     .init_asset::<StandardMaterial>()
@@ -364,6 +369,175 @@ fn the_root_indexes_its_entities() {
     assert_eq!(inner.0.len(), 2);
     let body = inner.get(EntityId(1)).unwrap();
     assert_eq!(app.world().get::<Name>(body).unwrap().as_str(), "body");
+}
+
+#[test]
+fn single_entities_are_spawned_again() {
+    let (mut app, root) = spawn_level("single_entities_are_spawned_again");
+    let ground = find(&mut app, "ground")[0];
+    let lamp = find(&mut app, "lamp")[0];
+    let sign = find(&mut app, "sign")[0];
+    let crate_a = app.world().get::<MgeIndex>(root).unwrap().get(CRATE_A).unwrap();
+
+    // changed without an event, so the map as a whole stays as it is
+    let handle = app.world().get::<MapRoot>(root).unwrap().0.clone();
+    let rename = |app: &mut App, change: &dyn Fn(&mut MapDef)| {
+        let mut maps = app.world_mut().resource_mut::<Assets<MgeMap>>();
+        change(&mut maps.get_mut_untracked(&handle).unwrap().def);
+    };
+    rename(&mut app, &|def| {
+        let lamp = def.entities.iter_mut().find(|entity| entity.id == LAMP);
+        lamp.unwrap().name = "lantern".to_owned();
+    });
+    Respawn::request(&mut app.world_mut().commands().entity(root), vec![LAMP]);
+    for _ in 0..5 {
+        app.update();
+    }
+
+    assert_eq!(app.world().resource::<Ready>().maps, 1);
+    assert!(find(&mut app, "lamp").is_empty());
+    let lantern = find(&mut app, "lantern")[0];
+    assert_ne!(lantern, lamp);
+    // what refers to it came again as well and points at the new one
+    let again = find(&mut app, "sign")[0];
+    assert_ne!(again, sign);
+    assert_eq!(app.world().get::<Pointer>(again).unwrap().target, Some(lantern));
+    assert_eq!(app.world().get::<ChildOf>(again).unwrap().parent(), ground);
+    // the rest was not touched
+    assert_eq!(find(&mut app, "ground"), vec![ground]);
+    let index = app.world().get::<MgeIndex>(root).unwrap();
+    assert_eq!(index.0.len(), 5);
+    assert_eq!(index.get(LAMP), Some(lantern));
+    assert_eq!(index.get(CRATE_A), Some(crate_a));
+    assert!(app.world().get::<Respawn>(root).is_none());
+    let mut entities = app.world_mut().query::<&MgeEntity>();
+    assert_eq!(entities.iter(app.world()).count(), 9);
+
+    // an entity the map no longer has goes away
+    rename(&mut app, &|def| def.entities.retain(|entity| entity.id != SIGN));
+    Respawn::request(&mut app.world_mut().commands().entity(root), vec![SIGN]);
+    for _ in 0..5 {
+        app.update();
+    }
+    assert!(find(&mut app, "sign").is_empty());
+    assert_eq!(find(&mut app, "lantern"), vec![lantern]);
+    let index = app.world().get::<MgeIndex>(root).unwrap();
+    assert_eq!(index.0.len(), 4);
+    assert_eq!(index.get(SIGN), None);
+    assert_eq!(entities.iter(app.world()).count(), 8);
+}
+
+#[test]
+fn a_map_is_spawned_over_several_frames() {
+    let root = write_world("a_map_is_spawned_over_several_frames");
+    let mut level = level();
+    for id in 100..160 {
+        let mut stone = EntityDef::new(EntityId(id), "stone");
+        // the first ones hang on entities that come later
+        stone.parent = (id < 110).then_some(EntityId(id + 40));
+        level.entities.push(stone);
+    }
+    write(&root, "maps/level.map.ron", level.to_ron().unwrap());
+    let mut app = app_with(
+        root,
+        MgePlugin {
+            // nothing fits, so the parts shrink down to a single entity
+            spawn_budget: Some(Duration::ZERO),
+            ..default()
+        },
+    );
+    app.register_game_component::<Pointer>();
+    let world = app.world().resource::<AssetServer>().load("test.world.ron");
+    app.insert_resource(ActiveWorld(world));
+    let root = app.world_mut().commands().spawn_map("level").id();
+
+    let start = Instant::now();
+    let mut steps = Vec::new();
+    while app.world().resource::<Ready>().maps == 0 {
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+        app.update();
+        if let Some(spawning) = app.world().get::<MapSpawning>(root) {
+            assert_eq!(spawning.total, 65);
+            assert!(app.world().get::<MgeSpawned>(root).is_none());
+            steps.push(spawning.done);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    app.update();
+
+    assert!(steps.len() > 5, "{steps:?}");
+    assert!(steps.is_sorted_by(|a, b| a < b), "{steps:?}");
+    assert_eq!(app.world().resource::<Ready>().maps, 1);
+    assert!(app.world().get::<MapSpawning>(root).is_none());
+    assert!(app.world().get::<MgeSpawned>(root).is_some());
+    let index = app.world().get::<MgeIndex>(root).unwrap().clone();
+    assert_eq!(index.0.len(), 65);
+    // 5 of the level, 2 in each of the 2 crates, 60 stones
+    let mut entities = app.world_mut().query::<&MgeEntity>();
+    assert_eq!(entities.iter(app.world()).count(), 69);
+    // references and parents were known before their entities were filled
+    let sign = find(&mut app, "sign")[0];
+    let lamp = find(&mut app, "lamp")[0];
+    assert_eq!(app.world().get::<Pointer>(sign).unwrap().target, Some(lamp));
+    let stone = index.get(EntityId(100)).unwrap();
+    let parent = app.world().get::<ChildOf>(stone).unwrap().parent();
+    assert_eq!(Some(parent), index.get(EntityId(140)));
+    // nothing empty is left under the root
+    let children = app.world().get::<Children>(root).unwrap();
+    assert!(children.iter().all(|child| app.world().get::<MgeEntity>(child).is_some()));
+}
+
+#[test]
+fn scenery_comes_and_goes_with_the_anchor() {
+    let root = write_world("scenery_comes_and_goes_with_the_anchor");
+    let mut level = level();
+    level.settings.streaming = Some(StreamingDef {
+        radius: 50.0,
+        margin: 10.0,
+        cell: 20.0,
+    });
+    let mut near = EntityDef::new(EntityId(100), "near stone");
+    near.transform.translation = Vec3::new(5.0, 0.0, 5.0);
+    let mut far = EntityDef::new(EntityId(101), "far stone");
+    far.transform.translation = Vec3::new(500.0, 0.0, 0.0);
+    let mut pebble = EntityDef::new(EntityId(102), "far pebble");
+    pebble.parent = Some(far.id);
+    level.entities.extend([near, far, pebble]);
+    write(&root, "maps/level.map.ron", level.to_ron().unwrap());
+    let mut app = app(root);
+    app.register_game_component::<Pointer>();
+    let world = app.world().resource::<AssetServer>().load("test.world.ron");
+    app.insert_resource(ActiveWorld(world));
+    let anchor = app
+        .world_mut()
+        .spawn((StreamAnchor, GlobalTransform::IDENTITY))
+        .id();
+    let map = app.world_mut().commands().spawn_map("level").id();
+    run_until(&mut app, |ready| ready.maps == 1);
+    app.update();
+
+    // the tagged ground is no scenery, it is always there
+    assert_eq!(find(&mut app, "ground").len(), 1);
+    assert_eq!(find(&mut app, "near stone").len(), 1);
+    assert!(find(&mut app, "far stone").is_empty());
+    let index = app.world().get::<MgeIndex>(map).unwrap();
+    assert!(index.0.contains_key(&EntityId(100)));
+    assert!(!index.0.contains_key(&EntityId(101)));
+
+    *app.world_mut().get_mut::<GlobalTransform>(anchor).unwrap() =
+        GlobalTransform::from_translation(Vec3::new(500.0, 0.0, 0.0));
+    app.update();
+    app.update();
+    assert!(find(&mut app, "near stone").is_empty());
+    assert_eq!(find(&mut app, "far stone").len(), 1);
+    let pebble = find(&mut app, "far pebble");
+    assert_eq!(pebble.len(), 1);
+    let stone = find(&mut app, "far stone")[0];
+    assert_eq!(app.world().get::<ChildOf>(pebble[0]).unwrap().parent(), stone);
+    let index = app.world().get::<MgeIndex>(map).unwrap();
+    assert!(!index.0.contains_key(&EntityId(100)));
+    assert_eq!(index.0.get(&EntityId(102)), Some(&pebble[0]));
+    assert_eq!(find(&mut app, "ground").len(), 1);
 }
 
 #[test]

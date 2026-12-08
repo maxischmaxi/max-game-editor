@@ -20,6 +20,7 @@ use crate::dof::MgeDepthOfField;
 use crate::game::{GameComponents, MgeIndex};
 use crate::lod::ModelLod;
 use crate::sky::{MapSky, MapSkyShader, SkyChild};
+use crate::stream::StreamAnchor;
 use crate::terrain::{MgeTerrain, TerrainTileEntity};
 use crate::{ActiveWorld, MgeSettings};
 
@@ -104,11 +105,57 @@ impl Spawner<'_, '_> {
     }
 
     fn spawn_entities(&mut self, parent: Entity, entities: &[EntityDef], deps: &Deps, depth: u8) {
-        let ids: HashMap<EntityId, Entity> = entities
-            .iter()
-            .map(|def| (def.id, self.commands.spawn_empty().id()))
-            .collect();
+        self.spawn_beside(parent, entities, deps, depth, HashMap::new());
+    }
+
+    /// Spawns entities next to the ones of the document that are `known` already.
+    fn spawn_beside(
+        &mut self,
+        parent: Entity,
+        entities: &[EntityDef],
+        deps: &Deps,
+        depth: u8,
+        known: HashMap<EntityId, Entity>,
+    ) {
+        let ids = self.reserve(entities, known, None);
         for def in entities {
+            self.spawn_one(parent, def, deps, depth, &ids);
+        }
+        self.commands.entity(parent).insert(MgeIndex(ids));
+    }
+
+    /// An entity for every one of the document, so they can refer to each other
+    /// before they are filled. Under `root` they go with it if it is despawned.
+    fn reserve(
+        &mut self,
+        entities: &[EntityDef],
+        known: HashMap<EntityId, Entity>,
+        root: Option<Entity>,
+    ) -> HashMap<EntityId, Entity> {
+        let mut ids = known;
+        for def in entities {
+            let entity = match root {
+                Some(root) => self.commands.spawn((
+                    Transform::default(),
+                    Visibility::default(),
+                    ChildOf(root),
+                )),
+                None => self.commands.spawn_empty(),
+            };
+            ids.insert(def.id, entity.id());
+        }
+        ids
+    }
+
+    fn spawn_one(
+        &mut self,
+        parent: Entity,
+        def: &EntityDef,
+        deps: &Deps,
+        depth: u8,
+        ids: &HashMap<EntityId, Entity>,
+    ) {
+        {
             let entity = ids[&def.id];
             let parent = def
                 .parent
@@ -185,7 +232,7 @@ impl Spawner<'_, '_> {
                 if walks && own(&component) {
                     continue;
                 }
-                self.insert_component(entity, component, deps, depth, &ids);
+                self.insert_component(entity, component, deps, depth, ids);
             }
             // what the editor set up for the skeleton goes with the animator
             let rig = def.components.iter().find_map(|component| match component {
@@ -196,7 +243,6 @@ impl Spawner<'_, '_> {
                 self.commands.entity(entity).insert(MgeRig(rig.clone()));
             }
         }
-        self.commands.entity(parent).insert(MgeIndex(ids));
     }
 
     fn insert_component(
@@ -734,13 +780,59 @@ fn merge_deps(base: &Deps, extra: &Deps) -> Deps {
     }
 }
 
+/// How many entities a frame spawns under a [`MgeSettings::spawn_budget`].
+#[derive(Resource)]
+pub(crate) struct SpawnPace {
+    count: usize,
+    /// When the commands of this frame began to be applied.
+    started: Option<std::time::Instant>,
+}
+
+impl Default for SpawnPace {
+    fn default() -> Self {
+        Self {
+            count: 16,
+            started: None,
+        }
+    }
+}
+
+/// Fits the next part to the time the last one took. Runs as the last command
+/// of [`spawn_maps`], so only its own work is timed and not the wait for the
+/// schedule.
+fn pace_spawn(world: &mut World, spawned: usize, own: std::time::Duration) {
+    let budget = world.resource::<MgeSettings>().spawn_budget;
+    let mut pace = world.resource_mut::<SpawnPace>();
+    let (Some(started), Some(budget)) = (pace.started.take(), budget) else {
+        return;
+    };
+    let took = (started.elapsed() + own).as_secs_f64().max(1e-6);
+    let fits = (spawned as f64 * budget.as_secs_f64() / took) as usize;
+    // one slow entity does not stall the rest, one fast one does not flood a frame
+    pace.count = fits.clamp(pace.count / 2, pace.count * 2).max(1);
+}
+
 pub(crate) fn spawn_maps(
     mut spawner: Spawner,
     maps: Res<Assets<MgeMap>>,
     settings: Res<MgeSettings>,
-    roots: Query<(Entity, &MapRoot), (Without<MgeSpawned>, Without<MgeFailed>)>,
+    pace: Res<SpawnPace>,
+    mut roots: Query<
+        (Entity, &MapRoot, Option<&mut MapSpawning>),
+        (Without<MgeSpawned>, Without<MgeFailed>),
+    >,
 ) {
-    for (entity, root) in &roots {
+    // what is left of this frame's share, all roots draw from it
+    let mut left = settings.spawn_budget.map(|_| pace.count);
+    let mut spawned = 0;
+    let started = std::time::Instant::now();
+    if left.is_some() && !roots.is_empty() {
+        // ahead of all other commands of this system
+        spawner.commands.queue(|world: &mut World| {
+            world.resource_mut::<SpawnPace>().started = Some(std::time::Instant::now());
+        });
+    }
+    for (entity, root, spawning) in &mut roots {
         match spawner.readiness(&root.0) {
             Readiness::Waiting => continue,
             Readiness::Failed => {
@@ -755,7 +847,51 @@ pub(crate) fn spawn_maps(
         if !spawner.deps_ready(&map.deps) {
             continue;
         }
-        spawner.spawn_entities(entity, &map.def.entities, &map.deps, 0);
+        // scenery that streams comes later, with the cameras
+        let entities = match &map.stream {
+            Some(plan) => &plan.always,
+            None => &map.def.entities,
+        };
+        if left == Some(0) && !entities.is_empty() {
+            // this frame's share is used up
+            continue;
+        }
+        if let Some(mut spawning) = spawning {
+            // the rest of a map that began in an earlier frame
+            let to = (spawning.done + left.unwrap_or(usize::MAX)).min(entities.len());
+            for def in &entities[spawning.done..to] {
+                spawner.spawn_one(entity, def, &map.deps, 0, &spawning.ids);
+            }
+            spawned += to - spawning.done;
+            left = left.map(|left| left - (to - spawning.done));
+            spawning.done = to;
+            if to == entities.len() {
+                let ids = std::mem::take(&mut spawning.ids);
+                let mut root = spawner.commands.entity(entity);
+                root.remove::<MapSpawning>().insert((MgeIndex(ids), MgeSpawned));
+                spawner.commands.trigger(MapReady { entity });
+            }
+            continue;
+        }
+        let whole = left.is_none_or(|left| entities.len() <= left);
+        if whole {
+            spawner.spawn_entities(entity, entities, &map.deps, 0);
+            left = left.map(|left| left - entities.len());
+            spawned += entities.len();
+        } else {
+            let count = left.unwrap_or(0);
+            let ids = spawner.reserve(entities, HashMap::new(), Some(entity));
+            for def in &entities[..count] {
+                spawner.spawn_one(entity, def, &map.deps, 0, &ids);
+            }
+            left = Some(0);
+            spawned += count;
+            spawner.commands.entity(entity).insert(MapSpawning {
+                done: count,
+                total: entities.len(),
+                ids,
+            });
+        }
         match &map.def.terrain {
             Some(terrain) => {
                 let terrain = MgeTerrain::new(terrain, &map.deps);
@@ -776,13 +912,11 @@ pub(crate) fn spawn_maps(
                 ..default()
             });
         }
-        spawner.commands.entity(entity).insert((
-            MgeSpawned,
-            MapInfo {
-                kind: map.def.kind,
-                settings: *map_settings,
-            },
-        ));
+        spawner.commands.entity(entity).remove::<Respawn>();
+        spawner.commands.entity(entity).insert(MapInfo {
+            kind: map.def.kind,
+            settings: *map_settings,
+        });
         match map
             .def
             .sky
@@ -820,7 +954,187 @@ pub(crate) fn spawn_maps(
             let place = Transform::from_xyz(0.0, sea.level, 0.0);
             (spawner.commands).spawn((sea, place, Visibility::default(), ChildOf(entity)));
         }
-        spawner.commands.trigger(MapReady { entity });
+        if whole {
+            spawner.commands.entity(entity).insert(MgeSpawned);
+            spawner.commands.trigger(MapReady { entity });
+        }
+    }
+    if settings.spawn_budget.is_some() && spawned > 0 {
+        let own = started.elapsed();
+        spawner
+            .commands
+            .queue(move |world: &mut World| pace_spawn(world, spawned, own));
+    }
+}
+
+/// The entities that have to be spawned again with `wanted`: their children and
+/// whatever refers to one of them.
+fn respawned(entities: &[EntityDef], wanted: &[EntityId]) -> HashSet<EntityId> {
+    let mut found: HashSet<EntityId> = wanted.iter().copied().collect();
+    let refers: Vec<(EntityId, Vec<EntityId>)> = entities
+        .iter()
+        .filter(|def| {
+            !def.properties.is_empty()
+                || def.components.iter().any(|component| {
+                    matches!(
+                        component,
+                        ComponentDef::Game(_)
+                            | ComponentDef::FollowCamera(_)
+                            | ComponentDef::PathFollower(_)
+                    )
+                })
+        })
+        .map(|def| {
+            let mut targets = Vec::new();
+            // the visit may write, so it gets a copy
+            def.clone().visit_entities(&mut |id| targets.extend(*id));
+            (def.id, targets)
+        })
+        .filter(|(_, targets)| !targets.is_empty())
+        .collect();
+    loop {
+        let before = found.len();
+        for def in entities {
+            if def.parent.is_some_and(|parent| found.contains(&parent)) {
+                found.insert(def.id);
+            }
+        }
+        for (id, targets) in &refers {
+            if targets.iter().any(|target| found.contains(target)) {
+                found.insert(*id);
+            }
+        }
+        if found.len() == before {
+            return found;
+        }
+    }
+}
+
+/// Squares of scenery a map has spawned.
+#[derive(Component, Default)]
+pub(crate) struct MapStream(HashMap<IVec2, Vec<Entity>>);
+
+/// Spawns the scenery near the anchors of a map and despawns what is far from all.
+pub(crate) fn stream_maps(
+    mut spawner: Spawner,
+    maps: Res<Assets<MgeMap>>,
+    settings: Res<MgeSettings>,
+    pace: Res<SpawnPace>,
+    mut roots: Query<
+        (
+            Entity,
+            &MapRoot,
+            &GlobalTransform,
+            &mut MgeIndex,
+            Option<&mut MapStream>,
+        ),
+        With<MgeSpawned>,
+    >,
+    anchors: Query<&GlobalTransform, With<StreamAnchor>>,
+    cameras: Query<&GlobalTransform, With<Camera>>,
+) {
+    let mut left = settings.spawn_budget.map_or(STREAM_SHARE, |_| pace.count);
+    for (root, map, place, mut index, stream) in &mut roots {
+        let Some(map) = maps.get(&map.0) else {
+            continue;
+        };
+        let Some(plan) = &map.stream else {
+            continue;
+        };
+        let Some(mut stream) = stream else {
+            spawner.commands.entity(root).insert(MapStream::default());
+            continue;
+        };
+        let to_map = place.affine().inverse();
+        let mut near: Vec<Vec3> = anchors
+            .iter()
+            .map(|anchor| to_map.transform_point3(anchor.translation()))
+            .collect();
+        if near.is_empty() {
+            near.extend(
+                cameras
+                    .iter()
+                    .map(|camera| to_map.transform_point3(camera.translation())),
+            );
+        }
+        if near.is_empty() {
+            continue;
+        }
+        let near: Vec<Vec2> = near.into_iter().map(|point| plan.flat(point)).collect();
+        stream.0.retain(|cell, entities| {
+            if plan.distance(*cell, &near) <= plan.def.radius + plan.def.margin {
+                return true;
+            }
+            for &entity in entities.iter() {
+                spawner.commands.entity(entity).try_despawn();
+            }
+            index.0.retain(|_, entity| !entities.contains(entity));
+            false
+        });
+        if left == 0 {
+            continue;
+        }
+        let mut wanted: Vec<(f32, IVec2)> = (plan.cells.keys())
+            .filter(|cell| !stream.0.contains_key(*cell))
+            .map(|cell| (plan.distance(*cell, &near), *cell))
+            .filter(|(distance, _)| *distance <= plan.def.radius)
+            .collect();
+        wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, cell) in wanted {
+            let entities = &plan.cells[&cell];
+            // nothing outside refers to them and they refer to nothing outside
+            let ids = spawner.reserve(entities, HashMap::new(), Some(root));
+            for def in entities {
+                spawner.spawn_one(root, def, &map.deps, 0, &ids);
+            }
+            stream.0.insert(cell, ids.values().copied().collect());
+            index.0.extend(ids);
+            left = left.saturating_sub(entities.len());
+            if left == 0 {
+                break;
+            }
+        }
+    }
+}
+
+/// Entities of scenery spawned in a frame while no spawn budget is set.
+const STREAM_SHARE: usize = 256;
+
+/// Spawns the entities a root asks for again, the rest of its map stays.
+pub(crate) fn respawn_entities(
+    mut spawner: Spawner,
+    maps: Res<Assets<MgeMap>>,
+    roots: Query<(Entity, &MapRoot, &Respawn, &MgeIndex), With<MgeSpawned>>,
+) {
+    for (root, map, respawn, index) in &roots {
+        let Some(map) = maps.get(&map.0) else {
+            continue;
+        };
+        if !spawner.deps_ready(&map.deps) {
+            continue;
+        }
+        let ids = respawned(&map.def.entities, &respawn.0);
+        let mut known = index.0.clone();
+        for id in &ids {
+            if let Some(old) = known.remove(id) {
+                spawner.commands.entity(old).try_despawn();
+            }
+        }
+        // what the document no longer has went with its parent
+        let kept: HashSet<EntityId> = map.def.entities.iter().map(|def| def.id).collect();
+        known.retain(|id, _| kept.contains(id));
+        // scenery that is streamed out stays out
+        let away = |id: &EntityId| {
+            (map.stream.as_ref()).is_some_and(|plan| plan.streamed.contains(id))
+                && !index.0.contains_key(id)
+        };
+        let entities: Vec<EntityDef> = (map.def.entities.iter())
+            .filter(|def| ids.contains(&def.id) && !away(&def.id))
+            .cloned()
+            .collect();
+        spawner.spawn_beside(root, &entities, &map.deps, 0, known);
+        spawner.commands.entity(root).remove::<Respawn>();
+        spawner.commands.trigger(MapRespawned { entity: root });
     }
 }
 
@@ -904,7 +1218,7 @@ pub(crate) fn respawn_modified(
     mut commands: Commands,
     mut map_events: MessageReader<AssetEvent<MgeMap>>,
     mut prefab_events: MessageReader<AssetEvent<MgePrefab>>,
-    maps: Query<(Entity, &MapRoot), With<MgeSpawned>>,
+    maps: Query<(Entity, &MapRoot), Or<(With<MgeSpawned>, With<MapSpawning>)>>,
     prefabs: Query<(Entity, &PrefabRoot), With<MgeSpawned>>,
     children: Query<&Children>,
     kept: Query<(), Or<(With<TerrainTileEntity>, With<SkyChild>)>>,
@@ -916,7 +1230,10 @@ pub(crate) fn respawn_modified(
                 commands.entity(child).despawn();
             }
         }
-        commands.entity(entity).remove::<MgeSpawned>();
+        // a map that was still coming starts over
+        commands
+            .entity(entity)
+            .remove::<(MgeSpawned, MapSpawning, MapStream)>();
     };
     let prefab_changed = prefab_events
         .read()

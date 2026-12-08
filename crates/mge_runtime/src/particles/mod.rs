@@ -1,5 +1,6 @@
-//! Particle effects: simulated on the cpu, one mesh per emitter, drawn as
-//! quads that face the camera.
+//! Particle effects: simulated on the cpu, drawn as quads that face the
+//! camera. An emitter writes its particles into a buffer of its own, or into a
+//! mesh of its own where storage buffers are missing.
 
 pub mod material;
 pub mod mesh;
@@ -15,14 +16,15 @@ use bevy::{
     light::{NotShadowCaster, NotShadowReceiver},
     platform::collections::{HashMap, HashSet},
     prelude::*,
+    render::storage::ShaderBuffer,
 };
 use mge_format::{EffectBlend, EffectDef, EffectSpace};
 
 use crate::ActiveWorld;
 use crate::assets::{MgeLoadError, MgeWorld, read_document};
 use crate::paths::{resolve, world_root};
-use material::{Dot, ParticleMaterial};
-use mesh::Buffers;
+use material::{Dot, ParticleBufferMaterial, ParticleMaterial};
+use mesh::{Buffers, Packed};
 use sim::{EmitterState, Origin};
 
 /// Idle one shots kept per effect, more are despawned.
@@ -143,7 +145,38 @@ pub struct ParticleCount(pub usize);
 struct Running {
     state: EmitterState,
     drawn: Entity,
+    /// The mesh the particles are written into, without a buffer.
     mesh: Option<Handle<Mesh>>,
+    buffer: Option<Handle<ShaderBuffer>>,
+    /// Quads of the shared mesh in use, with a buffer.
+    quads: usize,
+}
+
+/// Whether emitters write buffers instead of meshes. WebGL2 has no storage
+/// buffers.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ParticleDrawing {
+    pub buffers: bool,
+}
+
+impl Default for ParticleDrawing {
+    fn default() -> Self {
+        Self {
+            buffers: !cfg!(target_arch = "wasm32"),
+        }
+    }
+}
+
+/// The meshes emitters with a buffer share, by their number of quads.
+#[derive(Resource, Default)]
+struct QuadMeshes(HashMap<usize, Handle<Mesh>>);
+
+impl QuadMeshes {
+    fn get(&mut self, quads: usize, meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
+        (self.0.entry(quads))
+            .or_insert_with(|| meshes.add(mesh::quads(quads)))
+            .clone()
+    }
 }
 
 /// The particles of an effect.
@@ -292,6 +325,10 @@ struct Drawing<'w, 's> {
     commands: Commands<'w, 's>,
     meshes: Option<ResMut<'w, Assets<Mesh>>>,
     materials: Option<ResMut<'w, Assets<ParticleMaterial>>>,
+    buffer_materials: Option<ResMut<'w, Assets<ParticleBufferMaterial>>>,
+    buffers: Option<ResMut<'w, Assets<ShaderBuffer>>>,
+    quads: ResMut<'w, QuadMeshes>,
+    mode: Res<'w, ParticleDrawing>,
     dot: Option<Res<'w, Dot>>,
     #[allow(clippy::type_complexity)]
     drawn: Query<
@@ -326,8 +363,13 @@ impl Drawing<'_, '_> {
         for running in state.emitters.drain(wanted.min(state.emitters.len())..) {
             self.commands.entity(running.drawn).try_despawn();
         }
+        let buffered =
+            self.mode.buffers && self.buffers.is_some() && self.buffer_materials.is_some();
         while state.emitters.len() < wanted {
-            let mesh = (self.meshes.as_mut()).map(|meshes| meshes.add(mesh::empty()));
+            let mesh = (self.meshes.as_mut()).map(|meshes| match buffered {
+                true => self.quads.get(mesh::bucket(0), meshes),
+                false => meshes.add(mesh::empty()),
+            });
             let mut drawn = self.commands.spawn((
                 ParticleMesh,
                 Transform::default(),
@@ -345,15 +387,35 @@ impl Drawing<'_, '_> {
             state.emitters.push(Running {
                 state: EmitterState::new(seed.wrapping_mul(state.emitters.len() as u32 + 1)),
                 drawn: drawn.id(),
-                mesh,
+                mesh: mesh.filter(|_| !buffered),
+                buffer: None,
+                quads: mesh::bucket(0),
             });
         }
         let (Some(materials), Some(dot)) = (self.materials.as_mut(), self.dot.as_ref()) else {
             return;
         };
-        for (index, running) in state.emitters.iter().enumerate() {
+        for (index, running) in state.emitters.iter_mut().enumerate() {
             let def = &effect.def.emitters[index];
             let texture = effect.textures.get(index).cloned().flatten();
+            if buffered
+                && let (Some(buffers), Some(materials)) =
+                    (self.buffers.as_mut(), self.buffer_materials.as_mut())
+            {
+                // as large as the emitter can get, so it is never moved
+                let size = (mesh::bucket(def.limit()) * size_of::<Packed>()) as u64;
+                let mut buffer = ShaderBuffer::with_size(size, default());
+                buffer.label = "particles".into();
+                let buffer = buffers.add(buffer);
+                let material = materials.add(ParticleBufferMaterial::new(
+                    texture.unwrap_or_else(|| dot.0.clone()),
+                    def.blend == EffectBlend::Additive,
+                    buffer.clone(),
+                ));
+                running.buffer = Some(buffer);
+                (self.commands.entity(running.drawn)).insert(MeshMaterial3d(material));
+                continue;
+            }
             let material = materials.add(ParticleMaterial::new(
                 texture.unwrap_or_else(|| dot.0.clone()),
                 def.blend == EffectBlend::Additive,
@@ -385,6 +447,7 @@ fn simulate(
     mut drawing: Drawing,
     mut order: Local<Vec<u32>>,
     mut depths: Local<Vec<f32>>,
+    mut packed: Local<Vec<Packed>>,
 ) {
     let changed: HashSet<AssetId<MgeEffect>> = (changes.read())
         .filter_map(|change| match change {
@@ -518,6 +581,30 @@ fn simulate(
                 }
                 _ => false,
             };
+            let order = sorted.then_some(order.as_slice());
+            if let Some(mut buffer) = (running.buffer.as_ref())
+                .zip(drawing.buffers.as_mut())
+                .and_then(|(handle, buffers)| buffers.get_mut(handle))
+            {
+                mesh::pack(&mut packed, def, &running.state.particles, order, offset, tint);
+                let size = buffer.buffer_size();
+                let fits = size as usize / size_of::<Packed>();
+                packed.truncate(fits);
+                buffer.clear();
+                buffer.extend_from_slice(&packed);
+                // the buffer on the gpu stays the one it is
+                buffer.resize_buffer(size);
+                // fewer quads only when far fewer are needed, so it does not flicker
+                let wanted = packed.len();
+                if (wanted > running.quads || wanted * 4 <= running.quads)
+                    && let Some(meshes) = drawing.meshes.as_mut()
+                {
+                    running.quads = wanted;
+                    let quads = drawing.quads.get(wanted, meshes);
+                    drawing.commands.entity(running.drawn).insert(Mesh3d(quads));
+                }
+                continue;
+            }
             let mesh = (running.mesh.as_ref())
                 .zip(drawing.meshes.as_mut())
                 .and_then(|(handle, meshes)| meshes.get_mut(handle));
@@ -526,7 +613,7 @@ fn simulate(
                 buffers.fill(
                     def,
                     &running.state.particles,
-                    sorted.then_some(order.as_slice()),
+                    order,
                     offset,
                     tint,
                 );
@@ -585,6 +672,8 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<ParticleCount>()
         .init_resource::<ParticlesPaused>()
         .init_resource::<Pool>()
+        .init_resource::<ParticleDrawing>()
+        .init_resource::<QuadMeshes>()
         .add_observer(clean_up)
         .add_systems(PreUpdate, (collect, quality))
         .add_systems(

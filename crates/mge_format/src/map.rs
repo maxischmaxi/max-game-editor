@@ -19,6 +19,31 @@ pub struct MapSettings {
     pub ambient_color: Rgba,
     pub ambient_brightness: f32,
     pub gravity: Vec3,
+    /// Scenery far from the cameras is not spawned, none spawns all of the map.
+    #[serde(default)]
+    pub streaming: Option<StreamingDef>,
+}
+
+/// How far around a camera the scenery of a map is spawned.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StreamingDef {
+    /// Scenery closer than this is spawned.
+    pub radius: f32,
+    /// Scenery leaves this much further out, so it does not flicker at the edge.
+    pub margin: f32,
+    /// Edge of the squares the scenery is sorted into.
+    pub cell: f32,
+}
+
+impl Default for StreamingDef {
+    fn default() -> Self {
+        Self {
+            radius: 300.0,
+            margin: 40.0,
+            cell: 64.0,
+        }
+    }
 }
 
 impl Default for MapSettings {
@@ -28,6 +53,7 @@ impl Default for MapSettings {
             ambient_color: Rgba::WHITE,
             ambient_brightness: 80.0,
             gravity: Vec3::new(0.0, -9.81, 0.0),
+            streaming: None,
         }
     }
 }

@@ -22,8 +22,9 @@ use mge_format::{
     LightDef, LightKind, MarkerShape, Rgba, ShapeOrigin, SkyDef, TerrainDef, TransformDef,
 };
 use mge_runtime::{
-    MapReady, MapRoot, MapSky, MapSkyShader, MgeColliders, MgeEntity, MgeMap, MgeSystems,
-    MgeTerrainTile, MgeTilemapLayer, PrefabInstance, TimeOfDay, assets::Deps, terrain::MgeTerrain,
+    MapReady, MapRespawned, MapRoot, MapSky, MapSkyShader, MgeColliders, MgeEntity, MgeMap,
+    MgeSpawned, MgeSystems, MgeTerrainTile, MgeTilemapLayer, PrefabInstance, Respawn, TimeOfDay, assets::Deps,
+    terrain::MgeTerrain,
 };
 
 use crate::{
@@ -75,7 +76,7 @@ pub fn plugin(app: &mut App) {
                 update_palette,
                 drive_clock,
                 draw_markers,
-                draw_colliders,
+                (draw_colliders, follow_bones).chain(),
                 draw_characters,
                 hold_offset_grip,
             ),
@@ -94,7 +95,8 @@ pub fn plugin(app: &mut App) {
                 editor.viewport_hovered || state.active
             }),
         )
-        .add_observer(index_map);
+        .add_observer(index_map)
+        .add_observer(index_respawned);
 }
 
 fn setup(mut commands: Commands, mut maps: ResMut<Assets<MgeMap>>) {
@@ -104,6 +106,7 @@ fn setup(mut commands: Commands, mut maps: ResMut<Assets<MgeMap>>) {
         def: default(),
         deps: default(),
         sky_shader: None,
+        stream: None,
         nav: None,
     });
     let root = commands.spawn(MapRoot(handle.clone())).id();
@@ -206,6 +209,7 @@ fn sync_preview(
     mut layers: Query<&mut MgeTilemapLayer>,
     sky_shaders: Query<&MapSkyShader>,
     seas: Query<Entity, With<mge_runtime::water::Sea>>,
+    spawned: Query<(), With<MgeSpawned>>,
     mut rebuilt: Local<Option<Instant>>,
 ) {
     let editor = editor.bypass_change_detection();
@@ -237,6 +241,12 @@ fn sync_preview(
         }
     }
     let mut sync = std::mem::take(&mut editor.sync);
+    // a map is spawned over several frames, what patches it waits for the rest
+    let waiting = !spawned.contains(preview.root);
+    if waiting && matches!(sync, Sync::Transforms | Sync::Entities | Sync::Respawn) {
+        editor.sync = sync;
+        sync = Sync::None;
+    }
     if sync == Sync::Rebuild {
         // a dragged value asks for this every frame, the map only respawns so often
         if rebuilt.is_some_and(|at| at.elapsed() < REBUILD_PAUSE) {
@@ -293,7 +303,10 @@ fn sync_preview(
             }
         }
     }
-    let cells = std::mem::take(&mut editor.tile_cells);
+    let cells = match waiting && sync != Sync::Rebuild {
+        true => Default::default(),
+        false => std::mem::take(&mut editor.tile_cells),
+    };
     if sync != Sync::Rebuild {
         for (id, cell) in cells {
             let tile = editor.entity(id).and_then(|entity| {
@@ -314,33 +327,31 @@ fn sync_preview(
             }
         }
     }
-    match sync {
-        Sync::None | Sync::Tiles => {}
-        Sync::Transforms | Sync::Entities => {
-            let patched: HashSet<EntityId> =
-                std::mem::take(&mut editor.patched).into_iter().collect();
-            for entity in &editor.map().def.entities {
-                if patched.contains(&entity.id)
-                    && let Some(live) = index.0.get(&entity.id)
-                    && let Ok(mut live) = commands.get_entity(*live)
-                {
-                    mge_runtime::patch_entity(&mut live, entity);
-                    continue;
-                }
-                if let Some(mut transform) = index
-                    .0
-                    .get(&entity.id)
-                    .and_then(|live| transforms.get_mut(*live).ok())
-                {
-                    let target = transform_of(&entity.transform);
-                    if *transform != target {
-                        *transform = target;
-                    }
+    if matches!(sync, Sync::Transforms | Sync::Entities | Sync::Respawn) {
+        let patched: HashSet<EntityId> = std::mem::take(&mut editor.patched).into_iter().collect();
+        for entity in &editor.map().def.entities {
+            if patched.contains(&entity.id)
+                && let Some(live) = index.0.get(&entity.id)
+                && let Ok(mut live) = commands.get_entity(*live)
+            {
+                mge_runtime::patch_entity(&mut live, entity);
+                continue;
+            }
+            if let Some(mut transform) = index
+                .0
+                .get(&entity.id)
+                .and_then(|live| transforms.get_mut(*live).ok())
+            {
+                let target = transform_of(&entity.transform);
+                if *transform != target {
+                    *transform = target;
                 }
             }
         }
-        Sync::Rebuild => {
-            editor.patched.clear();
+    }
+    match sync {
+        Sync::None | Sync::Tiles | Sync::Transforms | Sync::Entities => {}
+        Sync::Respawn | Sync::Rebuild => {
             let mut def = editor.map().def.clone();
             // prefabs bring no light of their own
             if editor.active_prefab.is_some() {
@@ -364,16 +375,27 @@ fn sync_preview(
             if let Some(sea) = &def.sea {
                 deps.add_water(&sea.look, &project_root(), &mut &*server);
             }
-            // replacing the asset makes the runtime respawn the map
-            if let Some(mut map) = maps.get_mut(&preview.handle) {
-                let sky_shader = sky_shader(def.sky.as_ref(), &server);
-                *map = MgeMap {
-                    def,
-                    deps,
-                    sky_shader,
-                    // the editor draws the mesh itself
-                    nav: None,
-                };
+            let sky_shader = sky_shader(def.sky.as_ref(), &server);
+            let shown = MgeMap {
+                def,
+                deps,
+                sky_shader,
+                // the editor shows all of the map
+                stream: None,
+                // the editor draws the mesh itself
+                nav: None,
+            };
+            let respawned = std::mem::take(&mut editor.respawned);
+            if sync == Sync::Rebuild {
+                editor.patched.clear();
+                // replacing the asset makes the runtime respawn the map
+                if let Some(mut map) = maps.get_mut(&preview.handle) {
+                    *map = shown;
+                }
+            } else if let Some(map) = maps.get_mut_untracked(&preview.handle) {
+                // the map stays, the runtime only spawns what changed from it
+                *map = shown;
+                Respawn::request(&mut commands.entity(preview.root), respawned);
             }
         }
     }
@@ -383,15 +405,36 @@ fn sync_preview(
 fn index_map(
     ready: On<MapReady>,
     preview: Res<Preview>,
+    index: ResMut<LiveIndex>,
+    children: Query<&Children>,
+    entities: Query<(&MgeEntity, Has<PrefabInstance>)>,
+) {
+    if ready.entity == preview.root {
+        index_live(preview.root, index, children, entities);
+    }
+}
+
+/// Follows the entities the runtime spawned again.
+fn index_respawned(
+    respawned: On<MapRespawned>,
+    preview: Res<Preview>,
+    index: ResMut<LiveIndex>,
+    children: Query<&Children>,
+    entities: Query<(&MgeEntity, Has<PrefabInstance>)>,
+) {
+    if respawned.entity == preview.root {
+        index_live(preview.root, index, children, entities);
+    }
+}
+
+fn index_live(
+    root: Entity,
     mut index: ResMut<LiveIndex>,
     children: Query<&Children>,
     entities: Query<(&MgeEntity, Has<PrefabInstance>)>,
 ) {
-    if ready.entity != preview.root {
-        return;
-    }
     index.0.clear();
-    let mut stack = vec![preview.root];
+    let mut stack = vec![root];
     while let Some(entity) = stack.pop() {
         if let Ok((mge, is_instance)) = entities.get(entity) {
             index.0.insert(mge.id, entity);
@@ -955,9 +998,69 @@ fn draw_characters(
     }
 }
 
+/// How the lines of a collider look.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Look {
+    /// Selected, drawn with every edge.
+    Marked,
+    Trigger,
+    Sensor,
+    Solid,
+}
+
+impl Look {
+    fn color(self) -> Color {
+        match self {
+            Look::Marked => SELECTED_COLLIDER_COLOR,
+            Look::Trigger => TRIGGER_COLOR,
+            Look::Sensor => SENSOR_COLOR,
+            Look::Solid => COLLIDER_COLOR,
+        }
+    }
+}
+
+/// Lines of a collider, a child of the entity the collider belongs to.
+/// They are built once and stay on the graphics card.
+#[derive(Component)]
+struct ColliderWire;
+
+/// A wire that moves with a bone the way the game moves the shape.
+#[derive(Component)]
+struct FollowsBone {
+    bone: Entity,
+    /// Brings the shape back from where the bone rests.
+    rest: Affine3A,
+    offset: Affine3A,
+}
+
+/// What stands for one collider of an entity.
+struct Drawn {
+    /// Outlines it was built from, zero for the ones taken from meshes.
+    stamp: u64,
+    look: Look,
+    offset: Transform,
+    parts: Vec<Entity>,
+    /// Bones found, fewer than the shapes ask for while the model loads.
+    bones: usize,
+    waiting: bool,
+    frame: u32,
+}
+
+#[derive(Default)]
+struct Wires {
+    drawn: HashMap<(Entity, usize), Drawn>,
+    /// Lines of baked shapes, shared by everything that shows them the same way.
+    /// `None` stands for all shapes of a file at once.
+    shared: HashMap<(u64, Option<usize>, Look), Handle<GizmoAsset>>,
+    meshes: MeshWires,
+    edges_of: MeshEdges,
+    frame: u32,
+}
+
 fn draw_colliders(
     editor: Res<Editor>,
     index: Res<LiveIndex>,
+    store: Res<GizmoConfigStore>,
     colliders: Query<(
         Entity,
         &GlobalTransform,
@@ -967,21 +1070,34 @@ fn draw_colliders(
     parents: Query<&ChildOf>,
     children: Query<&Children>,
     nodes: Query<(&Transform, Option<&Mesh3d>)>,
-    bones: Query<(&Name, &GlobalTransform)>,
+    names: Query<&Name>,
     meshes: Res<Assets<Mesh>>,
-    mut wires: Local<MeshWires>,
-    mut edges_of: Local<MeshEdges>,
+    mut lines: ResMut<Assets<GizmoAsset>>,
+    mut wires: Local<Wires>,
     mut gizmos: Gizmos,
+    mut commands: Commands,
 ) {
-    if !editor.show_colliders || editor.staging() {
+    let wires = &mut *wires;
+    let shown = store.config::<DefaultGizmoConfigGroup>().0.enabled;
+    if !editor.show_colliders || editor.staging() || !shown {
+        for (_, drawn) in wires.drawn.drain() {
+            for part in drawn.parts {
+                commands.entity(part).try_despawn();
+            }
+        }
         return;
     }
-    wires.retain(|(entity, _), _| colliders.contains(*entity));
-    edges_of.retain(|(mesh, _), _| meshes.contains(*mesh));
+    wires.frame = wires.frame.wrapping_add(1);
+    let now = wires.frame;
+    wires.meshes.retain(|(entity, _), _| colliders.contains(*entity));
+    wires.edges_of.retain(|(mesh, _), _| meshes.contains(*mesh));
     let docs: HashMap<&AssetRef, &crate::project::ColliderDoc> = (editor.project.colliders)
         .iter()
         .map(|doc| (&doc.path, doc))
         .collect();
+    wires
+        .shared
+        .retain(|(stamp, _, _), _| docs.values().any(|doc| doc.stamp == *stamp));
     let selected = editor.selection.and_then(|id| index.0.get(&id)).copied();
     let grabbed = editor.selected_slot();
     for (entity, transform, colliders, zone) in &colliders {
@@ -997,58 +1113,109 @@ fn draw_colliders(
                 Some(grabbed) => Some(entity) == selected && grabbed == slot,
                 None => is_selected,
             };
-            let color = if marked {
-                SELECTED_COLLIDER_COLOR
+            let look = if marked {
+                Look::Marked
             } else if collider.sensor && zone {
-                TRIGGER_COLOR
+                Look::Trigger
             } else if collider.sensor {
-                SENSOR_COLOR
+                Look::Sensor
             } else {
-                COLLIDER_COLOR
+                Look::Solid
             };
+            let key = (entity, slot);
             match &collider.shape {
                 ColliderShape::Baked { asset } => {
                     let Some(doc) = docs.get(asset).copied() else {
                         continue;
                     };
-                    let offset = transform_of(&collider.offset).compute_affine();
-                    let matrix = transform.affine() * offset;
-                    let count = doc.wires.iter().map(Vec::len).sum();
-                    let still = |shape: &&mge_format::BakedShape| {
-                        shape
-                            .bone
-                            .as_ref()
-                            .is_none_or(|bone| doc.def.bone_rest(bone).is_none())
-                    };
-                    if doc.def.baked.iter().all(|shape| still(&shape)) {
-                        let edges = doc.wires.iter().flatten();
-                        wire(&mut gizmos, matrix, edges, count, marked, color);
-                        continue;
-                    }
-                    // how far every bone is away from where it rests, as the game moves them
-                    let inverse = transform.affine().inverse();
-                    let moved: Vec<Option<Affine3A>> = (doc.def.bones.iter())
-                        .map(|rest| {
-                            let (_, bone) = children
-                                .iter_descendants(entity)
-                                .filter_map(|entity| bones.get(entity).ok())
-                                .find(|(name, _)| name.as_str() == rest.name)?;
-                            let rest = transform_of(&rest.pose).compute_affine();
-                            Some(matrix * inverse * bone.affine() * rest.inverse())
-                        })
-                        .collect();
-                    for (shape, edges) in doc.def.baked.iter().zip(&doc.wires) {
-                        let bone = (shape.bone.as_ref()).and_then(|bone| {
-                            doc.def.bones.iter().position(|rest| rest.name == *bone)
+                    let offset = transform_of(&collider.offset);
+                    // the entity of every bone a shape follows, with where it rests
+                    let follow = |shape: &mge_format::BakedShape| {
+                        let name = shape.bone.as_ref()?;
+                        let rest = doc.def.bone_rest(name)?;
+                        let rest = transform_of(rest).compute_affine().inverse();
+                        let bone = children.iter_descendants(entity).find(|entity| {
+                            names.get(*entity).is_ok_and(|found| found.as_str() == name)
                         });
-                        let matrix = bone.and_then(|bone| moved[bone]).unwrap_or(matrix);
-                        wire(&mut gizmos, matrix, edges, count, marked, color);
+                        Some((bone, rest))
+                    };
+                    if let Some(drawn) = wires.drawn.get_mut(&key)
+                        && drawn.stamp == doc.stamp
+                        && drawn.look == look
+                        && drawn.offset == offset
+                    {
+                        let found = |shape| follow(shape).is_some_and(|(bone, _)| bone.is_some());
+                        if !drawn.waiting
+                            || doc.def.baked.iter().filter(|shape| found(shape)).count()
+                                == drawn.bones
+                        {
+                            drawn.frame = now;
+                            continue;
+                        }
+                    }
+                    let count: usize = doc.wires.iter().map(Vec::len).sum();
+                    let stride = stride(count, marked);
+                    let follows: Vec<_> = doc.def.baked.iter().map(follow).collect();
+                    let mut drawn = Drawn {
+                        stamp: doc.stamp,
+                        look,
+                        offset,
+                        parts: Vec::new(),
+                        bones: follows.iter().flatten().filter(|(bone, _)| bone.is_some()).count(),
+                        waiting: follows.iter().flatten().any(|(bone, _)| bone.is_none()),
+                        frame: now,
+                    };
+                    if follows.iter().all(Option::is_none) {
+                        if count > 0 {
+                            let handle = wires
+                                .shared
+                                .entry((doc.stamp, None, look))
+                                .or_insert_with(|| {
+                                    let edges = doc.wires.iter().flatten();
+                                    lines.add(lines_of(edges, stride, look.color()))
+                                })
+                                .clone();
+                            let part = (ColliderWire, wire(handle), offset, ChildOf(entity));
+                            drawn.parts.push(commands.spawn(part).id());
+                        }
+                    } else {
+                        for (at, (edges, follow)) in doc.wires.iter().zip(follows).enumerate() {
+                            if edges.is_empty() {
+                                continue;
+                            }
+                            let handle = wires
+                                .shared
+                                .entry((doc.stamp, Some(at), look))
+                                .or_insert_with(|| lines.add(lines_of(edges, stride, look.color())))
+                                .clone();
+                            let part = (ColliderWire, wire(handle), offset, ChildOf(entity));
+                            let mut part = commands.spawn(part);
+                            if let Some((Some(bone), rest)) = follow {
+                                part.insert(FollowsBone {
+                                    bone,
+                                    rest,
+                                    offset: offset.compute_affine(),
+                                });
+                            }
+                            drawn.parts.push(part.id());
+                        }
+                    }
+                    if let Some(old) = wires.drawn.insert(key, drawn) {
+                        for part in old.parts {
+                            commands.entity(part).try_despawn();
+                        }
                     }
                 }
                 ColliderShape::ConvexHull { mesh: None }
                 | ColliderShape::Trimesh { mesh: None } => {
-                    let key = (entity, slot);
-                    if !wires.contains_key(&key) {
+                    if let Some(drawn) = wires.drawn.get_mut(&key)
+                        && drawn.stamp == 0
+                        && drawn.look == look
+                    {
+                        drawn.frame = now;
+                        continue;
+                    }
+                    if !wires.meshes.contains_key(&key) {
                         let hull = matches!(collider.shape, ColliderShape::ConvexHull { .. });
                         let Some(edges) = mesh_wires(
                             entity,
@@ -1057,19 +1224,64 @@ fn draw_colliders(
                             &parents,
                             &nodes,
                             &meshes,
-                            &mut edges_of,
+                            &mut wires.edges_of,
                         ) else {
                             continue;
                         };
-                        wires.insert(key, edges);
+                        wires.meshes.insert(key, edges);
                     }
-                    // these follow the meshes, the offset does not move them
-                    let matrix = transform.affine();
-                    let edges = &wires[&key];
-                    wire(&mut gizmos, matrix, edges, edges.len(), marked, color);
+                    let edges = &wires.meshes[&key];
+                    let mut drawn = Drawn {
+                        stamp: 0,
+                        look,
+                        offset: Transform::IDENTITY,
+                        parts: Vec::new(),
+                        bones: 0,
+                        waiting: false,
+                        frame: now,
+                    };
+                    if !edges.is_empty() {
+                        let stride = stride(edges.len(), marked);
+                        let handle = lines.add(lines_of(edges, stride, look.color()));
+                        // these follow the meshes, the offset does not move them
+                        let part = (ColliderWire, wire(handle), Transform::IDENTITY, ChildOf(entity));
+                        drawn.parts.push(commands.spawn(part).id());
+                    }
+                    if let Some(old) = wires.drawn.insert(key, drawn) {
+                        for part in old.parts {
+                            commands.entity(part).try_despawn();
+                        }
+                    }
                 }
-                _ => draw_collider(&mut gizmos, transform, collider, color),
+                _ => draw_collider(&mut gizmos, transform, collider, look.color()),
             }
+        }
+    }
+    // colliders that are gone or drawn another way now
+    wires.drawn.retain(|_, drawn| {
+        if drawn.frame == now {
+            return true;
+        }
+        for part in &drawn.parts {
+            commands.entity(*part).try_despawn();
+        }
+        false
+    });
+}
+
+/// Moves the wires of shapes that hang on a bone to where the bone is.
+fn follow_bones(
+    mut wires: Query<(&mut Transform, &FollowsBone, &ChildOf)>,
+    places: Query<&GlobalTransform>,
+) {
+    for (mut transform, follows, owner) in &mut wires {
+        let (Ok(owner), Ok(bone)) = (places.get(owner.parent()), places.get(follows.bone)) else {
+            continue;
+        };
+        let local = follows.offset * owner.affine().inverse() * bone.affine() * follows.rest;
+        let moved = Transform::from_matrix(Mat4::from(local));
+        if *transform != moved {
+            *transform = moved;
         }
     }
 }
@@ -1077,26 +1289,31 @@ fn draw_colliders(
 /// Lines a collider that is not selected is drawn with at most.
 const WIRE_BUDGET: usize = 4000;
 
-/// Draws edges, leaving some out when there are too many of them to stay cheap.
-fn wire<'a>(
-    gizmos: &mut Gizmos,
-    matrix: Affine3A,
-    edges: impl IntoIterator<Item = &'a [Vec3; 2]>,
-    count: usize,
-    full: bool,
-    color: Color,
-) {
-    let stride = if full {
+/// Every how many edges one is drawn, so many of them stay cheap.
+fn stride(count: usize, full: bool) -> usize {
+    if full {
         1
     } else {
         count.div_ceil(WIRE_BUDGET).max(1)
-    };
+    }
+}
+
+fn lines_of<'a>(
+    edges: impl IntoIterator<Item = &'a [Vec3; 2]>,
+    stride: usize,
+    color: Color,
+) -> GizmoAsset {
+    let mut asset = GizmoAsset::new();
     for [from, to] in edges.into_iter().step_by(stride) {
-        gizmos.line(
-            matrix.transform_point3(*from),
-            matrix.transform_point3(*to),
-            color,
-        );
+        asset.line(*from, *to, color);
+    }
+    asset
+}
+
+fn wire(handle: Handle<GizmoAsset>) -> Gizmo {
+    Gizmo {
+        handle,
+        ..default()
     }
 }
 

@@ -4,11 +4,108 @@ use std::{
     any::Any,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Mutex, Weak,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Condvar, LazyLock, Mutex, Weak,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{Receiver, TryRecvError, channel},
     },
 };
+
+/// What a job that was stopped before it began ends with.
+pub const STOPPED: &str = "stopped";
+
+/// How soon a job that waits for a worker gets one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Priority {
+    /// Bakes and exports, nobody waits in front of them.
+    Background,
+    /// What the user asked for and looks at.
+    Soon,
+}
+
+type Task = Box<dyn FnOnce() + Send>;
+
+#[derive(Default)]
+struct Queue {
+    waiting: Vec<(Priority, u64, Task)>,
+    next: u64,
+    workers: usize,
+    idle: usize,
+}
+
+impl Queue {
+    /// The most urgent task, the oldest among equals.
+    fn take(&mut self) -> Option<Task> {
+        let best = (self.waiting.iter().enumerate())
+            .max_by_key(|(_, (priority, order, _))| (*priority, std::cmp::Reverse(*order)))
+            .map(|(index, _)| index)?;
+        Some(self.waiting.swap_remove(best).2)
+    }
+}
+
+/// Threads that share the heavy work, so many jobs at once do not choke the window.
+struct Pool {
+    queue: Mutex<Queue>,
+    wake: Condvar,
+    limit: usize,
+}
+
+impl Pool {
+    fn new(limit: usize) -> Arc<Self> {
+        Arc::new(Self {
+            queue: Mutex::default(),
+            wake: Condvar::new(),
+            limit: limit.max(1),
+        })
+    }
+
+    fn push(self: &Arc<Self>, priority: Priority, task: Task) {
+        let Ok(mut queue) = self.queue.lock() else {
+            return;
+        };
+        let order = queue.next;
+        queue.next += 1;
+        queue.waiting.push((priority, order, task));
+        if queue.idle == 0 && queue.workers < self.limit {
+            queue.workers += 1;
+            let pool = self.clone();
+            std::thread::spawn(move || pool.work());
+        }
+        drop(queue);
+        self.wake.notify_one();
+    }
+
+    fn work(&self) {
+        let Ok(mut queue) = self.queue.lock() else {
+            return;
+        };
+        loop {
+            if let Some(task) = queue.take() {
+                drop(queue);
+                task();
+                match self.queue.lock() {
+                    Ok(next) => queue = next,
+                    Err(_) => return,
+                }
+                continue;
+            }
+            queue.idle += 1;
+            match self.wake.wait(queue) {
+                Ok(next) => queue = next,
+                Err(_) => return,
+            }
+            queue.idle -= 1;
+        }
+    }
+}
+
+/// Threads the heavy jobs may use, two cores stay free for the window.
+pub fn threads() -> usize {
+    let cores = std::thread::available_parallelism().map_or(4, usize::from);
+    cores.saturating_sub(2).max(1)
+}
+
+static POOL: LazyLock<Arc<Pool>> = LazyLock::new(|| Pool::new(threads()));
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
 /// How far a job is, counted in steps of its own choosing.
 #[derive(Debug, Default)]
@@ -52,10 +149,17 @@ impl Progress {
 /// What a job shares with the thread that started it.
 #[derive(Debug)]
 struct Shared {
+    id: u64,
     label: String,
     progress: Progress,
     cancel: AtomicBool,
     finished: AtomicBool,
+    /// Still waits for a worker.
+    queued: AtomicBool,
+    /// Whether the work looks at `cancel`, so the status bar may offer to stop it.
+    stoppable: AtomicBool,
+    /// Stopped from the status bar.
+    stopped: AtomicBool,
 }
 
 /// Handed to the work of a job.
@@ -77,11 +181,59 @@ impl Context {
     }
 }
 
+/// Jobs of any kind whose thread still works.
+static WORKING: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether a job still works, listed in the status bar or not.
+pub fn working() -> bool {
+    WORKING.load(Ordering::Relaxed) > 0
+}
+
+/// Counts as a working job while it lives, for work that has a thread of its own.
+pub struct Busy(());
+
+impl Busy {
+    pub fn new() -> Self {
+        WORKING.fetch_add(1, Ordering::Relaxed);
+        Self(())
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        WORKING.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Jobs that are listed in the status bar.
 static RUNNING: Mutex<Vec<Weak<Shared>>> = Mutex::new(Vec::new());
 
-/// Label and progress of every job that still works, `None` without a total.
-pub fn running() -> Vec<(String, Option<f32>)> {
+/// A line of the status bar.
+pub struct Listed {
+    pub id: u64,
+    pub label: String,
+    /// `None` without a total.
+    pub share: Option<f32>,
+    /// Waits for a free worker.
+    pub queued: bool,
+    pub stoppable: bool,
+}
+
+/// Asks a listed job to stop.
+pub fn stop(id: u64) {
+    let Ok(running) = RUNNING.lock() else {
+        return;
+    };
+    for job in running.iter().filter_map(Weak::upgrade) {
+        if job.id == id {
+            job.stopped.store(true, Ordering::Relaxed);
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Every listed job that waits or still works.
+pub fn running() -> Vec<Listed> {
     let Ok(mut running) = RUNNING.lock() else {
         return Vec::new();
     };
@@ -93,8 +245,16 @@ pub fn running() -> Vec<(String, Option<f32>)> {
         .iter()
         .filter_map(Weak::upgrade)
         .map(|job| {
-            let share = job.progress.known().then(|| job.progress.fraction());
-            (job.label.clone(), share)
+            let queued = job.queued.load(Ordering::Relaxed);
+            Listed {
+                id: job.id,
+                label: job.label.clone(),
+                share: job.progress.known().then(|| job.progress.fraction()),
+                queued,
+                // one that did not begin yet can always be left out
+                stoppable: (queued || job.stoppable.load(Ordering::Relaxed))
+                    && !job.cancel.load(Ordering::Relaxed),
+            }
         })
         .collect()
 }
@@ -111,11 +271,7 @@ impl<T: Send + 'static> Job<T> {
         label: impl Into<String>,
         work: impl FnOnce(&Context) -> Result<T, String> + Send + 'static,
     ) -> Self {
-        let job = Self::quiet(label, work);
-        if let Ok(mut running) = RUNNING.lock() {
-            running.push(Arc::downgrade(&job.shared));
-        }
-        job
+        Self::launch(label.into(), true, None, &POOL, work)
     }
 
     /// Like `start`, without a line in the status bar.
@@ -123,21 +279,58 @@ impl<T: Send + 'static> Job<T> {
         label: impl Into<String>,
         work: impl FnOnce(&Context) -> Result<T, String> + Send + 'static,
     ) -> Self {
+        Self::launch(label.into(), false, None, &POOL, work)
+    }
+
+    /// Heavy work that waits for a free worker, the most urgent first.
+    pub fn pooled(
+        label: impl Into<String>,
+        priority: Priority,
+        work: impl FnOnce(&Context) -> Result<T, String> + Send + 'static,
+    ) -> Self {
+        Self::launch(label.into(), true, Some(priority), &POOL, work)
+    }
+
+    fn launch(
+        label: String,
+        listed: bool,
+        priority: Option<Priority>,
+        pool: &Arc<Pool>,
+        work: impl FnOnce(&Context) -> Result<T, String> + Send + 'static,
+    ) -> Self {
         let shared = Arc::new(Shared {
-            label: label.into(),
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            label,
             progress: Progress::default(),
             cancel: AtomicBool::new(false),
             finished: AtomicBool::new(false),
+            queued: AtomicBool::new(priority.is_some()),
+            stoppable: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
         });
         let (sender, result) = channel();
         let context = Context(shared.clone());
-        std::thread::spawn(move || {
-            // a panic must end as an error, not as a job that never finishes
-            let result = catch_unwind(AssertUnwindSafe(|| work(&context)))
-                .unwrap_or_else(|panic| Err(panic_text(panic.as_ref())));
+        WORKING.fetch_add(1, Ordering::Relaxed);
+        let task = move || {
+            let waited = context.0.queued.swap(false, Ordering::Relaxed);
+            let result = if waited && context.0.cancel.load(Ordering::Relaxed) {
+                Err(STOPPED.to_owned())
+            } else {
+                // a panic must end as an error, not as a job that never finishes
+                catch_unwind(AssertUnwindSafe(|| work(&context)))
+                    .unwrap_or_else(|panic| Err(panic_text(panic.as_ref())))
+            };
             context.0.finished.store(true, Ordering::Relaxed);
+            WORKING.fetch_sub(1, Ordering::Relaxed);
             let _ = sender.send(result);
-        });
+        };
+        if listed && let Ok(mut running) = RUNNING.lock() {
+            running.push(Arc::downgrade(&shared));
+        }
+        match priority {
+            Some(priority) => pool.push(priority, Box::new(task)),
+            None => drop(std::thread::spawn(task)),
+        }
         Self {
             shared,
             result: Mutex::new(result),
@@ -166,6 +359,17 @@ impl<T> Job<T> {
             Err(_) => None,
         };
         received.unwrap_or_else(|| Err("it stopped early".to_owned()))
+    }
+
+    /// Says that the work looks at the cancel flag, the status bar offers to stop it.
+    pub fn stoppable(self) -> Self {
+        self.shared.stoppable.store(true, Ordering::Relaxed);
+        self
+    }
+
+    /// Whether it was stopped from the status bar.
+    pub fn stopped(&self) -> bool {
+        self.shared.stopped.load(Ordering::Relaxed)
     }
 
     /// Asks the work to stop, it still has to be polled.
@@ -221,6 +425,62 @@ mod tests {
         assert!(job.poll().is_none());
         job.cancel();
         assert_eq!(job.wait(), Ok(()));
+    }
+
+    #[test]
+    fn the_pool_runs_the_most_urgent_job_first() {
+        let pool = Pool::new(1);
+        let (hold, held) = channel::<()>();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let job = |name: &'static str, priority| {
+            let order = order.clone();
+            Job::launch(name.to_owned(), false, Some(priority), &pool, move |_| {
+                order.lock().unwrap().push(name);
+                Ok(())
+            })
+        };
+        let first = Job::launch("first".to_owned(), false, Some(Priority::Background), &pool, {
+            move |_| held.recv().map_err(|error| error.to_string())
+        });
+        // the only worker is taken before the others are queued
+        while first.shared.queued.load(Ordering::Relaxed) {
+            std::thread::yield_now();
+        }
+        let jobs = [
+            job("bake", Priority::Background),
+            job("export", Priority::Background),
+            job("fit", Priority::Soon),
+        ];
+        hold.send(()).unwrap();
+        assert_eq!(first.wait(), Ok(()));
+        for job in jobs {
+            assert_eq!(job.wait(), Ok(()));
+        }
+        assert_eq!(*order.lock().unwrap(), ["fit", "bake", "export"]);
+    }
+
+    #[test]
+    fn a_job_stopped_while_it_waits_never_runs() {
+        let pool = Pool::new(1);
+        let (hold, held) = channel::<()>();
+        let first = Job::launch("first".to_owned(), true, Some(Priority::Soon), &pool, {
+            move |_| held.recv().map_err(|error| error.to_string())
+        });
+        let waiting: Job<()> = Job::launch(
+            "second".to_owned(),
+            true,
+            Some(Priority::Soon),
+            &pool,
+            |_| panic!("it ran"),
+        );
+        let listed = running();
+        let line = listed.iter().find(|line| line.id == waiting.shared.id);
+        assert!(line.is_some_and(|line| line.queued && line.stoppable));
+        stop(waiting.shared.id);
+        assert!(waiting.stopped());
+        hold.send(()).unwrap();
+        assert_eq!(first.wait(), Ok(()));
+        assert_eq!(waiting.wait(), Err(STOPPED.to_owned()));
     }
 
     #[test]

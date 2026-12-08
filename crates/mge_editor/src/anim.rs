@@ -372,7 +372,7 @@ impl Editor {
                 return;
             };
             let (path, revision, mut clip) = (doc.path.clone(), doc.revision, doc.def.clone());
-            let job = Job::start("Fitting curves", move |_| {
+            let job = Job::pooled("Fitting curves", crate::jobs::Priority::Soon, move |_| {
                 clip.tracks.iter_mut().for_each(mge_anim::to_curves);
                 Ok(clip)
             });
@@ -1150,7 +1150,7 @@ impl Editor {
             });
             match work {
                 Ok(work) => {
-                    let job = Job::start("Bringing the clip over", move |_| {
+                    let job = Job::pooled("Bringing the clip over", crate::jobs::Priority::Soon, move |_| {
                         work().map_err(|error| error.to_string())
                     });
                     let (path, model) = (path.clone(), self.anim.model.clone());

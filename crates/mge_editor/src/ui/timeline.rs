@@ -3,7 +3,10 @@
 use bevy_egui::egui::{
     self, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Stroke, Vec2,
 };
+use std::sync::Arc;
+
 use mge_anim::{SAME_TIME, key_times};
+use mge_format::AssetRef;
 
 use crate::{
     anim::{MORPH, Shape},
@@ -211,6 +214,58 @@ fn key_row(editor: &mut Editor, name: &str, shape: Option<&(String, String)>, ti
     }
 }
 
+/// What the rows are made from, they are kept until it changes.
+#[derive(Clone, PartialEq)]
+struct Source {
+    clip: Option<usize>,
+    revision: u32,
+    filter: String,
+    model: Option<AssetRef>,
+    scene: u32,
+    bones: usize,
+    shapes: usize,
+}
+
+/// The rows of the open clip and the keys of all of them.
+struct Shown {
+    source: Source,
+    rows: Vec<Row>,
+    hidden: usize,
+    /// Every time that has a key, with how many.
+    all: Vec<(f32, usize)>,
+    all_times: Vec<f32>,
+}
+
+/// The rows as they were made last, made again when the clip, the filter or the model changed.
+fn shown(ui: &egui::Ui, editor: &Editor) -> Arc<Shown> {
+    let source = Source {
+        clip: editor.anim.open,
+        revision: editor.clip_doc().map_or(0, |doc| doc.revision),
+        filter: editor.anim.track_filter.clone(),
+        model: editor.anim.model.clone(),
+        scene: editor.anim.scene,
+        bones: editor.anim.bones.len(),
+        shapes: editor.anim.shapes.len(),
+    };
+    let id = egui::Id::new("timeline rows");
+    let kept = ui.data(|data| data.get_temp::<Arc<Shown>>(id));
+    if let Some(kept) = kept.filter(|kept| kept.source == source) {
+        return kept;
+    }
+    let (rows, hidden) = rows(editor);
+    let all = summary(&rows);
+    let all_times = all.iter().map(|(time, _)| *time).collect();
+    let made = Arc::new(Shown { source, rows, hidden, all, all_times });
+    ui.data_mut(|data| data.insert_temp(id, made.clone()));
+    made
+}
+
+/// The key of a row at a time, its keys are in order.
+fn key_at(keys: &[f32], time: f32) -> Option<f32> {
+    let from = keys.partition_point(|key| *key < time - SAME_TIME);
+    keys.get(from).copied().filter(|key| (*key - time).abs() <= SAME_TIME)
+}
+
 /// The tracks that pass the filter, in the order of the bones, and how many it hides.
 fn rows(editor: &Editor) -> (Vec<Row>, usize) {
     let Some(clip) = editor.clip() else {
@@ -360,7 +415,8 @@ pub fn timeline(ui: &mut egui::Ui, editor: &mut Editor) {
         30.0
     };
     editor.prune_keys();
-    let (rows, hidden) = rows(editor);
+    let made = shown(ui, editor);
+    let (rows, hidden) = (&made.rows, made.hidden);
     let last_key = rows
         .iter()
         .filter_map(|row| row.keys.last().copied())
@@ -623,28 +679,24 @@ pub fn timeline(ui: &mut egui::Ui, editor: &mut Editor) {
         FontId::proportional(11.5),
         theme::TEXT_WEAK,
     );
-    let all = summary(&rows);
-    let all_times: Vec<f32> = all.iter().map(|(time, _)| *time).collect();
+    let (all, all_times) = (&made.all, &made.all_times);
     let at_time = |time: f32| -> Vec<(usize, f32)> {
         rows.iter()
-            .filter_map(|row| {
-                let key = row
-                    .keys
-                    .iter()
-                    .find(|key| (**key - time).abs() <= SAME_TIME)?;
-                Some((row.track, *key))
-            })
+            .filter_map(|row| Some((row.track, key_at(&row.keys, time)?)))
             .collect()
     };
     let sum = ui.interact(sums, ui.id().with("all keys"), Sense::click_and_drag());
     let over_sum = sum
         .hover_pos()
-        .and_then(|pointer| nearest(&all_times, &view, pointer.x, KEY_REACH));
+        .and_then(|pointer| nearest(all_times, &view, pointer.x, KEY_REACH));
     {
         let keys = painter.with_clip_rect(sums);
-        for (time, count) in &all {
-            let whole = at_time(*time);
-            let on = !whole.is_empty() && whole.iter().all(|(track, at)| has(&picked, *track, *at));
+        for (time, count) in all {
+            // a time is selected when every key at it is
+            let on = !picked.is_empty() && {
+                let whole = at_time(*time);
+                !whole.is_empty() && whole.iter().all(|(track, at)| has(&picked, *track, *at))
+            };
             let x = view.x_of(if on { *time + shift } else { *time });
             if x < sums.left() - 8.0 || x > sums.right() + 8.0 {
                 continue;
@@ -669,7 +721,7 @@ pub fn timeline(ui: &mut egui::Ui, editor: &mut Editor) {
     }
     let origin = ui.input(|input| input.pointer.press_origin());
     if sum.drag_started_by(PointerButton::Primary) {
-        let taken = origin.and_then(|origin| nearest(&all_times, &view, origin.x, KEY_REACH));
+        let taken = origin.and_then(|origin| nearest(all_times, &view, origin.x, KEY_REACH));
         if let Some(time) = taken {
             let whole = at_time(time);
             if !whole.iter().all(|(track, at)| has(&picked, *track, *at)) {

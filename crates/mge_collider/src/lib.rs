@@ -13,9 +13,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use bevy_math::Vec3;
 use mge_format::{
     Algorithm, BakedGeometry, BakedShape, BoneShape, BonesDef, ColliderAssetDef, FitKind, PartKey,
-    ShapeOrigin, SourceStamp, TransformDef, VhacdDef, VoxelFill,
+    PartRule, ShapeOrigin, SourceStamp, TransformDef, VhacdDef, VoxelFill,
 };
 use parry3d::shape::ConvexPolyhedron;
+use rayon::prelude::*;
 use parry3d::transformation::vhacd::{VHACD, VHACDParameters};
 use parry3d::transformation::voxelization::{FillMode, VoxelSet};
 
@@ -64,20 +65,17 @@ pub fn bake(
     parts: &[PartMesh],
     cancel: &AtomicBool,
 ) -> Result<Baked, Cancelled> {
-    let mut baked = Baked::default();
-    for (index, rule) in def.parts.iter().enumerate() {
+    // every part on its own, the results are put together in the order of the parts
+    let part = |rule: &PartRule| -> Result<Option<Result<Vec<_>, String>>, Cancelled> {
         if cancel.load(Ordering::Relaxed) {
             return Err(Cancelled);
         }
         if !rule.enabled || matches!(rule.algorithm, Algorithm::None | Algorithm::Frozen) {
-            continue;
+            return Ok(None);
         }
         let name = part_label(&rule.part);
         let Some(mesh) = parts.iter().find(|mesh| mesh.key.same_part(&rule.part)) else {
-            baked
-                .warnings
-                .push(format!("{name}: not part of the model anymore"));
-            continue;
+            return Ok(Some(Err(format!("{name}: not part of the model anymore"))));
         };
         let shapes = match &rule.algorithm {
             Algorithm::Bones(settings) => bake_bones(settings, mesh),
@@ -86,8 +84,15 @@ pub fn bake(
                 shapes.into_iter().map(bone).collect()
             }),
         };
-        match shapes {
-            Ok(shapes) => baked
+        Ok(Some(shapes.map_err(|reason| format!("{name}: {reason}"))))
+    };
+    let results = (def.parts.par_iter())
+        .map(part)
+        .collect::<Result<Vec<_>, Cancelled>>()?;
+    let mut baked = Baked::default();
+    for (index, result) in results.into_iter().enumerate() {
+        match result {
+            Some(Ok(shapes)) => baked
                 .shapes
                 .extend(shapes.into_iter().map(|(bone, pose, geometry)| BakedShape {
                     origin: ShapeOrigin::Part(index as u32),
@@ -95,7 +100,8 @@ pub fn bake(
                     geometry,
                     bone,
                 })),
-            Err(reason) => baked.warnings.push(format!("{name}: {reason}")),
+            Some(Err(warning)) => baked.warnings.push(warning),
+            None => {}
         }
     }
     for (index, manual) in def.manual.iter().enumerate() {
@@ -432,7 +438,7 @@ pub fn stamp(bytes: &[u8]) -> SourceStamp {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use mge_format::{FitKind, PartRule};
+    use mge_format::FitKind;
 
     pub fn cuboid(min: Vec3, max: Vec3) -> (Vec<Vec3>, Vec<[u32; 3]>) {
         let corner = |index: u32| {

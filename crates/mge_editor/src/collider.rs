@@ -1,11 +1,7 @@
 //! The collider workspace: one model on an empty stage and the collision
 //! shapes that are generated for it.
 
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
-    mpsc::{self, Receiver, TryRecvError},
-};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bevy::asset::LoadState;
@@ -136,14 +132,13 @@ impl ColliderState {
         self.model_changed = false;
         self.load_failed = false;
         if let Some(job) = self.job.take() {
-            job.cancel.store(true, Ordering::Relaxed);
+            job.work.cancel();
         }
     }
 }
 
 struct Job {
-    receiver: Mutex<Receiver<Baked>>,
-    cancel: Arc<AtomicBool>,
+    work: crate::jobs::Job<Baked>,
     doc: usize,
     started: Instant,
 }
@@ -755,12 +750,8 @@ fn parse_label(label: &str) -> Option<(u32, u32)> {
 /// Generates the shapes in the background once the rules stopped changing.
 fn bake(mut editor: ResMut<Editor>) {
     if let Some(job) = editor.collider.job.take() {
-        let received = match job.receiver.lock() {
-            Ok(receiver) => receiver.try_recv(),
-            Err(_) => Err(TryRecvError::Disconnected),
-        };
-        match received {
-            Err(TryRecvError::Empty) => {
+        match job.work.poll() {
+            None => {
                 // a change during the bake makes its result worthless
                 let outdated = editor
                     .project
@@ -769,12 +760,12 @@ fn bake(mut editor: ResMut<Editor>) {
                     .and_then(|doc| doc.stale)
                     .is_some_and(|stale| stale > job.started);
                 if outdated {
-                    job.cancel.store(true, Ordering::Relaxed);
+                    job.work.cancel();
                 }
                 editor.collider.job = Some(job);
                 return;
             }
-            Ok(baked) => {
+            Some(Ok(baked)) => {
                 let stamp = editor.collider.stamp;
                 editor.collider.model_changed = false;
                 if let Some(doc) = editor.project.colliders.get_mut(job.doc) {
@@ -791,7 +782,14 @@ fn bake(mut editor: ResMut<Editor>) {
                 editor.note_bone_rests();
             }
             // a cancelled bake ends without a result
-            Err(TryRecvError::Disconnected) => {}
+            Some(Err(_)) => {
+                // stopped by hand, it must not begin again by itself
+                if job.work.stopped()
+                    && let Some(doc) = editor.project.colliders.get_mut(job.doc)
+                {
+                    doc.stale = None;
+                }
+            }
         }
     }
 
@@ -812,18 +810,14 @@ fn bake(mut editor: ResMut<Editor>) {
         return;
     };
     let parts = editor.collider.meshes.clone();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let (sender, receiver) = mpsc::channel();
-    let stop = cancel.clone();
-    std::thread::spawn(move || {
-        if let Ok(baked) = mge_collider::bake(&def, &parts, &stop) {
-            let _ = sender.send(baked);
-        }
-    });
+    let background = crate::jobs::Priority::Background;
+    let work = crate::jobs::Job::pooled("Baking colliders", background, move |context| {
+        mge_collider::bake(&def, &parts, context.cancel()).map_err(|_| "cancelled".to_owned())
+    })
+    .stoppable();
     editor.collider.bake_requested = false;
     editor.collider.job = Some(Job {
-        receiver: Mutex::new(receiver),
-        cancel,
+        work,
         doc: index,
         started: Instant::now(),
     });

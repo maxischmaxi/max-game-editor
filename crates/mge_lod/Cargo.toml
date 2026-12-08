@@ -8,6 +8,7 @@ license.workspace = true
 mge_format.workspace = true
 bevy_math.workspace = true
 meshopt = "0.7"
+rayon = "1"
 
 [lints]
 workspace = true

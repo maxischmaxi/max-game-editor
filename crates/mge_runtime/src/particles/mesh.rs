@@ -89,44 +89,18 @@ impl Buffers {
         self.colors.clear();
         self.corners.clear();
         self.stretch.clear();
-        let columns = def.frames.x.max(1);
-        let rows = def.frames.y.max(1);
-        let frames = def.frame_count().max(1);
-        let base = def.color.0;
-        for index in 0..particles.len() {
-            let particle = match order {
-                Some(order) => &particles[order[index] as usize],
-                None => &particles[index],
-            };
-            let t = particle.progress();
-            let frame = match def.frame_mode {
-                FrameMode::OverLife => ((t * frames as f32) as u32).min(frames - 1),
-                FrameMode::Random => particle.seed % frames,
-                FrameMode::Fixed(frame) => frame.min(frames - 1),
-            };
-            let left = (frame % columns) as f32 / columns as f32;
-            let top = (frame / columns) as f32 / rows as f32;
-            let (right, bottom) = (left + 1.0 / columns as f32, top + 1.0 / rows as f32);
-            let shade = def.color_over_life.sample(t).0;
-            let color = [
-                base[0] * shade[0] * tint[0],
-                base[1] * shade[1] * tint[1],
-                base[2] * shade[2] * tint[2],
-                base[3] * shade[3] * tint[3] * def.alpha_over_life.sample(t),
-            ];
-            let position = (particle.position - offset).to_array();
-            let size = particle.size * def.size_over_life.sample(t);
-            let stretch = (particle.velocity * def.stretch).to_array();
+        shown(def, particles, order, offset, tint, |shown| {
+            let [left, top, right, bottom] = shown.frame;
             let uvs = [[left, bottom], [right, bottom], [right, top], [left, top]];
             for (corner, uv) in CORNERS.iter().zip(uvs) {
-                self.positions.push(position);
+                self.positions.push(shown.position);
                 self.uvs.push(uv);
-                self.colors.push(color);
+                self.colors.push(shown.color);
                 self.corners
-                    .push([corner[0], corner[1], size, particle.rotation]);
-                self.stretch.push(stretch);
+                    .push([corner[0], corner[1], shown.size, shown.rotation]);
+                self.stretch.push(shown.stretch);
             }
-        }
+        });
         // the indices of n quads never differ
         let wanted = particles.len() * 6;
         self.indices.truncate(wanted);
@@ -136,6 +110,109 @@ impl Buffers {
                 .extend([first, first + 1, first + 2, first, first + 2, first + 3]);
         }
     }
+}
+
+/// What is drawn of one particle.
+struct Shown {
+    position: [f32; 3],
+    size: f32,
+    rotation: f32,
+    color: [f32; 4],
+    stretch: [f32; 3],
+    /// Left, top, right and bottom of its frame in the texture.
+    frame: [f32; 4],
+}
+
+/// Every particle as it is drawn. `order` draws them in another order,
+/// `offset` is taken off every position.
+fn shown(
+    def: &EmitterDef,
+    particles: &[Particle],
+    order: Option<&[u32]>,
+    offset: Vec3,
+    tint: [f32; 4],
+    mut each: impl FnMut(Shown),
+) {
+    let columns = def.frames.x.max(1);
+    let rows = def.frames.y.max(1);
+    let frames = def.frame_count().max(1);
+    let base = def.color.0;
+    for index in 0..particles.len() {
+        let particle = match order {
+            Some(order) => &particles[order[index] as usize],
+            None => &particles[index],
+        };
+        let t = particle.progress();
+        let frame = match def.frame_mode {
+            FrameMode::OverLife => ((t * frames as f32) as u32).min(frames - 1),
+            FrameMode::Random => particle.seed % frames,
+            FrameMode::Fixed(frame) => frame.min(frames - 1),
+        };
+        let left = (frame % columns) as f32 / columns as f32;
+        let top = (frame / columns) as f32 / rows as f32;
+        let shade = def.color_over_life.sample(t).0;
+        each(Shown {
+            position: (particle.position - offset).to_array(),
+            size: particle.size * def.size_over_life.sample(t),
+            rotation: particle.rotation,
+            color: [
+                base[0] * shade[0] * tint[0],
+                base[1] * shade[1] * tint[1],
+                base[2] * shade[2] * tint[2],
+                base[3] * shade[3] * tint[3] * def.alpha_over_life.sample(t),
+            ],
+            stretch: (particle.velocity * def.stretch).to_array(),
+            frame: [left, top, left + 1.0 / columns as f32, top + 1.0 / rows as f32],
+        });
+    }
+}
+
+/// A particle as particles/buffer.wesl reads it: position and size, color,
+/// stretch and rotation, frame.
+pub type Packed = [f32; 16];
+
+/// Quads drawn for that many particles. Few sizes, so emitters share meshes.
+pub fn bucket(count: usize) -> usize {
+    count.max(8).next_power_of_two()
+}
+
+/// Writes the particles a buffer of an emitter holds, the rest of its bucket
+/// has no size.
+pub fn pack(
+    packed: &mut Vec<Packed>,
+    def: &EmitterDef,
+    particles: &[Particle],
+    order: Option<&[u32]>,
+    offset: Vec3,
+    tint: [f32; 4],
+) {
+    packed.clear();
+    shown(def, particles, order, offset, tint, |shown| {
+        let ([x, y, z], [r, g, b, a]) = (shown.position, shown.color);
+        let ([sx, sy, sz], [left, top, right, bottom]) = (shown.stretch, shown.frame);
+        packed.push([
+            x, y, z, shown.size, r, g, b, a, sx, sy, sz, shown.rotation, left, top, right, bottom,
+        ]);
+    });
+    packed.resize(bucket(particles.len()), [0.0; 16]);
+}
+
+/// Quads that only know their corner and which particle they are, the rest
+/// comes from the buffer of the emitter.
+pub fn quads(count: usize) -> Mesh {
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    let corners: Vec<[f32; 3]> = (0..count)
+        .flat_map(|quad| CORNERS.map(|[x, y]| [x, y, quad as f32]))
+        .collect();
+    let indices = (0..count as u32)
+        .flat_map(|quad| [0, 1, 2, 0, 2, 3].map(|corner| quad * 4 + corner))
+        .collect();
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, corners);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
 }
 
 /// A mesh with every attribute and nothing to see.
@@ -212,6 +289,32 @@ mod tests {
         buffers.fill(&def, &particles[..1], None, Vec3::ZERO, [1.0; 4]);
         assert_eq!(buffers.positions.len(), 4);
         assert_eq!(buffers.indices.len(), 6);
+    }
+
+    #[test]
+    fn a_buffer_holds_what_the_mesh_would() {
+        let def = EmitterDef::default();
+        let particles = [particle(Vec3::ZERO), particle(Vec3::new(4.0, 5.0, 6.0))];
+        let (offset, tint) = (Vec3::new(1.0, 0.0, 0.0), [1.0, 0.5, 1.0, 1.0]);
+        let mut buffers = Buffers::default();
+        buffers.fill(&def, &particles, Some(&[1, 0]), offset, tint);
+        let mut packed = Vec::new();
+        pack(&mut packed, &def, &particles, Some(&[1, 0]), offset, tint);
+        assert_eq!(packed.len(), bucket(2));
+        for (index, particle) in packed[..2].iter().enumerate() {
+            let vertex = index * 4;
+            assert_eq!(particle[..3], buffers.positions[vertex]);
+            assert_eq!(particle[3], buffers.corners[vertex][2]);
+            assert_eq!(particle[4..8], buffers.colors[vertex]);
+            assert_eq!(particle[8..11], buffers.stretch[vertex]);
+            assert_eq!(particle[11], buffers.corners[vertex][3]);
+            // left and bottom at the first corner, right and top at the third
+            assert_eq!([particle[12], particle[15]], buffers.uvs[vertex]);
+            assert_eq!([particle[14], particle[13]], buffers.uvs[vertex + 2]);
+        }
+        assert!(packed[2..].iter().all(|particle| particle[3] == 0.0));
+        let quads = quads(8);
+        assert_eq!((quads.count_vertices(), quads.indices().unwrap().len()), (32, 48));
     }
 
     #[test]

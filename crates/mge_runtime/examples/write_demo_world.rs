@@ -658,6 +658,7 @@ fn main() {
         collision_layers: vec!["default".into()],
         languages: vec!["en".into()],
         fallback_fonts: Vec::new(),
+        compress_textures: true,
     };
     write(&root, "demo.world.ron", world.to_ron());
     write(&root, "maps/level.map.ron", level().to_ron());

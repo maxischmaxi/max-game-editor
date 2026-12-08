@@ -1,11 +1,7 @@
 //! The level of detail workspace: one model alone in the viewport, drawn with
 //! fewer triangles the further the camera is away.
 
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
-    mpsc::{self, Receiver, TryRecvError},
-};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bevy::asset::LoadState;
@@ -111,8 +107,7 @@ impl Default for LodState {
 }
 
 struct Job {
-    receiver: Mutex<Receiver<LodMeshesDef>>,
-    cancel: Arc<AtomicBool>,
+    work: crate::jobs::Job<LodMeshesDef>,
     doc: usize,
     stamp: SourceStamp,
     started: Instant,
@@ -136,7 +131,7 @@ impl LodState {
 
     fn unstage(&mut self) {
         if let Some(job) = self.job.take() {
-            job.cancel.store(true, Ordering::Relaxed);
+            job.work.cancel();
         }
         self.stamping = None;
         self.meshes = None;
@@ -469,13 +464,13 @@ fn parse_label(label: &str) -> Option<(u32, u32)> {
 fn generate(mut editor: ResMut<Editor>) {
     let editor = editor.bypass_change_detection();
     if let Some(job) = editor.lod.job.take() {
-        let result = job.receiver.lock().ok().map(|receiver| receiver.try_recv());
+        let result = job.work.poll();
         let doc = editor.project.lods.get_mut(job.doc);
         match (result, doc) {
-            (Some(Err(TryRecvError::Empty)), Some(doc)) => {
+            (None, Some(doc)) => {
                 // the levels changed meanwhile, the result would be thrown away
                 if doc.stale.is_some_and(|stale| stale > job.started) {
-                    job.cancel.store(true, Ordering::Relaxed);
+                    job.work.cancel();
                 } else {
                     editor.lod.job = Some(job);
                     return;
@@ -490,6 +485,8 @@ fn generate(mut editor: ResMut<Editor>) {
                     doc.stale = None;
                 }
             }
+            // stopped by hand, it must not begin again by itself
+            (Some(Err(_)), Some(doc)) if job.work.stopped() => doc.stale = None,
             _ => {}
         }
     }
@@ -515,17 +512,14 @@ fn generate(mut editor: ResMut<Editor>) {
         return;
     }
     let def = doc.def.clone();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let stop = cancel.clone();
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        if let Ok(made) = mge_lod::generate(&def, &meshes, stamp, &stop) {
-            let _ = sender.send(made);
-        }
-    });
+    let background = crate::jobs::Priority::Background;
+    let work = crate::jobs::Job::pooled("Generating levels of detail", background, move |context| {
+        mge_lod::generate(&def, &meshes, stamp, context.cancel())
+            .map_err(|_| "cancelled".to_owned())
+    })
+    .stoppable();
     editor.lod.job = Some(Job {
-        receiver: Mutex::new(receiver),
-        cancel,
+        work,
         doc: index,
         stamp,
         started: Instant::now(),

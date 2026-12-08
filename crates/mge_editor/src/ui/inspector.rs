@@ -485,6 +485,36 @@ fn map_settings(ui: &mut egui::Ui, editor: &mut Editor) {
             drag(ui, &mut after.ambient_brightness, 1.0, 0.0);
         });
         row(ui, "gravity", |ui| vec3(ui, &mut after.gravity, 0.05));
+        row_hint(
+            ui,
+            "streaming",
+            "The game spawns plain scenery only near its cameras or stream anchors. \
+             Entities with tags, properties or logic are always there.",
+            |ui| {
+                let mut on = after.streaming.is_some();
+                theme::switch(ui, &mut on);
+                if on != after.streaming.is_some() {
+                    after.streaming = on.then(Default::default);
+                }
+            },
+        );
+        if let Some(streaming) = &mut after.streaming {
+            row_hint(ui, "stream radius", "Scenery this close is spawned.", |ui| {
+                drag(ui, &mut streaming.radius, 1.0, 1.0);
+            });
+            row_hint(
+                ui,
+                "stream margin",
+                "Scenery goes away this far beyond the radius.",
+                |ui| drag(ui, &mut streaming.margin, 1.0, 0.0),
+            );
+            row_hint(
+                ui,
+                "stream square",
+                "Edge of the squares the scenery comes and goes in.",
+                |ui| drag(ui, &mut streaming.cell, 1.0, 1.0),
+            );
+        }
     });
     if after != before {
         editor.set_settings(after);

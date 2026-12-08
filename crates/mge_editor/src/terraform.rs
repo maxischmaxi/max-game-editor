@@ -303,11 +303,13 @@ impl Generating {
         let settings = editor.terraform.generate;
         let cells = terrain.cells;
         let cell = terrain.tile_size / cells.max(1) as f32;
-        let job = Job::start("Generating the terrain", move |context| {
+        let soon = crate::jobs::Priority::Soon;
+        let job = Job::pooled("Generating the terrain", soon, move |context| {
             let progress = |share: f32| context.progress().set(share);
             let heights = generate::heights(&settings, cells, cell, &progress, context.cancel());
             Ok(heights)
-        });
+        })
+        .stoppable();
         Some(Self {
             job,
             settings,
@@ -741,7 +743,7 @@ fn heightmap_dialog(mut editor: ResMut<Editor>, mut dialog: ResMut<HeightmapDial
         HeightmapIo::Import => {
             let (low, high) = (editor.terraform.height_low, editor.terraform.height_high);
             let size = max - min + 1;
-            let job = Job::start("Importing the heightmap", move |_| {
+            let job = Job::pooled("Importing the heightmap", crate::jobs::Priority::Soon, move |_| {
                 let map = Heightmap::read(&path)?;
                 Ok(stretched(&map, size, low, high))
             });
@@ -756,7 +758,7 @@ fn heightmap_dialog(mut editor: ResMut<Editor>, mut dialog: ResMut<HeightmapDial
             };
             // the heights are copied here, making the picture is what takes long
             let window = editor.field().window(min, max);
-            let job = Job::start("Exporting the heightmap", move |_| {
+            let job = Job::pooled("Exporting the heightmap", crate::jobs::Priority::Soon, move |_| {
                 let (map, low, high) = picture_of(&window).ok_or("the terrain has no tiles")?;
                 map.write(&path)?;
                 Ok((low, high))

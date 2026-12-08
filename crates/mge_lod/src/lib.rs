@@ -8,7 +8,10 @@ pub mod impostor;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use meshopt::{SimplifyOptions, VertexDataAdapter, typed_to_bytes};
-use mge_format::{LodAssetDef, LodMeshesDef, LodPartMesh, LodSource, SimplifyDef, SourceStamp};
+use mge_format::{
+    LodAssetDef, LodLevelDef, LodMeshesDef, LodPartMesh, LodSource, SimplifyDef, SourceStamp,
+};
+use rayon::prelude::*;
 
 /// How much the direction of the surface counts against its shape.
 const NORMAL_WEIGHT: f32 = 0.5;
@@ -44,23 +47,27 @@ pub fn generate(
     stamp: SourceStamp,
     cancel: &AtomicBool,
 ) -> Result<LodMeshesDef, Cancelled> {
-    let mut levels = Vec::with_capacity(def.levels.len());
-    for level in &def.levels {
-        let mut parts = Vec::new();
-        if let LodSource::Auto(rule) = &level.source {
-            for mesh in meshes {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err(Cancelled);
-                }
+    // every primitive of every level on its own, in the order they are listed
+    let simplified = |level: &LodLevelDef| -> Result<Vec<LodPartMesh>, Cancelled> {
+        let LodSource::Auto(rule) = &level.source else {
+            return Ok(Vec::new());
+        };
+        let parts: Result<Vec<_>, Cancelled> = meshes
+            .par_iter()
+            .map(|mesh| match cancel.load(Ordering::Relaxed) {
+                true => Err(Cancelled),
                 // a primitive that cannot be simplified keeps its original
-                let part = simplify(mesh, rule);
-                if !part.indices.is_empty() {
-                    parts.push(part);
-                }
-            }
-        }
-        levels.push(parts);
-    }
+                false => Ok(simplify(mesh, rule)),
+            })
+            .collect();
+        Ok(parts?
+            .into_iter()
+            .filter(|part| !part.indices.is_empty())
+            .collect())
+    };
+    let levels = (def.levels.par_iter())
+        .map(simplified)
+        .collect::<Result<Vec<_>, Cancelled>>()?;
     Ok(LodMeshesDef {
         source_stamp: stamp,
         levels,

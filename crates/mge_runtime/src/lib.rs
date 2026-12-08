@@ -284,6 +284,7 @@ mod render;
 pub mod shader_material;
 mod sky;
 mod spawn;
+pub mod stream;
 pub mod terrain;
 pub mod texture;
 mod tilemap;
@@ -337,6 +338,7 @@ pub mod prelude {
         MoveIntent, drive_animator,
     };
     pub use crate::dof::{DofSettings, MgeDepthOfField};
+    pub use crate::stream::StreamAnchor;
     pub use crate::spline::{
         Path, PathAlign, PathCurve, PathDef, PathEnd, PathEnded, PathFollower, PathFollowerDef,
         PathPointPassed, Paths, PathsRunning,
@@ -416,6 +418,7 @@ pub struct ActiveWorld(pub Handle<MgeWorld>);
 #[derive(Resource, Debug, Clone)]
 pub(crate) struct MgeSettings {
     pub apply_map_settings: bool,
+    pub spawn_budget: Option<std::time::Duration>,
 }
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -451,6 +454,14 @@ pub struct MgePlugin {
     /// Pointing at and clicking [`Interactable`] entities, with the `picking`
     /// feature. An editor turns it off.
     pub interaction: bool,
+    /// Time a frame may spend on spawning the entities of a map. A big map then
+    /// comes over several frames instead of holding one up, [`MapSpawning`] on its
+    /// root tells how far it is and [`MapReady`] comes at the end.
+    ///
+    /// `None` spawns a map within one frame. Physics and game systems run on a map
+    /// that is not complete yet, so set this only when the game waits for
+    /// [`MapReady`], behind a loading screen for example.
+    pub spawn_budget: Option<std::time::Duration>,
 }
 
 static ANISOTROPY: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(16);
@@ -480,6 +491,12 @@ pub(crate) fn set_texture_options(anisotropy: u16, terrain_size: u32, fast_mater
     FAST_MATERIALS.store(fast_materials, Relaxed);
 }
 
+/// The anisotropy normal and surface maps are sampled with. Their detail is
+/// blended into the lighting, more samples cost time and show nowhere.
+pub(crate) fn data_anisotropy() -> u16 {
+    anisotropy().min(4)
+}
+
 /// The anisotropy tiled textures are sampled with.
 pub(crate) fn anisotropy() -> u16 {
     ANISOTROPY.load(std::sync::atomic::Ordering::Relaxed)
@@ -499,6 +516,7 @@ impl Default for MgePlugin {
             graphics: GraphicsSettings::platform_default(),
             graphics_config: GraphicsConfig::default(),
             interaction: true,
+            spawn_budget: None,
         }
     }
 }
@@ -530,6 +548,7 @@ impl Plugin for MgePlugin {
         bevy::asset::embedded_asset!(app, "water.wesl");
         bevy::asset::embedded_asset!(app, "sky/sky.wesl");
         bevy::asset::embedded_asset!(app, "particles/particles.wesl");
+        bevy::asset::embedded_asset!(app, "particles/buffer.wesl");
         let rendered = app.is_plugin_added::<bevy::pbr::PbrPlugin>();
         if rendered {
             app.add_plugins(MaterialPlugin::<MgeShaderMaterial>::default());
@@ -550,11 +569,14 @@ impl Plugin for MgePlugin {
             .init_asset::<assets::MgeCollider>()
             .init_asset_loader::<assets::MgeColliderLoader>()
             .init_asset_loader::<texture::MgeTextureLoader>()
+            .add_systems(PreStartup, texture::find_block_support)
             .init_resource::<MeshCache>()
             .init_resource::<game::GameComponents>()
             .insert_resource(MgeSettings {
                 apply_map_settings: self.apply_map_settings,
+                spawn_budget: self.spawn_budget,
             })
+            .init_resource::<spawn::SpawnPace>()
             .add_systems(
                 PreUpdate,
                 (
@@ -564,6 +586,8 @@ impl Plugin for MgePlugin {
                     ),
                     spawn::resolve_names,
                     spawn::spawn_maps,
+                    spawn::respawn_entities,
+                    spawn::stream_maps,
                     spawn::spawn_prefabs,
                 )
                     .chain()

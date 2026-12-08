@@ -36,7 +36,8 @@ pub struct TerrainParams {
     pub color: [Vec4; MAX_TERRAIN_LAYERS],
     /// Roughness and metallic of every layer.
     pub surface: [Vec4; MAX_TERRAIN_LAYERS],
-    /// x: a layer has a normal map, y: a layer has a surface map, z: weight weak layers lose.
+    /// x: a layer has a normal map, y: a layer has a surface map, z: weight weak
+    /// layers lose, w: the normal array carries roughness and occlusion as well.
     pub flags: Vec4,
 }
 
@@ -47,10 +48,11 @@ pub struct TerrainExt {
     #[texture(101, dimension = "2d_array")]
     #[sampler(102)]
     pub color: Option<Handle<Image>>,
+    /// Packed, it has roughness in blue and occlusion in alpha.
     #[texture(103, dimension = "2d_array")]
     #[sampler(104)]
     pub normal: Option<Handle<Image>>,
-    /// Occlusion in red, roughness in green, metallic in blue.
+    /// Occlusion in red, roughness in green, metallic in blue. Not there when packed.
     #[texture(105, dimension = "2d_array")]
     #[sampler(106)]
     pub surface: Option<Handle<Image>>,
@@ -69,6 +71,10 @@ pub struct TerrainLook {
     /// Textures of every layer the arrays were built from.
     sources: Option<Vec<LayerImages>>,
     task: Option<(Vec<LayerImages>, Task<Arrays>)>,
+    /// Metallic of every layer's texture, while the arrays are packed.
+    packed: Option<Vec<f32>>,
+    /// Layers whose metallic was zero when the arrays were built.
+    inert: Vec<bool>,
     stale: bool,
 }
 
@@ -98,15 +104,25 @@ struct Pixels {
 impl Pixels {
     fn of(image: &Image) -> Option<Self> {
         let descriptor = &image.texture_descriptor;
-        let rgba = matches!(
-            descriptor.format,
-            TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb
-        );
+        // bytes a channel has, sixteen bits are what many normal maps come with
+        let wide = match descriptor.format {
+            TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => 1,
+            TextureFormat::Rgba16Unorm => 2,
+            _ => return None,
+        };
         let size = descriptor.size;
-        let len = (size.width * size.height * 4) as usize;
+        let len = (size.width * size.height * 4) as usize * wide;
         let data = image.data.as_ref()?;
-        (rgba && size.depth_or_array_layers == 1 && len > 0 && data.len() >= len).then(|| Self {
-            data: data[..len].to_vec(),
+        if size.depth_or_array_layers != 1 || len == 0 || data.len() < len {
+            return None;
+        }
+        let data = match wide {
+            1 => data[..len].to_vec(),
+            // the high byte of every channel
+            _ => data[..len].chunks_exact(2).map(|channel| channel[1]).collect(),
+        };
+        Some(Self {
+            data,
             width: size.width,
             height: size.height,
         })
@@ -119,6 +135,8 @@ struct LayerSource {
     normal: Option<Pixels>,
     metallic_roughness: Option<Pixels>,
     occlusion: Option<Pixels>,
+    /// The layer's metallic is zero, so that of its texture changes nothing.
+    inert: bool,
 }
 
 struct Arrays {
@@ -128,6 +146,30 @@ struct Arrays {
     color: Vec<u8>,
     normal: Vec<u8>,
     surface: Vec<u8>,
+    /// Set when no layer has a metallic that changes over its texture: its
+    /// metallic per layer. The surface went into the normal slices then, with
+    /// roughness in blue and occlusion in alpha, and one read a layer is saved.
+    packed: Option<Vec<f32>>,
+}
+
+/// Metallic of a surface texture that has the same everywhere.
+fn flat_metallic(pixels: &Pixels) -> Option<f32> {
+    let mut blues = pixels.data.chunks_exact(4).map(|texel| texel[2]);
+    let first = blues.next()?;
+    let (low, high) = blues.fold((first, first), |(low, high), blue| (low.min(blue), high.max(blue)));
+    // what compression leaves of a flat channel
+    (high - low <= 2).then(|| (f32::from(low) + f32::from(high)) / 510.0)
+}
+
+/// Moves the numbers of packed arrays into the parameters.
+fn with_packed(mut params: TerrainParams, packed: Option<&Vec<f32>>) -> TerrainParams {
+    if let Some(metallic) = packed {
+        for (surface, metallic) in params.surface.iter_mut().zip(metallic) {
+            surface.y *= metallic;
+        }
+        params.flags.w = 1.0;
+    }
+    params
 }
 
 /// Square pixels of the wanted size: halved while too large, then stretched.
@@ -191,12 +233,26 @@ fn build_arrays(layers: Vec<LayerSource>) -> Arrays {
         edge(&|layer| [layer.metallic_roughness.as_ref(), layer.occlusion.as_ref()]),
     ];
     let plain = |color: [u8; 4], size: u32| color.repeat((size * size) as usize);
+    let packed: Option<Vec<f32>> = layers
+        .iter()
+        .map(|layer| match &layer.metallic_roughness {
+            Some(pixels) if !layer.inert => flat_metallic(pixels),
+            _ => Some(1.0),
+        })
+        .collect();
+    let mut sizes = sizes;
+    if packed.is_some() {
+        // one array holds both, as sharp as the sharper of them
+        sizes[1] = sizes[1].max(sizes[2]);
+        sizes[2] = sizes[1];
+    }
     let mut arrays = Arrays {
         sizes,
         layers: layers.len() as u32,
         color: Vec::new(),
         normal: Vec::new(),
         surface: Vec::new(),
+        packed,
     };
     let [color_size, normal_size, surface_size] = sizes;
     for layer in layers {
@@ -204,7 +260,7 @@ fn build_arrays(layers: Vec<LayerSource>) -> Arrays {
             Some(pixels) => fit(pixels, color_size, true),
             None => plain([255; 4], color_size),
         };
-        let normal = match layer.normal {
+        let mut normal = match layer.normal {
             Some(pixels) => fit(pixels, normal_size, false),
             None => plain([128, 128, 255, 255], normal_size),
         };
@@ -218,20 +274,32 @@ fn build_arrays(layers: Vec<LayerSource>) -> Arrays {
         for (index, texel) in surface.chunks_exact_mut(4).enumerate() {
             texel[0] = occlusion.as_ref().map_or(255, |data| data[index * 4]);
         }
+        if arrays.packed.is_some() {
+            for (normal, surface) in normal.chunks_exact_mut(4).zip(surface.chunks_exact(4)) {
+                // the shader only reads x and y of the normal
+                normal[2] = surface[1];
+                normal[3] = surface[0];
+            }
+        } else {
+            arrays
+                .surface
+                .extend(mip_chain(surface, surface_size, surface_size, false));
+        }
         arrays
             .color
             .extend(mip_chain(color, color_size, color_size, true));
         arrays
             .normal
             .extend(mip_chain(normal, normal_size, normal_size, false));
-        arrays
-            .surface
-            .extend(mip_chain(surface, surface_size, surface_size, false));
     }
     arrays
 }
 
 fn array_image(data: Vec<u8>, size: u32, layers: u32, format: TextureFormat) -> Image {
+    let anisotropy = match format {
+        TextureFormat::Rgba8UnormSrgb => crate::anisotropy(),
+        _ => crate::data_anisotropy(),
+    };
     let mut image = Image::new_fill(
         Extent3d {
             width: size,
@@ -253,7 +321,7 @@ fn array_image(data: Vec<u8>, size: u32, layers: u32, format: TextureFormat) -> 
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
         address_mode_v: ImageAddressMode::Repeat,
-        anisotropy_clamp: crate::anisotropy(),
+        anisotropy_clamp: anisotropy,
         ..ImageSamplerDescriptor::linear()
     });
     image
@@ -381,7 +449,11 @@ fn sync_look(
                     .iter()
                     .map(|layer| layer.clone().map(|handle| handle.map(|handle| handle.id())))
                     .collect();
-                let same = look.material.is_some() && look.sources.as_ref() == Some(&ids);
+                let inert: Vec<bool> = params.surface.iter().map(|surface| surface.y == 0.0).collect();
+                // a layer that turns metallic needs the texture it was packed without
+                let same = look.material.is_some()
+                    && look.sources.as_ref() == Some(&ids)
+                    && look.inert == inert;
                 match same {
                     // only numbers changed, the arrays stay
                     true => {
@@ -389,9 +461,11 @@ fn sync_look(
                             .material
                             .as_ref()
                             .and_then(|handle| looks.get_mut(handle))
-                            && material.extension.params != params
                         {
-                            material.extension.params = params;
+                            let params = with_packed(params, look.packed.as_ref());
+                            if material.extension.params != params {
+                                material.extension.params = params;
+                            }
                         }
                     }
                     _ => {
@@ -400,12 +474,14 @@ fn sync_look(
                         };
                         let sources: Vec<LayerSource> = handles
                             .iter()
+                            .zip(&inert)
                             .map(
-                                |[color, normal, metallic_roughness, occlusion]| LayerSource {
+                                |([color, normal, metallic_roughness, occlusion], inert)| LayerSource {
                                     color: pixels(color),
                                     normal: pixels(normal),
                                     metallic_roughness: pixels(metallic_roughness),
                                     occlusion: pixels(occlusion),
+                                    inert: *inert,
                                 },
                             )
                             .collect();
@@ -423,11 +499,13 @@ fn sync_look(
                             .as_ref()
                             .and_then(|handle| looks.get_mut(handle))
                         {
-                            material.extension.params = params;
+                            // the arrays in use stay as they are until the new ones are built
+                            material.extension.params = with_packed(params, look.packed.as_ref());
                         }
                         let task =
                             AsyncComputeTaskPool::get().spawn(async move { build_arrays(sources) });
                         look.task = Some((ids, task));
+                        look.inert = inert;
                     }
                 }
             }
@@ -445,6 +523,7 @@ fn sync_look(
                 color,
                 normal,
                 surface,
+                packed,
             } = arrays;
             let color = images.add(array_image(
                 color,
@@ -458,12 +537,15 @@ fn sync_look(
                 layers,
                 TextureFormat::Rgba8Unorm,
             ));
-            let surface = images.add(array_image(
-                surface,
-                sizes[2],
-                layers,
-                TextureFormat::Rgba8Unorm,
-            ));
+            let surface = packed.is_none().then(|| {
+                images.add(array_image(
+                    surface,
+                    sizes[2],
+                    layers,
+                    TextureFormat::Rgba8Unorm,
+                ))
+            });
+            let before = std::mem::replace(&mut look.packed, packed);
             if let Some(mut material) = look
                 .material
                 .as_ref()
@@ -471,7 +553,18 @@ fn sync_look(
             {
                 material.extension.color = Some(color);
                 material.extension.normal = Some(normal);
-                material.extension.surface = Some(surface);
+                material.extension.surface = surface;
+                // the numbers go with the arrays they were made for
+                let mut params = material.extension.params.clone();
+                if let Some(metallic) = &before {
+                    for (surface, metallic) in params.surface.iter_mut().zip(metallic) {
+                        if *metallic > 0.0 {
+                            surface.y /= metallic;
+                        }
+                    }
+                    params.flags.w = 0.0;
+                }
+                material.extension.params = with_packed(params, look.packed.as_ref());
             }
         }
     }
@@ -499,6 +592,24 @@ mod tests {
     }
 
     #[test]
+    fn pixels_of_sixteen_bits_keep_their_high_bytes() {
+        let size = Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        };
+        let data = vec![0x34, 0x12, 0xff, 0x80, 0x00, 0xff, 0xff, 0xff];
+        let image = Image::new(
+            size,
+            TextureDimension::D2,
+            data,
+            TextureFormat::Rgba16Unorm,
+            RenderAssetUsages::all(),
+        );
+        assert_eq!(Pixels::of(&image).unwrap().data, [0x12, 0x80, 0xff, 0xff]);
+    }
+
+    #[test]
     fn arrays_fit_their_own_textures_and_carry_their_mips() {
         let arrays = build_arrays(vec![
             LayerSource {
@@ -511,20 +622,43 @@ mod tests {
                 ..default()
             },
         ]);
-        assert_eq!((arrays.sizes, arrays.layers), ([8, 1, 4], 2));
+        // no metallic changes over a texture, so the surface is packed into the normals
+        assert_eq!((arrays.sizes, arrays.layers), ([8, 4, 4], 2));
+        assert_eq!(arrays.packed, Some(vec![1.0, 1.0]));
         // 8x8, 4x4, 2x2, 1x1
         let slice = (64 + 16 + 4 + 1) * 4;
         assert_eq!(arrays.color.len(), slice * 2);
         assert_eq!(arrays.color[..4], [10, 20, 30, 255]);
         assert_eq!(arrays.color[slice..slice + 4], [200, 100, 50, 255]);
         assert_eq!(arrays.color[slice * 2 - 4..], [200, 100, 50, 255]);
-        // a layer without textures is flat and leaves the numbers alone
-        assert_eq!(arrays.normal[..4], [128, 128, 255, 255]);
-        assert_eq!(arrays.normal.len(), 4 * 2);
-        // 4x4, 2x2, 1x1
+        // 4x4, 2x2, 1x1: flat normal, roughness, occlusion
         let slice = (16 + 4 + 1) * 4;
-        assert_eq!(arrays.surface[..4], [255, 255, 255, 255]);
-        assert_eq!(arrays.surface[slice..slice + 4], [40, 255, 255, 255]);
+        assert_eq!(arrays.normal.len(), slice * 2);
+        assert_eq!(arrays.normal[..4], [128, 128, 255, 255]);
+        assert_eq!(arrays.normal[slice..slice + 4], [128, 128, 255, 40]);
+        assert!(arrays.surface.is_empty());
+    }
+
+    #[test]
+    fn a_metallic_that_changes_keeps_the_surface_apart() {
+        let mut surface = solid([0, 90, 10, 255], 4);
+        surface.data[2] = 200;
+        let layer = |inert| LayerSource {
+            metallic_roughness: Some(Pixels {
+                data: surface.data.clone(),
+                ..surface
+            }),
+            inert,
+            ..default()
+        };
+        let arrays = build_arrays(vec![layer(false)]);
+        assert_eq!((arrays.sizes, arrays.packed.is_some()), ([1, 1, 4], false));
+        assert_eq!(arrays.normal, [128, 128, 255, 255]);
+        assert_eq!(arrays.surface[..4], [255, 90, 200, 255]);
+        // a layer that is not metallic does not need the channel
+        let arrays = build_arrays(vec![layer(true)]);
+        assert_eq!((arrays.sizes, arrays.packed.is_some()), ([1, 4, 4], true));
+        assert_eq!(arrays.normal[..4], [128, 128, 90, 255]);
     }
 
     #[test]
