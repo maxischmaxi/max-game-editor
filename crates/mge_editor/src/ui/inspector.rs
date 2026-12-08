@@ -87,6 +87,8 @@ pub(super) struct Catalog<'a> {
 }
 
 pub(super) enum Wish {
+    /// Write what the instance changes into its prefab.
+    ApplyInstance,
     Grab(Option<usize>),
     /// Open this collider file in its workspace.
     Edit(AssetRef),
@@ -367,6 +369,14 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
             crate::impostor::set_distance(editor, &lod, distance)
         }
         Some(Wish::Select(id)) => editor.select(Some(id)),
+        Some(Wish::ApplyInstance) => {
+            editor.status = match editor.apply_instance(before.id) {
+                Ok((prefab, changed)) => {
+                    format!("wrote the changes into the prefab {prefab}, {changed} entities changed")
+                }
+                Err(error) => error,
+            };
+        }
         Some(Wish::EditPath) => editor.toggle_path_edit(),
         Some(Wish::DropToSurface) => editor.decal_settle = editor.selection,
         Some(Wish::Listen(sound)) => match editor.project.cue_at(&sound) {
@@ -1472,6 +1482,23 @@ fn instance_ui(ui: &mut egui::Ui, instance: &mut PrefabInstanceDef, catalog: &Ca
         return;
     };
     theme::section(ui, "Overrides");
+    ui.horizontal(|ui| {
+        let any = !instance.overrides.is_empty();
+        let apply = ui.add_enabled(any, egui::Button::new("Apply to Prefab"));
+        if apply
+            .on_hover_text("Writes these changes into the prefab, for every instance of it")
+            .clicked()
+        {
+            catalog.wish.set(Some(Wish::ApplyInstance));
+        }
+        let revert = ui.add_enabled(any, egui::Button::new("Revert"));
+        if revert
+            .on_hover_text("Drops these changes, the instance is like the prefab again")
+            .clicked()
+        {
+            instance.overrides.clear();
+        }
+    });
     for target in &prefab.def.entities {
         ui.push_id(target.id.0, |ui| {
             let count = instance

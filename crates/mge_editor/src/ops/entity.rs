@@ -267,6 +267,52 @@ pub const OPS: &[OpSpec] = &[
         destructive: true,
         run: done!(component_remove),
     },
+    OpSpec {
+        name: "prefab_apply",
+        group: "prefab",
+        verb: "apply",
+        title: "Apply an instance to its prefab",
+        description: "Writes what an instance of a prefab changes into the prefab itself, \
+                      so every instance of it has the changes, and takes them off this \
+                      instance. Other instances keep what they change themselves. It is one \
+                      step of undo in the prefab and one in the document of the instance.",
+        input_schema: || {
+            object(
+                json!({
+                    "doc": doc_property(),
+                    "id": {"type": "integer", "description": "The entity that is the instance."},
+                }),
+                &["id"],
+            )
+        },
+        live_only: false,
+        read_only: false,
+        destructive: false,
+        run: done!(prefab_apply),
+    },
+    OpSpec {
+        name: "prefab_revert",
+        group: "prefab",
+        verb: "revert",
+        title: "Revert an instance to its prefab",
+        description: "Drops what an instance of a prefab changes, so it is like the prefab \
+                      again. With `target` only the changes of that one entity of the \
+                      prefab go.",
+        input_schema: || {
+            object(
+                json!({
+                    "doc": doc_property(),
+                    "id": {"type": "integer", "description": "The entity that is the instance."},
+                    "target": {"type": "integer", "description": "An entity inside of the prefab."},
+                }),
+                &["id"],
+            )
+        },
+        live_only: false,
+        read_only: false,
+        destructive: true,
+        run: done!(prefab_revert),
+    },
 ];
 
 fn ids_property() -> Value {
@@ -852,6 +898,50 @@ fn component_remove(ctx: &mut Ctx, args: Value) -> OpResult {
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrefabApply {
+    doc: Option<String>,
+    id: u64,
+}
+
+fn prefab_apply(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: PrefabApply = parse(args)?;
+    let doc = open_for_edit(ctx.editor, args.doc.as_deref())?;
+    entity(ctx.editor.map(), args.id)?;
+    let (prefab, changed) = (ctx.editor)
+        .apply_instance(EntityId(args.id))
+        .map_err(OpError::invalid)?;
+    Ok(Reply::said(
+        format!(
+            "wrote the changes of entity {} in {doc} into prefab:{prefab}, {changed} of its entities changed",
+            args.id
+        ),
+        json!({"doc": doc, "id": args.id, "prefab": prefab, "changed": changed}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrefabRevert {
+    doc: Option<String>,
+    id: u64,
+    target: Option<u64>,
+}
+
+fn prefab_revert(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: PrefabRevert = parse(args)?;
+    let doc = open_for_edit(ctx.editor, args.doc.as_deref())?;
+    entity(ctx.editor.map(), args.id)?;
+    let dropped = (ctx.editor)
+        .revert_instance(EntityId(args.id), args.target.map(EntityId))
+        .map_err(OpError::invalid)?;
+    Ok(Reply::said(
+        format!("dropped {dropped} changes of entity {} in {doc}", args.id),
+        json!({"doc": doc, "id": args.id, "dropped": dropped}),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1063,6 +1153,115 @@ mod tests {
         assert_eq!(copies.structured["added"], 4);
         let removed = run(&mut editor, "entity_delete", json!({"ids": [house]})).unwrap();
         assert_eq!(removed.structured["removed"], 4);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A prefab made of one entity and the instance left in the map, with a
+    /// moved root and a property on it.
+    fn changed_instance(editor: &mut Editor) -> (u64, EntityId) {
+        use mge_format::{OverridePatch, PrefabOverride};
+
+        let id = created(editor, json!({"name": "crate"}));
+        editor.make_prefab(EntityId(id));
+        let prefab = editor.project.prefabs.last().unwrap();
+        let target = prefab.def.entities[0].id;
+        let mut instance = (editor.map().def.entities.iter())
+            .find(|entity| {
+                (entity.components.iter()).any(|c| matches!(c, ComponentDef::PrefabInstance(_)))
+            })
+            .unwrap()
+            .clone();
+        for component in &mut instance.components {
+            if let ComponentDef::PrefabInstance(instance) = component {
+                instance.overrides = vec![
+                    PrefabOverride {
+                        target,
+                        patch: OverridePatch::Transform(TransformDef {
+                            translation: bevy::math::Vec3::new(1.0, 2.0, 3.0),
+                            ..Default::default()
+                        }),
+                    },
+                    PrefabOverride {
+                        target,
+                        patch: OverridePatch::Property("worth".into(), PropertyValue::Int(7)),
+                    },
+                ];
+            }
+        }
+        let id = instance.id.0;
+        editor.set_entity(instance, false);
+        (id, target)
+    }
+
+    fn overrides(editor: &Editor, id: u64) -> usize {
+        let entity = editor.entity(EntityId(id)).unwrap();
+        (entity.components.iter())
+            .find_map(|component| match component {
+                ComponentDef::PrefabInstance(instance) => Some(instance.overrides.len()),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn an_instance_is_written_into_its_prefab() {
+        let (mut editor, root) = editor("prefab_apply");
+        let (id, target) = changed_instance(&mut editor);
+        let map = editor.active_map;
+
+        let reply = run(&mut editor, "prefab_apply", json!({"id": id})).unwrap();
+        assert_eq!(reply.structured["changed"], 1);
+        // back where it was, and the instance says nothing of its own anymore
+        assert_eq!(editor.active_prefab, None);
+        assert_eq!(editor.active_map, map);
+        assert_eq!(overrides(&editor, id), 0);
+        let wrote = |project: &crate::project::Project| {
+            let prefab = project.prefabs.last().unwrap();
+            let entity = (prefab.def.entities.iter())
+                .find(|entity| entity.id == target)
+                .unwrap();
+            assert_eq!(
+                entity.transform.translation,
+                bevy::math::Vec3::new(1.0, 2.0, 3.0)
+            );
+            assert_eq!(entity.properties.get("worth"), Some(&PropertyValue::Int(7)));
+        };
+        wrote(&editor.project);
+        // the file too, the maps of a running game read it
+        wrote(&crate::project::Project::open(&root).unwrap());
+
+        // nothing left to write
+        let again = run(&mut editor, "prefab_apply", json!({"id": id})).unwrap();
+        assert_eq!(again.structured["changed"], 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_instance_is_like_its_prefab_again() {
+        let (mut editor, root) = editor("prefab_revert");
+        let (id, target) = changed_instance(&mut editor);
+
+        let other = json!({"id": id, "target": target.0 + 100});
+        let none = run(&mut editor, "prefab_revert", other).unwrap();
+        assert_eq!(none.structured["dropped"], 0);
+        assert_eq!(overrides(&editor, id), 2);
+
+        let one = json!({"id": id, "target": target.0});
+        let dropped = run(&mut editor, "prefab_revert", one).unwrap();
+        assert_eq!(dropped.structured["dropped"], 2);
+        assert_eq!(overrides(&editor, id), 0);
+        let prefab = editor.project.prefabs.last().unwrap();
+        assert_eq!(
+            prefab.def.entities[0].properties.get("worth"),
+            None,
+            "the prefab is not touched"
+        );
+
+        let plain = created(&mut editor, json!({"name": "plain"}));
+        for op in ["prefab_apply", "prefab_revert"] {
+            let error = run(&mut editor, op, json!({"id": plain})).err().unwrap();
+            assert_eq!(error.code, OpError::INVALID, "{op}");
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 }

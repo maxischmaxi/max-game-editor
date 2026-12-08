@@ -10,6 +10,7 @@ use mge_format::{
     TerrainDef, TilemapLayerDef, next_entity_id,
 };
 use mge_runtime::terrain::{TerrainField, brush};
+use mge_runtime::with_overrides;
 
 use crate::{
     anim::AnimState,
@@ -951,6 +952,99 @@ impl Editor {
             overrides: Vec::new(),
         });
         self.add_entity(&name, None, vec![instance]);
+    }
+
+    /// Writes what the instance on `id` changes into its prefab, for every
+    /// instance of it, and takes the changes off this one. Answers the name
+    /// of the prefab and how many of its entities are different now. It is a
+    /// step of undo in the prefab and one in the document of the instance.
+    pub fn apply_instance(&mut self, id: EntityId) -> Result<(String, usize), String> {
+        let Some(mut entity) = self.entity(id).cloned() else {
+            return Err(format!("there is no entity {}", id.0));
+        };
+        let instances = || {
+            entity.components.iter().filter_map(|component| match component {
+                ComponentDef::PrefabInstance(instance) => Some(instance),
+                _ => None,
+            })
+        };
+        let changed = instances().find(|instance| !instance.overrides.is_empty());
+        let Some(instance) = changed.or_else(|| instances().next()).cloned() else {
+            return Err(format!("{:?} is no instance of a prefab", entity.name));
+        };
+        let prefabs = &self.project.prefabs;
+        let Some(index) = prefabs.iter().position(|prefab| prefab.path == instance.prefab) else {
+            return Err(format!("the project has no prefab {}", instance.prefab.as_str()));
+        };
+        if self.active_prefab == Some(index) {
+            return Err("a prefab cannot be written into itself".to_owned());
+        }
+        let name = prefabs[index].name.clone();
+        let patched = with_overrides(&prefabs[index].def.entities, &instance).into_owned();
+        let changes: Vec<EntityDef> = (patched.into_iter())
+            .zip(&prefabs[index].def.entities)
+            .filter(|(after, before)| after != *before)
+            .map(|(after, _)| after)
+            .collect();
+
+        let origin = (self.active_prefab, self.active_map);
+        let selection = self.selection;
+        // inside of a group the change of the document splits it by itself
+        let own = self.group.is_none();
+        if !changes.is_empty() {
+            self.open_prefab(index);
+            if own {
+                self.begin_group();
+            }
+            for after in &changes {
+                self.set_entity(after.clone(), false);
+            }
+            if own {
+                self.end_group();
+            }
+            // leaving the prefab writes it, the maps show it from the file
+            match origin {
+                (Some(prefab), _) => self.open_prefab(prefab),
+                (None, map) => self.switch_map(map),
+            }
+            self.selection = selection;
+        }
+        for component in &mut entity.components {
+            if let ComponentDef::PrefabInstance(own) = component
+                && own.prefab == instance.prefab
+            {
+                own.overrides.clear();
+            }
+        }
+        self.set_entity(entity, false);
+        Ok((name, changes.len()))
+    }
+
+    /// Drops what the instance on `id` changes, on one entity of its prefab
+    /// or on all of them. Answers how many changes went.
+    pub fn revert_instance(
+        &mut self,
+        id: EntityId,
+        target: Option<EntityId>,
+    ) -> Result<usize, String> {
+        let Some(mut entity) = self.entity(id).cloned() else {
+            return Err(format!("there is no entity {}", id.0));
+        };
+        let mut instances = 0;
+        let mut dropped = 0;
+        for component in &mut entity.components {
+            if let ComponentDef::PrefabInstance(instance) = component {
+                instances += 1;
+                let before = instance.overrides.len();
+                (instance.overrides).retain(|patch| target.is_some_and(|only| patch.target != only));
+                dropped += before - instance.overrides.len();
+            }
+        }
+        if instances == 0 {
+            return Err(format!("{:?} is no instance of a prefab", entity.name));
+        }
+        self.set_entity(entity, false);
+        Ok(dropped)
     }
 
     /// Moves an entity with its descendants into a new prefab and leaves an
