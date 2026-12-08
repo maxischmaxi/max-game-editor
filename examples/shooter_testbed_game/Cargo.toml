@@ -1,0 +1,27 @@
+[package]
+name = "shooter_testbed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# A game written by the editor stands alone, with profiles of its own. This
+# one is a member of the workspace of the engine: it is built and checked
+# with it and its program is in the `target` folder of the repository.
+
+[dependencies]
+# sound comes from the runtime, not from bevy
+bevy = { version = "0.20", default-features = false, features = ["2d", "3d", "ui"] }
+avian3d = "0.8"
+mge_runtime = { path = "../../crates/mge_runtime", features = ["audio", "avian3d", "gamepad", "picking", "ui", "window"] }
+# avian3d: characters a client moves ahead of the server
+mge_net = { path = "../../crates/mge_net", features = ["avian3d"] }
+serde = { version = "1", features = ["derive"] }
+
+[features]
+default = ["dev"]
+# reloads maps, prefabs and materials when the editor saves; release builds use --no-default-features
+dev = ["bevy/file_watcher"]
+
+[lints]
+workspace = true

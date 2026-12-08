@@ -1,0 +1,42 @@
+(
+    version: 11,
+    data: Standard((
+        base_color: (0.9, 0.45, 0.1, 1.0),
+        base_color_texture: None,
+        emissive: (0.0, 0.0, 0.0, 1.0),
+        emissive_texture: None,
+        metallic: 0.0,
+        perceptual_roughness: 0.5,
+        metallic_roughness_texture: None,
+        normal_map_texture: None,
+        occlusion_texture: None,
+        alpha_mode: Opaque,
+        double_sided: false,
+        unlit: false,
+        uv: (
+            tiling: (1.0, 1.0),
+            offset: (0.0, 0.0),
+            rotation: 0.0,
+        ),
+        variation: (
+            stochastic: false,
+            patch_size: 0.5,
+            blend_sharpness: 0.5,
+            macro_strength: 0.0,
+            macro_size: 8.0,
+        ),
+        triplanar: (
+            enabled: false,
+            sharpness: 0.5,
+        ),
+        detail: (
+            color_texture: None,
+            normal_texture: None,
+            tiling: (8.0, 8.0),
+            color_strength: 1.0,
+            normal_strength: 1.0,
+            fade_distance: 0.0,
+        ),
+        blend: Dithered,
+    )),
+)

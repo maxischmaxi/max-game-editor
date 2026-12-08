@@ -1,0 +1,71 @@
+(
+    version: 11,
+    data: (
+        name: "shooter_testbed",
+        maps: [
+            (
+                name: "main",
+                path: "maps/main.map.ron",
+            ),
+        ],
+        prefabs: [
+            (
+                name: "player",
+                path: "prefabs/player.prefab.ron",
+            ),
+        ],
+        materials: [
+            (
+                name: "ground",
+                path: "materials/ground.mat.ron",
+            ),
+            (
+                name: "red",
+                path: "materials/red.mat.ron",
+            ),
+            (
+                name: "blue",
+                path: "materials/blue.mat.ron",
+            ),
+            (
+                name: "yellow",
+                path: "materials/yellow.mat.ron",
+            ),
+            (
+                name: "green",
+                path: "materials/green.mat.ron",
+            ),
+            (
+                name: "metal",
+                path: "materials/metal.mat.ron",
+            ),
+            (
+                name: "player",
+                path: "materials/player.mat.ron",
+            ),
+        ],
+        default_map: Some("main"),
+        collision_layers: [
+            "default",
+        ],
+        documents: [
+            (
+                name: "click_burst",
+                path: "vfx/click_burst.vfx.ron",
+            ),
+            (
+                name: "coin_pop",
+                path: "vfx/coin_pop.vfx.ron",
+            ),
+            (
+                name: "smoke",
+                path: "vfx/smoke.vfx.ron",
+            ),
+        ],
+        languages: [
+            "en",
+        ],
+        fallback_fonts: [],
+        compress_textures: true,
+    ),
+)

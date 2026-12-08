@@ -1,0 +1,29 @@
+(
+    version: 11,
+    data: (
+        entities: [
+            (
+                id: 1,
+                name: "player",
+                parent: None,
+                transform: (
+                    translation: (0.0, 1.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Mesh((
+                        shape: Capsule(
+                            radius: 0.5,
+                            height: 1.0,
+                        ),
+                        material: Some("materials/player.mat.ron"),
+                        cast_shadows: true,
+                    )),
+                ],
+            ),
+        ],
+    ),
+)

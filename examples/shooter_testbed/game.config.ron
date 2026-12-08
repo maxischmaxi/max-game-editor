@@ -1,0 +1,52 @@
+(
+    folder: "../shooter_testbed_game",
+    build: "cargo build -p shooter_testbed",
+    program: "../../target/debug/shooter_testbed",
+    game_name: "",
+    hot_patch: false,
+    hot_command: "dx serve --hot-patch --features hotpatch",
+    package: (
+        name: "shooter_testbed",
+        version: "0.1.0",
+        targets: [
+            (
+                name: "linux",
+                enabled: true,
+                command: "cargo build -p shooter_testbed --release --no-default-features",
+                binary: "../../target/release/shooter_testbed",
+                kind: Native,
+            ),
+            (
+                name: "windows",
+                enabled: true,
+                command: "cargo xwin build -p shooter_testbed --release --no-default-features --target x86_64-pc-windows-msvc",
+                binary: "../../target/x86_64-pc-windows-msvc/release/shooter_testbed.exe",
+                kind: Native,
+            ),
+            (
+                name: "web",
+                enabled: false,
+                command: "cargo build -p shooter_testbed --profile wasm-release --no-default-features --target wasm32-unknown-unknown",
+                binary: "../../target/wasm32-unknown-unknown/wasm-release/shooter_testbed.wasm",
+                kind: Web,
+            ),
+            (
+                name: "server",
+                enabled: true,
+                command: "cargo build -p shooter_testbed --release --no-default-features",
+                binary: "../../target/release/shooter_testbed",
+                kind: Server,
+            ),
+        ],
+        zip: true,
+        output: "dist",
+        extra: [],
+    ),
+    steam: (
+        app_id: 0,
+        depot_linux: 0,
+        depot_windows: 0,
+        branch: "beta",
+        user: "",
+    ),
+)

@@ -1,0 +1,74 @@
+(
+    version: 11,
+    data: (
+        emitters: [
+            (
+                name: "smoke",
+                texture: None,
+                frames: (1, 1),
+                frame_mode: OverLife,
+                blend: Alpha,
+                space: World,
+                max_particles: 64,
+                rate: 8.0,
+                bursts: [],
+                duration: 1.0,
+                looping: true,
+                delay: 0.0,
+                shape: Cone(
+                    angle: 12.0,
+                    radius: 0.15,
+                ),
+                lifetime: (
+                    min: 2.0,
+                    max: 3.0,
+                ),
+                speed: (
+                    min: 0.5,
+                    max: 0.9,
+                ),
+                size: (
+                    min: 0.4,
+                    max: 0.6,
+                ),
+                rotation: (
+                    min: 0.0,
+                    max: 360.0,
+                ),
+                spin: (
+                    min: -20.0,
+                    max: 20.0,
+                ),
+                color: (0.35, 0.35, 0.38, 1.0),
+                gravity: (0.0, 0.2, 0.0),
+                drag: 0.3,
+                size_over_life: (
+                    keys: [
+                        (0.0, 1.0),
+                        (1.0, 2.5),
+                    ],
+                ),
+                alpha_over_life: (
+                    keys: [
+                        (0.0, 0.0),
+                        (0.15, 0.5),
+                        (1.0, 0.0),
+                    ],
+                ),
+                color_over_life: (
+                    stops: [
+                        (0.0, (1.0, 1.0, 1.0, 1.0)),
+                        (1.0, (1.0, 1.0, 1.0, 1.0)),
+                    ],
+                ),
+                speed_over_life: (
+                    keys: [
+                        (0.0, 1.0),
+                        (1.0, 1.0),
+                    ],
+                ),
+                stretch: 0.0,
+            ),
+        ],
+    ),
+)

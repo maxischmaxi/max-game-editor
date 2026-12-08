@@ -1,0 +1,397 @@
+(
+    version: 11,
+    data: (
+        kind: D3,
+        settings: (
+            clear_color: (0.45, 0.65, 0.9, 1.0),
+            ambient_color: (1.0, 1.0, 1.0, 1.0),
+            ambient_brightness: 80.0,
+            gravity: (0.0, -9.81, 0.0),
+            streaming: None,
+            origin_distance: 0.0,
+        ),
+        entities: [
+            (
+                id: 1,
+                name: "sun",
+                parent: None,
+                transform: (
+                    translation: (0.0, 0.0, 0.0),
+                    rotation: (-0.41553843, 0.26610032, 0.12854111, 0.86023),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Light((
+                        kind: Directional(
+                            illuminance: 10000.0,
+                        ),
+                        color: (1.0, 1.0, 1.0, 1.0),
+                        shadows: true,
+                    )),
+                ],
+            ),
+            (
+                id: 2,
+                name: "camera",
+                parent: None,
+                transform: (
+                    translation: (0.0, 5.0, 12.0),
+                    rotation: (-0.17410813, 0.0, 0.0, 0.98472655),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Camera(Perspective(
+                        fov_y: 0.9,
+                    )),
+                ],
+            ),
+            (
+                id: 3,
+                name: "ground",
+                parent: None,
+                transform: (
+                    translation: (-0.0, -0.1, -0.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Mesh((
+                        shape: Cuboid(
+                            size: (30.0, 0.2, 30.0),
+                        ),
+                        material: Some("materials/ground.mat.ron"),
+                        cast_shadows: true,
+                    )),
+                    Collider((
+                        shape: Box(
+                            size: (30.0, 0.2, 30.0),
+                        ),
+                        offset: (
+                            translation: (0.0, 0.0, 0.0),
+                            rotation: (0.0, 0.0, 0.0, 1.0),
+                            scale: (1.0, 1.0, 1.0),
+                        ),
+                        sensor: false,
+                        friction: 0.5,
+                        restitution: 0.0,
+                        density: 1.0,
+                        layers: (
+                            memberships: 1,
+                            filters: 4294967295,
+                        ),
+                    )),
+                    RigidBody((
+                        kind: Static,
+                        mass: Auto,
+                        linear_damping: 0.0,
+                        angular_damping: 0.0,
+                        gravity_scale: 1.0,
+                        locked_axes: (
+                            translation: (false, false, false),
+                            rotation: (false, false, false),
+                        ),
+                        ccd: false,
+                        initial_linear_velocity: (0.0, 0.0, 0.0),
+                        initial_angular_velocity: (0.0, 0.0, 0.0),
+                    )),
+                ],
+            ),
+            (
+                id: 4,
+                name: "cube",
+                parent: None,
+                transform: (
+                    translation: (-3.2, 0.75, 0.5),
+                    rotation: (0.0, 0.24740396, 0.0, 0.9689124),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Mesh((
+                        shape: Cuboid(
+                            size: (1.5, 1.5, 1.5),
+                        ),
+                        material: Some("materials/red.mat.ron"),
+                        cast_shadows: true,
+                    )),
+                ],
+            ),
+            (
+                id: 5,
+                name: "sphere",
+                parent: None,
+                transform: (
+                    translation: (0.0, 1.0, 0.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Mesh((
+                        shape: Sphere(
+                            radius: 1.0,
+                        ),
+                        material: Some("materials/blue.mat.ron"),
+                        cast_shadows: true,
+                    )),
+                ],
+            ),
+            (
+                id: 6,
+                name: "cylinder",
+                parent: None,
+                transform: (
+                    translation: (3.2, 1.0, 0.5),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Mesh((
+                        shape: Cylinder(
+                            radius: 0.7,
+                            height: 2.0,
+                        ),
+                        material: Some("materials/yellow.mat.ron"),
+                        cast_shadows: true,
+                    )),
+                ],
+            ),
+            (
+                id: 7,
+                name: "capsule",
+                parent: None,
+                transform: (
+                    translation: (-1.6, 1.0, -3.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Mesh((
+                        shape: Capsule(
+                            radius: 0.5,
+                            height: 1.0,
+                        ),
+                        material: Some("materials/green.mat.ron"),
+                        cast_shadows: true,
+                    )),
+                ],
+            ),
+            (
+                id: 8,
+                name: "ball",
+                parent: None,
+                transform: (
+                    translation: (1.8, 0.6, -3.0),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Mesh((
+                        shape: Sphere(
+                            radius: 0.6,
+                        ),
+                        material: Some("materials/metal.mat.ron"),
+                        cast_shadows: true,
+                    )),
+                ],
+            ),
+            (
+                id: 9,
+                name: "stack 0",
+                parent: None,
+                transform: (
+                    translation: (5.5, 0.5, -2.5),
+                    rotation: (0.0, 0.0, 0.0, 1.0),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Mesh((
+                        shape: Cuboid(
+                            size: (1.0, 1.0, 1.0),
+                        ),
+                        material: Some("materials/metal.mat.ron"),
+                        cast_shadows: true,
+                    )),
+                ],
+            ),
+            (
+                id: 10,
+                name: "stack 1",
+                parent: None,
+                transform: (
+                    translation: (5.5, 1.225, -2.5),
+                    rotation: (0.0, 0.19866933, 0.0, 0.9800666),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Mesh((
+                        shape: Cuboid(
+                            size: (0.75, 0.75, 0.75),
+                        ),
+                        material: Some("materials/metal.mat.ron"),
+                        cast_shadows: true,
+                    )),
+                ],
+            ),
+            (
+                id: 11,
+                name: "stack 2",
+                parent: None,
+                transform: (
+                    translation: (5.5, 1.95, -2.5),
+                    rotation: (0.0, 0.38941833, 0.0, 0.921061),
+                    scale: (1.0, 1.0, 1.0),
+                ),
+                tags: [],
+                properties: {},
+                components: [
+                    Mesh((
+                        shape: Cuboid(
+                            size: (0.5, 0.5, 0.5),
+                        ),
+                        material: Some("materials/metal.mat.ron"),
+                        cast_shadows: true,
+                    )),
+                ],
+            ),
+        ],
+        terrain: None,
+        sky: Some((
+            cycle: (
+                start_hour: 14.0,
+                day_minutes: 20.0,
+                sunrise: 6.0,
+                sunset: 18.0,
+            ),
+            day: (
+                style: Scattering,
+                zenith: (0.09, 0.27, 0.72, 1.0),
+                horizon: (0.52, 0.7, 0.92, 1.0),
+                ground: (0.2, 0.19, 0.18, 1.0),
+                sunset_tint: (1.0, 0.42, 0.14, 1.0),
+                haze: 0.4,
+                brightness: 1.0,
+            ),
+            night: (
+                style: MilkyWay,
+                zenith: (0.0012, 0.002, 0.006, 1.0),
+                horizon: (0.004, 0.007, 0.018, 1.0),
+                tint_a: (0.32, 0.26, 0.5, 1.0),
+                tint_b: (0.1, 0.3, 0.5, 1.0),
+                intensity: 1.0,
+                scale: 1.0,
+                detail: 0.6,
+                seed: 1,
+                speed: 1.0,
+                direction: 0.0,
+                parallax: 0.5,
+                turbulence: 1.0,
+            ),
+            stars: (
+                density: 0.5,
+                size: 1.0,
+                size_variation: 0.6,
+                brightness: 1.0,
+                twinkle: 0.4,
+                color_variation: 0.5,
+                seed: 1,
+            ),
+            bodies: [
+                (
+                    name: "sun",
+                    style: SunDisc,
+                    color: (1.0, 0.95, 0.85, 1.0),
+                    size: 0.035,
+                    glow: 1.0,
+                    intensity: 12.0,
+                    orbit: (
+                        tilt: 0.5,
+                        heading: 0.0,
+                        period_days: 1.0,
+                        offset: 0.0,
+                    ),
+                    phase: (
+                        period_days: 0.0,
+                        start: 0.5,
+                    ),
+                    light: Linked(
+                        entity: 1,
+                        dim: true,
+                        tint: true,
+                    ),
+                ),
+                (
+                    name: "moon",
+                    style: MoonRealistic,
+                    color: (0.85, 0.88, 1.0, 1.0),
+                    size: 0.045,
+                    glow: 0.6,
+                    intensity: 1.5,
+                    orbit: (
+                        tilt: 0.35,
+                        heading: 0.0,
+                        period_days: 1.0,
+                        offset: 0.5,
+                    ),
+                    phase: (
+                        period_days: 8.0,
+                        start: 0.5,
+                    ),
+                    light: Own((
+                        illuminance: 220.0,
+                        color: (0.6, 0.72, 1.0, 1.0),
+                        shadows: true,
+                    )),
+                ),
+            ],
+            clouds: None,
+            aurora: None,
+            meteors: None,
+            fog: None,
+            camera: (
+                hdr: false,
+                bloom: None,
+                tonemapping: Keep,
+            ),
+            lighting: (
+                drive_ambient: true,
+                ambient_day: (0.75, 0.85, 1.0, 1.0),
+                ambient_night: (0.3, 0.38, 0.6, 1.0),
+                ambient_day_brightness: 120.0,
+                ambient_night_brightness: 14.0,
+                drive_clear_color: true,
+            ),
+            shader: None,
+        )),
+        nav: (
+            enabled: false,
+            agent_radius: 0.4,
+            agent_height: 1.8,
+            max_slope: 45.0,
+            step_height: 0.3,
+            cell_size: 0.2,
+            mesh: None,
+            baked_from: 0,
+            areas: [],
+        ),
+        sea: None,
+    ),
+)

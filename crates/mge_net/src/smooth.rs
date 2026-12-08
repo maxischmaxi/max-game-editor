@@ -16,13 +16,26 @@ const KEPT: usize = 32;
 /// Further off than this many ticks the shown tick jumps instead of drifting.
 const JUMP: f32 = 4.0;
 
+/// Metres nothing moves between two values of the server: it was put there.
+const LEAP: f32 = 4.0;
+
 /// A value that has values between itself and another.
 pub trait Blend: Sized {
     /// The value at `share` of the way from `self` to `to`, 0 to 1.
     fn blend(&self, to: &Self, share: f32) -> Self;
+
+    /// `to` is too far off to have been moved there: it is shown as a jump
+    /// and not as a ride between the two.
+    fn apart(&self, _to: &Self) -> bool {
+        false
+    }
 }
 
 impl Blend for Transform {
+    fn apart(&self, to: &Self) -> bool {
+        self.translation.distance_squared(to.translation) > LEAP * LEAP
+    }
+
     fn blend(&self, to: &Self, share: f32) -> Self {
         Transform {
             translation: self.translation.lerp(to.translation, share),
@@ -88,6 +101,10 @@ impl<C: Blend + Clone> Smooth<C> {
             return Some(first.clone());
         };
         let share = (tick - *from as f32) / (*to - *from) as f32;
+        let share = match first.apart(second) {
+            true => share.floor(),
+            false => share,
+        };
         Some(first.blend(second, share.clamp(0.0, 1.0)))
     }
 }
