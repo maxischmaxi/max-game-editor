@@ -615,7 +615,9 @@ pub enum UiWidgetDef {
     /// each that carries the child's name. The number value named by `value`
     /// picks the child when there is one, and `action` is sent with the
     /// position as the value and the name as the argument when a button is
-    /// pressed. The buttons take the styles `tab` and `tab_active`.
+    /// pressed. A name that is a key of the texts, as `#hud.shop`, is written
+    /// in the language of the player. The buttons take the styles `tab` and
+    /// `tab_active`.
     Tabs {
         #[serde(default)]
         value: String,

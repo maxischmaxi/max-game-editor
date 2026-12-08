@@ -71,8 +71,9 @@ working graphics driver.
 
 Game:
 
-- [ ] upgrades, autobuyers, a second prestige layer, workers and buildings in the world
-- [x] new widgets: text input (save import and export), tabs; typing into a field was not seen in a window yet
+- [x] upgrades as a table of modifiers, autobuyers that also buy while the player is away, stars as a second prestige layer, a building per generator on a marker of the map that grows with the number owned
+- [x] new widgets in the hud: tabs for the pages, a text field for the save as text; export, prestige and ascension were played by a script in a window, typing into the field and the import were not
+- [ ] open: the map has no workers that walk, an autobuyer takes about 40% of the money before it settles
 
 Engine:
 

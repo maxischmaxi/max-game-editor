@@ -913,6 +913,8 @@ pub(crate) fn spawn_node(
                     UiDirection::Column => FlexDirection::Row,
                 },
                 flex_shrink: 0.0,
+                // more tabs than fit go on in the next line
+                flex_wrap: FlexWrap::Wrap,
                 column_gap: px(4),
                 row_gap: px(4),
                 ..default()
@@ -975,6 +977,17 @@ pub(crate) fn spawn_node(
                         ChildOf(pressable_id),
                     ))
                     .id();
+                // a child named after a key of the texts is a tab in every language
+                let parts = parse_template(mge_format::literal_text(&child.name));
+                if mge_format::text_key(&child.name).is_some() || has_placeholders(&parts) {
+                    commands.entity(written).insert((
+                        UiNode {
+                            id: def.id,
+                            interface: inherit.interface,
+                        },
+                        BoundText::new(&child.name),
+                    ));
+                }
                 commands.entity(pressable_id).insert(UiTab {
                     tabs: id,
                     index,
