@@ -25,6 +25,12 @@ pub fn overlay(ctx: &egui::Context, editor: &mut Editor) {
     }
     turning(ctx, &painter, editor);
     hud(ctx, &painter, rect, editor);
+    if let Some((from, to)) = editor.box_select {
+        let span = Rect::from_two_pos(Pos2::new(from.x, from.y), Pos2::new(to.x, to.y));
+        painter.rect_filled(span, 0.0, crate::theme::ACCENT.gamma_multiply(0.12));
+        let stroke = egui::Stroke::new(1.0, crate::theme::ACCENT);
+        painter.rect_stroke(span, 0.0, stroke, egui::StrokeKind::Inside);
+    }
     match editor.workspace {
         Workspace::Lod => super::lod::distance_slider(ctx, rect, editor),
         Workspace::Scene => super::sky::time_slider(ctx, rect, editor),

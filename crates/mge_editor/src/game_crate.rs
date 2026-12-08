@@ -8,7 +8,7 @@ use std::{
 
 use mge_format::MapKind;
 
-use crate::game_config::{self, BuildConfig, GameConfig};
+use crate::game_config::{self, BuildConfig, BuildTarget, GameConfig};
 
 /// The crates of the engine, a game depends on them by path.
 const ENGINE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
@@ -22,8 +22,19 @@ pub struct Plan<'a> {
     /// The map a start without the editor opens.
     pub map: &'a str,
     pub kind: MapKind,
-    /// The game reads the data of `crate::incremental` instead of only showing the map.
-    pub incremental: bool,
+    pub game: Game,
+}
+
+/// What the game does out of the box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Game {
+    /// Shows the map.
+    #[default]
+    Plain,
+    /// Reads the data of `crate::incremental`.
+    Incremental,
+    /// A server and its clients, see `mge_net`.
+    Multiplayer,
 }
 
 /// The folder the crate of a project is written to: next to the project, a
@@ -100,16 +111,23 @@ pub fn create(plan: &Plan) -> std::io::Result<PathBuf> {
             .replace("{map}", &plan.map.replace('\\', "").replace('"', "'"))
     };
     fs::create_dir_all(folder.join("src"))?;
-    let (manifest, main) = match plan.incremental {
-        true => (MANIFEST.replace(SAVES_MARK, SAVES), MAIN_INCREMENTAL),
-        false => (MANIFEST.replace(SAVES_MARK, ""), MAIN),
+    let (crates, main) = match plan.game {
+        Game::Plain => ("", MAIN),
+        Game::Incremental => (SAVES, MAIN_INCREMENTAL),
+        Game::Multiplayer => (NET, MAIN_MULTIPLAYER),
     };
+    let manifest = MANIFEST.replace(CRATES_MARK, crates);
     fs::write(folder.join("Cargo.toml"), fill(&manifest))?;
     fs::write(folder.join(".gitignore"), "/target\n")?;
     fs::write(folder.join("src/main.rs"), fill(main))?;
+    let mut build = BuildConfig::of_crate(&folder).unwrap_or_default();
+    if plan.game == Game::Multiplayer {
+        // every game of the template has dev features
+        build.targets.push(BuildTarget::server(&package, true));
+    }
     let config = GameConfig {
         program: game_config::detect(&folder).unwrap_or_default(),
-        package: BuildConfig::of_crate(&folder).unwrap_or_default(),
+        package: build,
         folder: folder.clone(),
         ..GameConfig::default()
     };
@@ -127,7 +145,7 @@ edition = "2024"
 bevy = { version = "0.20", default-features = false, features = ["2d", "3d", "ui"] }
 {physics} = "0.8"
 mge_runtime = { path = "{engine}/mge_runtime", features = ["audio", "{physics}", "gamepad", "picking", "ui", "window"] }
-{saves}
+{crates}
 [features]
 default = ["dev"]
 # reloads maps, prefabs and materials when the editor saves; release builds use --no-default-features
@@ -156,10 +174,12 @@ opt-level = 1
 opt-level = 3
 "#;
 
-/// Where the manifest of a game with saves names their crates.
-const SAVES_MARK: &str = "{saves}\n";
+/// Where the manifest names the crates only some games need.
+const CRATES_MARK: &str = "{crates}\n";
 const SAVES: &str = "mge_save = { path = \"{engine}/mge_save\" }\nserde = { version = \"1\", features = [\"derive\"] }\n";
+const NET: &str = "mge_net = { path = \"{engine}/mge_net\" }\nserde = { version = \"1\", features = [\"derive\"] }\n";
 const MAIN_INCREMENTAL: &str = include_str!("../assets/incremental/main.rs.txt");
+const MAIN_MULTIPLAYER: &str = include_str!("../assets/multiplayer/main.rs.txt");
 
 const MAIN: &str = r#"//! {title}, made with the max game editor.
 //!
@@ -304,7 +324,7 @@ mod tests {
             title: "My \"Game\"",
             map: "map_1",
             kind: MapKind::D3,
-            incremental: false,
+            game: Game::Plain,
         };
         assert_eq!(check(&project), Ok(()));
         let folder = create(&plan).unwrap();
@@ -322,7 +342,7 @@ mod tests {
         assert!(main.contains("title: \"My 'Game'\".into()"));
         // nothing of the templates is left over
         for text in [&manifest, &main] {
-            for mark in ["{package}", "{engine}", "{physics}", "{plugins}", "{camera}", "{saves}"] {
+            for mark in ["{package}", "{engine}", "{physics}", "{plugins}", "{camera}", "{crates}"] {
                 assert!(!text.contains(mark), "{mark}");
             }
         }
@@ -346,7 +366,7 @@ mod tests {
             title: "Jump",
             map: "main",
             kind: MapKind::D2,
-            incremental: false,
+            game: Game::Plain,
         })
         .unwrap();
         let manifest = fs::read_to_string(folder.join("Cargo.toml")).unwrap();
@@ -356,6 +376,38 @@ mod tests {
         assert_eq!(package(Path::new("/x/incremental")), "incremental_game");
         let main = fs::read_to_string(folder.join("src/main.rs")).unwrap();
         assert!(main.contains("use avian2d::prelude::*;") && main.contains("Camera2d"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_game_for_several_players_knows_its_server() {
+        let dir = scratch("net");
+        let project = dir.join("arena");
+        fs::create_dir_all(&project).unwrap();
+        let folder = create(&Plan {
+            project: &project,
+            title: "Arena",
+            map: "main",
+            kind: MapKind::D3,
+            game: Game::Multiplayer,
+        })
+        .unwrap();
+        let manifest = fs::read_to_string(folder.join("Cargo.toml")).unwrap();
+        assert!(manifest.contains("/mge_net\""));
+        let main = fs::read_to_string(folder.join("src/main.rs")).unwrap();
+        assert!(main.contains("const GAME: &str = \"arena\";"));
+        for text in [&manifest, &main] {
+            for mark in ["{package}", "{engine}", "{physics}", "{plugins}", "{crates}", "{map}"] {
+                assert!(!text.contains(mark), "{mark}");
+            }
+        }
+        let config = game_config::of(&project).unwrap();
+        let server = (config.package.targets.iter())
+            .find(|target| target.kind == game_config::TargetKind::Server)
+            .unwrap();
+        assert!(server.enabled && !server.for_players());
+        assert_eq!(server.command, "cargo build --release --no-default-features");
+        assert_eq!(server.binary, "target/release/arena");
         let _ = fs::remove_dir_all(&dir);
     }
 }

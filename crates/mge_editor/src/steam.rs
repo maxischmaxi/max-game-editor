@@ -218,7 +218,7 @@ pub fn steam_targets(config: &mut BuildConfig, crate_folder: &Path) -> std::io::
     let package = config.name.clone();
     for target in &mut config.targets {
         let parts = crate::game_config::split(&target.command);
-        if wants_steam(&parts) || target.kind == crate::game_config::TargetKind::Web {
+        if wants_steam(&parts) || !target.for_players() {
             continue;
         }
         let cargo = parts.first().is_some_and(|tool| tool == "cargo");
@@ -240,7 +240,7 @@ pub fn steam_targets(config: &mut BuildConfig, crate_folder: &Path) -> std::io::
 /// What `steamcmd` uploads: the builds of the enabled targets that have a depot.
 pub fn vdf(config: &BuildConfig, steam: &SteamConfig) -> String {
     let depots: String = (config.targets.iter())
-        .filter(|target| target.enabled && target.kind != crate::game_config::TargetKind::Web)
+        .filter(|target| target.enabled && target.for_players())
         .filter_map(|target| {
             let depot = if windows(target) {
                 steam.depot_windows

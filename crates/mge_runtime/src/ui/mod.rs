@@ -19,6 +19,7 @@
 //! the new value and writes it back to [`UiValues`].
 
 mod bind;
+mod fields;
 mod fonts;
 mod motion;
 mod navigate;
@@ -87,17 +88,25 @@ impl Plugin for InterfacePlugin {
             .add_observer(widgets::activate)
             .add_observer(widgets::slide)
             .add_observer(widgets::switch)
+            .add_observer(fields::written)
+            .add_observer(fields::open)
             .add_observer(screens::forget)
             .add_systems(PreUpdate, (spawn::collect, fonts::collect))
             .add_systems(
                 PreUpdate,
-                (navigate::cover, navigate::navigate, navigate::shortcuts)
+                (
+                    navigate::cover,
+                    // keys are letters while a field is written into
+                    (navigate::navigate, navigate::shortcuts)
+                        .chain()
+                        .run_if(not(fields::writing)),
+                )
                     .chain()
                     .after(crate::input::update),
             )
             .add_systems(
                 Update,
-                (widgets::repeat, widgets::flash, screens::block).chain(),
+                (widgets::repeat, widgets::flash, screens::block, fields::submit).chain(),
             )
             .add_systems(
                 PostUpdate,
@@ -114,7 +123,7 @@ impl Plugin for InterfacePlugin {
                         bind::flags,
                         bind::bars,
                         (bind::images, widgets::colors).chain(),
-                        widgets::follow,
+                        (widgets::follow, fields::fields, fields::follow, fields::show).chain(),
                         widgets::show,
                         widgets::glyphs,
                         widgets::sheet_frames,

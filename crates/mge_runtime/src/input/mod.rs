@@ -458,12 +458,13 @@ impl Actions {
         }
     }
 
-    /// The context on top.
     /// While covered the context is [`MENU`], whatever was pushed.
+    #[cfg(feature = "ui")]
     pub(crate) fn cover(&mut self, covered: bool) {
         self.covered = covered;
     }
 
+    /// The context on top.
     pub fn context(&self) -> &str {
         if self.covered {
             return MENU;

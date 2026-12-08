@@ -2,7 +2,7 @@
 //! by the runtime, so the editor shows exactly what a game gets.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     time::{Duration, Instant},
 };
 
@@ -72,6 +72,7 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 pick,
+                hide,
                 paint,
                 update_palette,
                 drive_clock,
@@ -600,17 +601,30 @@ pub(crate) fn pick(
     sprites: Query<(Entity, &GlobalTransform, &Sprite)>,
     images: Res<Assets<Image>>,
     globals: Query<&GlobalTransform>,
-    paths: Query<(&MgeEntity, &mge_runtime::spline::Path, &GlobalTransform)>,
+    // one parameter, a system takes sixteen
+    (paths, boxes): (
+        Query<(&MgeEntity, &mge_runtime::spline::Path, &GlobalTransform)>,
+        Query<(Entity, &GlobalTransform, &bevy::camera::primitives::Aabb)>,
+    ),
     mut ray_cast: MeshRayCast,
     mut pressed_at: Local<Option<Vec2>>,
 ) {
     if editor.painting() || editor.terraforming() || editor.staging() || editor.editing_path() {
         *pressed_at = None;
+        editor.box_select = None;
         return;
     }
     let Some(cursor) = window.cursor_position() else {
         return;
     };
+    // a drag from a free spot spans a rectangle
+    let dragged = pressed_at.filter(|start| start.distance(cursor) > CLICK_SLOP);
+    let spans = dragged.filter(|_| mouse.pressed(MouseButton::Left));
+    let scale = window.scale_factor();
+    let shown = spans.map(|start| (start * scale, cursor * scale));
+    if editor.box_select != shown {
+        editor.box_select = shown;
+    }
     if mouse.just_pressed(MouseButton::Left) {
         // with alt the click tries a way over the navigation mesh
         let probing = editor.nav.show && keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
@@ -623,10 +637,54 @@ pub(crate) fn pick(
     let Some(start) = pressed_at.take() else {
         return;
     };
+    let (camera, camera_transform) = *camera;
+    let adding = keys.any_pressed([
+        KeyCode::ShiftLeft,
+        KeyCode::ShiftRight,
+        KeyCode::ControlLeft,
+        KeyCode::ControlRight,
+    ]);
+    let untouchable = editor.untouchable();
+    // the document entity something in the viewport belongs to
+    let owner = |entity: Entity| {
+        std::iter::once(entity)
+            .chain(parents.iter_ancestors(entity))
+            .find_map(|entity| {
+                let id = entities.get(entity).ok()?.id;
+                (index.0.get(&id) == Some(&entity)).then_some(id)
+            })
+    };
     if start.distance(cursor) > CLICK_SLOP {
+        let rect = Rect::from_corners(start, cursor);
+        let inside = |place: Vec3| {
+            (camera.world_to_viewport(camera_transform, place)).is_ok_and(|at| rect.contains(at))
+        };
+        // an entity is in the rectangle with its place or with the middle of
+        // one of its meshes
+        let places = (index.0.iter())
+            .filter(|(_, live)| globals.get(**live).is_ok_and(|at| inside(at.translation())))
+            .map(|(id, _)| *id);
+        let meshes = boxes
+            .iter()
+            .filter(|(entity, at, aabb)| {
+                !overlay.contains(*entity) && inside(at.transform_point(aabb.center.into()))
+            })
+            .filter_map(|(entity, ..)| owner(entity));
+        let mut ids: BTreeSet<EntityId> = places
+            .chain(meshes)
+            .filter(|id| !untouchable.contains(id))
+            .collect();
+        let main = ids.iter().next_back().copied();
+        if adding {
+            ids.extend(editor.chosen());
+        }
+        let main = main.or(editor.selection).filter(|main| ids.contains(main));
+        match main {
+            Some(main) => editor.select_all(ids, Some(main)),
+            None => editor.select(None),
+        }
         return;
     }
-    let (camera, camera_transform) = *camera;
     let Ok(ray) = camera.viewport_to_world(camera_transform, cursor) else {
         return;
     };
@@ -675,8 +733,13 @@ pub(crate) fn pick(
             let inside = local.x.abs() <= size.x / 2.0 && local.y.abs() <= size.y / 2.0;
             inside.then_some((entity, distance))
         })
+        .filter(|(entity, _)| owner(*entity).is_none_or(|id| !untouchable.contains(&id)))
         .min_by(|a, b| a.1.total_cmp(&b.1));
-    let solid = |entity: Entity| !overlay.contains(entity);
+    // the ray goes through what is hidden or locked
+    let free = |entity: Entity| {
+        untouchable.is_empty() || owner(entity).is_none_or(|id| !untouchable.contains(&id))
+    };
+    let solid = |entity: Entity| !overlay.contains(entity) && free(entity);
     let hit = sprite.or_else(|| {
         ray_cast
             .cast_ray(ray, &MeshRayCastSettings::default().with_filter(&solid))
@@ -684,24 +747,20 @@ pub(crate) fn pick(
             .map(|(entity, hit)| (*entity, hit.distance))
     });
     // walk up to the document entity the hit mesh belongs to
-    let picked = hit.and_then(|(hit, distance)| {
-        std::iter::once(hit)
-            .chain(parents.iter_ancestors(hit))
-            .find_map(|entity| {
-                let id = entities.get(entity).ok()?.id;
-                (index.0.get(&id) == Some(&entity)).then_some((id, distance))
-            })
-    });
+    let picked = hit.and_then(|(hit, distance)| Some((owner(hit)?, distance)));
     // lights, cameras and markers have no mesh, their marks are clicked
     let marks = editor.map().def.entities.iter().filter_map(|entity| {
         let (mark, _) = mark_of(entity)?;
+        if untouchable.contains(&entity.id) {
+            return None;
+        }
         let transform = globals.get(*index.0.get(&entity.id)?).ok()?;
         Some((entity.id, mark_hit(ray, mark, transform)?))
     });
     // a path is only its line
     let lines = paths.iter().filter_map(|(entity, path, place)| {
         let hit = crate::path_edit::line_hit(ray, camera, camera_transform, path, place)?;
-        Some((entity.id, hit.0))
+        (!untouchable.contains(&entity.id)).then_some((entity.id, hit.0))
     });
     let mark = marks.chain(lines).min_by(|a, b| a.1.total_cmp(&b.1));
     let nearest = match (picked, mark) {
@@ -709,7 +768,36 @@ pub(crate) fn pick(
         (None, mark) => mark,
         (picked, _) => picked,
     };
-    editor.select(nearest.map(|(id, _)| id));
+    match nearest {
+        // with shift or control the click adds to the selection or takes from it
+        Some((id, _)) if adding => editor.toggle_selected(id),
+        Some((id, _)) => editor.select(Some(id)),
+        None if adding => {}
+        None => editor.select(None),
+    }
+}
+
+/// Takes what the hierarchy hides out of the viewport. The entities stay in
+/// the map and in the game.
+fn hide(
+    editor: Res<Editor>,
+    index: Res<LiveIndex>,
+    mut applied: Local<HashSet<EntityId>>,
+    mut commands: Commands,
+) {
+    let hidden = &editor.outline.hidden;
+    // what was spawned again is shown again
+    if *applied == *hidden && !index.is_changed() {
+        return;
+    }
+    let live = |id: &EntityId| index.0.get(id).copied();
+    for entity in applied.difference(hidden).filter_map(live) {
+        commands.entity(entity).try_insert(Visibility::Inherited);
+    }
+    for entity in hidden.iter().filter_map(live) {
+        commands.entity(entity).try_insert(Visibility::Hidden);
+    }
+    *applied = hidden.clone();
 }
 
 /// What stands in the viewport for an entity without anything to see.
@@ -807,8 +895,12 @@ fn draw_markers(
     let accent = Color::srgb_u8(r, g, b);
     let (camera, camera_transform) = *camera;
     let eye = camera_transform.translation();
+    let unseen = editor.unseen();
     for (at, mark, color) in &marked.1 {
         let (entity, mark, mut color) = (&map.def.entities[*at], *mark, *color);
+        if unseen.contains(&entity.id) {
+            continue;
+        }
         let Some(transform) = index
             .0
             .get(&entity.id)

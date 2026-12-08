@@ -259,6 +259,7 @@ pub mod input;
 pub mod interact;
 pub mod audio;
 pub mod particles;
+pub mod server;
 pub mod stats;
 pub mod tables;
 pub mod text;
@@ -393,6 +394,7 @@ pub mod prelude {
         UiValuesOverride, UiWorldCamera, handle_rebind_actions, publish_bindings,
     };
     pub use crate::launch::{Launch, LaunchError, LaunchFailed, LaunchPlugin, Manifest};
+    pub use crate::server::HeadlessPlugins;
     #[cfg(feature = "window")]
     pub use crate::window::WindowIconPlugin;
     pub use crate::num::{Big, Growth, ModOp, Modifier, Total};

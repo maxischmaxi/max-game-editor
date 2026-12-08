@@ -134,6 +134,11 @@ impl StateLook {
         }
     }
 
+    /// Changes what shows while nothing happens to the node.
+    pub fn rest(&mut self, normal: Paint) {
+        self.normal = normal;
+    }
+
     /// The scale of the state that shows.
     pub fn scale(&self) -> f32 {
         let state = match self.shown {

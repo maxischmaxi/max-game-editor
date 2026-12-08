@@ -245,8 +245,11 @@ impl Audio<'_, '_> {
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<AudioSettings>()
         .init_resource::<AudioSourcesEnabled>();
+    // a server has nobody who listens, and often no sound card
     #[cfg(feature = "audio")]
-    app.add_plugins(backend::AudioPlugin);
+    if !crate::server::wanted() {
+        app.add_plugins(backend::AudioPlugin);
+    }
 }
 
 #[cfg(test)]

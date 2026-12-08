@@ -22,7 +22,7 @@ pub const OPS: &[OpSpec] = &[
         title: "Create a project",
         description: "Writes a new project from a template into a folder that is missing or \
                   empty. Templates: blank_3d, blank_2d, primitives_3d, sample_2d, \
-                  terrain_island, physics_playground, greybox, top_down_2d, incremental. \
+                  terrain_island, physics_playground, greybox, top_down_2d, incremental, multiplayer. \
                   With `game` a crate for the game is written next to it. The project is \
                   not opened: name it as the project of the next call.",
         input_schema: || {

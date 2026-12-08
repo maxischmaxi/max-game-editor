@@ -72,6 +72,9 @@ pub struct Editor {
     pub selection: Option<EntityId>,
     /// Entities picked along with the selection, only valid while it is one of them.
     pub picked: BTreeSet<EntityId>,
+    /// The rectangle dragged in the viewport to select what is in it, in
+    /// points of the window.
+    pub box_select: Option<(Vec2, Vec2)>,
     pub outline: Outline,
     pub sync: Sync,
     /// Entities the preview patches in place on `Sync::Entities`.
@@ -531,6 +534,7 @@ impl Editor {
             palette: None,
             selection: None,
             picked: BTreeSet::new(),
+            box_select: None,
             outline: Outline::default(),
             sync: Sync::Rebuild,
             patched: Vec::new(),
@@ -705,6 +709,7 @@ impl Editor {
             self.leave_prefab();
             self.active_map = index;
             self.selection = None;
+            self.forget_hidden();
             self.sync = Sync::Rebuild;
         }
     }
@@ -896,6 +901,7 @@ impl Editor {
             self.leave_prefab();
             self.active_prefab = Some(index);
             self.selection = None;
+            self.forget_hidden();
             self.selected_material = None;
             self.selected_cue = None;
             self.sync = Sync::Rebuild;
@@ -1924,6 +1930,22 @@ impl Editor {
     }
 
     /// Picks several entities, `main` is the one the inspector shows.
+    /// Adds an entity to the selection, or takes it out when it is in it.
+    pub fn toggle_selected(&mut self, id: EntityId) {
+        let mut ids = self.chosen();
+        match ids.iter().position(|other| *other == id) {
+            Some(at) => {
+                ids.remove(at);
+                let main = ids.last().copied();
+                self.select_all(ids, main);
+            }
+            None => {
+                ids.push(id);
+                self.select_all(ids, Some(id));
+            }
+        }
+    }
+
     pub fn select_all(&mut self, ids: impl IntoIterator<Item = EntityId>, main: Option<EntityId>) {
         self.select(main);
         self.picked = ids.into_iter().collect();
@@ -1959,6 +1981,54 @@ impl Editor {
     }
 
     /// Entities with everything below them.
+    /// The entities the viewport does not show: the hidden ones and what is
+    /// below them.
+    pub fn unseen(&self) -> HashSet<EntityId> {
+        self.below(&self.outline.hidden, None)
+    }
+
+    /// The entities the viewport does not pick: hidden or locked.
+    pub fn untouchable(&self) -> HashSet<EntityId> {
+        self.below(&self.outline.hidden, Some(&self.outline.locked))
+    }
+
+    fn below(&self, one: &HashSet<EntityId>, other: Option<&HashSet<EntityId>>) -> HashSet<EntityId> {
+        let ids: Vec<EntityId> = (one.iter())
+            .chain(other.into_iter().flatten())
+            .copied()
+            .collect();
+        match ids.is_empty() {
+            true => HashSet::new(),
+            false => self.subtrees(&ids),
+        }
+    }
+
+    /// Hides entities in the viewport or shows them again.
+    pub fn set_hidden(&mut self, ids: &[EntityId], hidden: bool) {
+        for id in ids {
+            match hidden {
+                true => self.outline.hidden.insert(*id),
+                false => self.outline.hidden.remove(id),
+            };
+        }
+    }
+
+    /// Keeps the viewport from picking entities, or lets it again.
+    pub fn set_locked(&mut self, ids: &[EntityId], locked: bool) {
+        for id in ids {
+            match locked {
+                true => self.outline.locked.insert(*id),
+                false => self.outline.locked.remove(id),
+            };
+        }
+    }
+
+    /// Another map has other entities behind the same ids.
+    fn forget_hidden(&mut self) {
+        self.outline.hidden.clear();
+        self.outline.locked.clear();
+    }
+
     pub fn subtrees(&self, ids: &[EntityId]) -> HashSet<EntityId> {
         let mut all = HashSet::new();
         for id in ids {
@@ -2123,6 +2193,11 @@ pub struct Outline {
     /// Selection the tab showed last, a new one is scrolled to.
     pub seen: Option<EntityId>,
     pub focus_search: bool,
+    /// Entities the viewport leaves out, with what is below them. Only the
+    /// editor does: the game shows them.
+    pub hidden: HashSet<EntityId>,
+    /// Entities the viewport does not pick, with what is below them.
+    pub locked: HashSet<EntityId>,
 }
 
 /// Where an entity is in the map, from its transform and those above it.
@@ -2241,6 +2316,23 @@ mod tests {
         }));
         editor.set_entity(def, false);
         (editor, root, lamp, switch)
+    }
+
+    #[test]
+    fn what_is_hidden_or_locked_takes_what_is_below_it_along() {
+        let (mut editor, root, lamp, switch) = wired("hidden");
+        let shade = editor.add_entity("shade", Some(lamp), Vec::new());
+        assert!(editor.unseen().is_empty() && editor.untouchable().is_empty());
+
+        editor.set_hidden(&[lamp], true);
+        editor.set_locked(&[switch], true);
+        assert_eq!(editor.unseen(), HashSet::from([lamp, shade]));
+        assert_eq!(editor.untouchable(), HashSet::from([lamp, shade, switch]));
+
+        editor.set_hidden(&[lamp], false);
+        assert!(editor.unseen().is_empty());
+        assert_eq!(editor.untouchable(), HashSet::from([switch]));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// What the copies of the switch point at.

@@ -1,0 +1,283 @@
+//! {title}, a game for several players made with the max game editor.
+//!
+//! The server decides where everybody is. The clients send where their player
+//! wants to go and show what the server tells them:
+//!
+//! - `cargo run` hosts a game and plays in it, as the play button of the editor does
+//! - `cargo run -- --connect 127.0.0.1:5000` joins a game
+//! - `cargo run -- --server` runs a server without a window
+//!
+//! `--port` names another port to host on.
+
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
+use std::path::PathBuf;
+
+use {physics}::prelude::*;
+use bevy::prelude::*;
+use mge_net::prelude::*;
+use mge_runtime::format::CameraDef;
+use mge_runtime::prelude::*;
+use mge_runtime::server::{self, HeadlessPlugins};
+use serde::{Deserialize, Serialize};
+
+/// Servers and clients of another game do not talk to this one.
+const GAME: &str = "{package}";
+/// The map a start without the editor opens.
+const MAP: &str = "{map}";
+/// The prefab every player is.
+const PLAYER: &str = "player";
+const PORT: u16 = 5000;
+const MAX_CLIENTS: usize = 16;
+/// Units a second.
+const SPEED: f32 = 5.0;
+
+/// Where a player wants to go. Its client sends it every frame.
+#[derive(Serialize, Deserialize, Clone, Copy, Default)]
+struct Steer {
+    x: f32,
+    z: f32,
+}
+
+/// What the server last heard from the client of a player.
+#[derive(Component, Default)]
+struct Steering(Vec2);
+
+/// How this process takes part.
+#[derive(Resource, Clone, Copy, PartialEq)]
+enum Role {
+    /// Serves the game and plays in it.
+    Host,
+    /// Serves the game without a window.
+    Server,
+    Client(SocketAddr),
+}
+
+/// What follows `name` on the command line.
+fn argument(name: &str) -> Option<String> {
+    let mut arguments = std::env::args().skip(1);
+    arguments.find(|argument| argument == name)?;
+    arguments.next()
+}
+
+fn role() -> Role {
+    if let Some(server) = argument("--connect") {
+        let found = server.to_socket_addrs().ok().and_then(|mut found| found.next());
+        let Some(addr) = found else {
+            eprintln!("{server} is no server, an address looks like 127.0.0.1:{PORT}");
+            std::process::exit(2);
+        };
+        return Role::Client(addr);
+    }
+    match server::wanted() {
+        true => Role::Server,
+        false => Role::Host,
+    }
+}
+
+fn main() {
+    let role = role();
+    // the project while the game is developed, a build brings its own data
+    let project = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../{project}"));
+    let mut app = App::new();
+    // finds the project before the asset plugin starts
+    app.add_plugins(LaunchPlugin {
+        fallback: cfg!(feature = "dev").then_some(project),
+    });
+    match role {
+        Role::Server => app.add_plugins(HeadlessPlugins::default().set(LaunchPlugin::asset_plugin())),
+        _ => app.add_plugins(
+            {plugins}
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "{title}".into(),
+                        ..default()
+                    }),
+                    ..default()
+                })
+                .set(LaunchPlugin::asset_plugin()),
+        ),
+    };
+    app.add_plugins((
+        // physics runs in fixed steps, drawn in between it would stutter
+        PhysicsPlugins::default().set(PhysicsInterpolationPlugin::interpolate_all()),
+        MgePlugin::default(),
+        NetPlugin {
+            config: NetConfig {
+                game: GAME.into(),
+                // a client opens the maps the server has open
+                follow_maps: true,
+                ..default()
+            },
+        },
+    ))
+    .insert_resource(role)
+    // the same list in the same order on the server and on every client
+    .replicate::<Transform>()
+    .client_message::<Steer>(Delivery::Loose)
+    .add_systems(Startup, setup.run_if(not(resource_exists::<LaunchFailed>)))
+    .add_systems(
+        Update,
+        (players, steered, walk)
+            .chain()
+            .run_if(resource_exists::<NetServer>),
+    );
+    if role != Role::Server {
+        app.add_plugins(WindowIconPlugin::default())
+            .add_systems(Update, (steer, status))
+            .add_observer(use_editor_camera)
+            .add_observer(need_a_camera);
+    }
+    app.run();
+}
+
+fn setup(mut commands: Commands, assets: Res<AssetServer>, launch: Res<Launch>, role: Res<Role>) {
+    let Some(world) = launch.world_path() else {
+        error!("the project folder holds no world, or more than one: set MGE_WORLD");
+        return;
+    };
+    commands.insert_resource(ActiveWorld(assets.load(world)));
+    if let Role::Client(server) = *role {
+        match NetClient::connect(server) {
+            Ok(client) => commands.insert_resource(client),
+            Err(error) => error!("could not reach {server}: {error}"),
+        }
+        return;
+    }
+    let port = argument("--port")
+        .and_then(|port| port.parse().ok())
+        .unwrap_or(PORT);
+    let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
+    let server = match NetServer::listen(addr, addr, MAX_CLIENTS) {
+        Ok(server) => server,
+        Err(error) => {
+            error!("could not serve on the port {port}: {error}");
+            return;
+        }
+    };
+    info!("serving on the port {port}");
+    match *role {
+        Role::Host => {
+            commands.insert_resource(server.with_host());
+            commands.spawn(player(HOST));
+        }
+        _ => commands.insert_resource(server),
+    }
+    commands.spawn_map(launch.map.as_deref().unwrap_or(MAP));
+}
+
+/// A player as the server spawns it, the clients follow with the same prefab.
+fn player(client: u64) -> impl Bundle {
+    // everybody starts somewhere else on a circle
+    let angle = (client % 360) as f32 * 2.4;
+    (
+        NetSpawn::new(PLAYER),
+        NetOwner(client),
+        Steering::default(),
+        // the middle of the capsule, it stands on the ground
+        Transform::from_xyz(angle.cos() * 3.0, 1.0, angle.sin() * 3.0),
+    )
+}
+
+/// Server: a player for everybody who joins, and none for who left.
+fn players(
+    mut joined: MessageReader<ClientJoined>,
+    mut left: MessageReader<ClientLeft>,
+    owned: Query<(Entity, &NetOwner)>,
+    mut commands: Commands,
+) {
+    for joined in joined.read() {
+        info!("the client {} joined", joined.0);
+        commands.spawn(player(joined.0));
+    }
+    for left in left.read() {
+        info!("the client {} left", left.client);
+        for (entity, owner) in &owned {
+            if owner.0 == left.client {
+                commands.entity(entity).despawn();
+            }
+        }
+    }
+}
+
+/// Server: what the clients want.
+fn steered(
+    mut heard: MessageReader<FromClient<Steer>>,
+    mut players: Query<(&NetOwner, &mut Steering)>,
+) {
+    for heard in heard.read() {
+        let wanted = Vec2::new(heard.message.x, heard.message.z);
+        if !wanted.is_finite() {
+            continue;
+        }
+        for (owner, mut steering) in &mut players {
+            if owner.0 == heard.client {
+                // a client says where to, never how fast
+                steering.0 = wanted.clamp_length_max(1.0);
+            }
+        }
+    }
+}
+
+/// Server: moves the players, the clients get the new places.
+fn walk(time: Res<Time>, mut players: Query<(&Steering, &mut Transform)>) {
+    for (steering, mut transform) in &mut players {
+        // who stands still is not sent again
+        if steering.0 == Vec2::ZERO {
+            continue;
+        }
+        let step = steering.0 * SPEED * time.delta_secs();
+        transform.translation += Vec3::new(step.x, 0.0, step.y);
+    }
+}
+
+/// Client: tells the server where the keys point.
+fn steer(keys: Res<ButtonInput<KeyCode>>, mut to_server: MessageWriter<ToServer<Steer>>) {
+    let held = |keys_of: [KeyCode; 2]| keys.any_pressed(keys_of) as u8 as f32;
+    to_server.write(ToServer(Steer {
+        x: held([KeyCode::KeyD, KeyCode::ArrowRight]) - held([KeyCode::KeyA, KeyCode::ArrowLeft]),
+        z: held([KeyCode::KeyS, KeyCode::ArrowDown]) - held([KeyCode::KeyW, KeyCode::ArrowUp]),
+    }));
+}
+
+/// Client: says how far it is with the server.
+fn status(status: Res<NetStatus>) {
+    if status.is_changed() {
+        info!("the server: {:?}", *status);
+    }
+}
+
+/// Turns the camera placed in the editor into a real one.
+fn use_editor_camera(
+    added: On<Add<MgeCamera>>,
+    cameras: Query<&MgeCamera>,
+    mut commands: Commands,
+) {
+    let Ok(camera) = cameras.get(added.entity) else {
+        return;
+    };
+    let projection = match camera.0 {
+        CameraDef::Perspective { fov_y } => Projection::Perspective(PerspectiveProjection {
+            fov: fov_y,
+            ..default()
+        }),
+        CameraDef::Orthographic { height } => Projection::Orthographic(OrthographicProjection {
+            scaling_mode: bevy::camera::ScalingMode::FixedVertical {
+                viewport_height: height,
+            },
+            ..OrthographicProjection::default_3d()
+        }),
+    };
+    commands
+        .entity(added.entity)
+        .insert((Camera3d::default(), projection));
+}
+
+/// A map without a camera still shows something.
+fn need_a_camera(_: On<MapReady>, cameras: Query<(), With<MgeCamera>>, mut commands: Commands) {
+    if cameras.is_empty() {
+        commands.spawn((
+            Camera3d::default(),
+            Transform::from_xyz(8.0, 6.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+    }
+}

@@ -45,6 +45,13 @@ fn button(action: &str, argument: &str) -> UiWidgetDef {
     }
 }
 
+fn tabs(value: &str, action: &str) -> UiWidgetDef {
+    UiWidgetDef::Tabs {
+        value: value.into(),
+        action: action.into(),
+    }
+}
+
 const RED: Rgba = Rgba([1.0, 0.0, 0.0, 1.0]);
 
 fn hud() -> UiDef {
@@ -79,6 +86,18 @@ fn hud() -> UiDef {
         frame: String::new(),
         value: "icon".into(),
     };
+    let mut field = node(
+        38,
+        Some(1),
+        UiWidgetDef::Input {
+            value: "name".into(),
+            placeholder: "your name".into(),
+            max: 12,
+            action: "typed".into(),
+            submit: "named".into(),
+        },
+    );
+    field.enabled_if = "can".into();
     UiDef {
         theme: Some(AssetRef::new("ui/theme.ui.ron")),
         nodes: vec![
@@ -94,6 +113,15 @@ fn hud() -> UiDef {
             tinted,
             popping,
             node(13, Some(1), icon),
+            node(30, Some(1), tabs("", "tab")),
+            node(31, Some(30), UiWidgetDef::Panel),
+            node(32, Some(30), UiWidgetDef::Panel),
+            node(33, Some(32), text("inside")),
+            node(34, Some(1), tabs("page", "")),
+            node(35, Some(34), UiWidgetDef::Panel),
+            node(36, Some(34), UiWidgetDef::Panel),
+            node(37, Some(34), UiWidgetDef::Panel),
+            field,
             node(9, Some(1), text("plain")),
         ],
         ..Default::default()
@@ -290,7 +318,7 @@ fn nodes_are_spawned_in_order() {
     let ids: Vec<u32> = (children.iter())
         .map(|child| app.world().get::<UiNode>(child).unwrap().id)
         .collect();
-    assert_eq!(ids, [2, 3, 4, 6, 10, 11, 12, 13, 9]);
+    assert_eq!(ids, [2, 3, 4, 6, 10, 11, 12, 13, 30, 34, 38, 9]);
     assert_eq!(app.world().get::<Name>(root).unwrap().as_str(), "node 1");
     assert_eq!(shown(&mut app, 9), "plain");
 }
@@ -668,4 +696,103 @@ fn a_change_pops_the_node() {
     set(&mut app, "money", 3.0);
     app.update();
     assert_eq!(scale(&app), 1.0);
+}
+
+/// The buttons of tabs and the nodes that hold their children.
+fn tab_parts(app: &mut App, id: u32) -> (Vec<Entity>, Vec<Entity>) {
+    let tabs = find(app, id).unwrap();
+    let below: Vec<Entity> = app.world().get::<Children>(tabs).unwrap().iter().collect();
+    let buttons = app.world().get::<Children>(below[0]).unwrap().iter().collect();
+    (buttons, below[1..].to_vec())
+}
+
+fn displayed(app: &App, entities: &[Entity]) -> Vec<bool> {
+    (entities.iter())
+        .map(|entity| app.world().get::<Node>(*entity).unwrap().display != Display::None)
+        .collect()
+}
+
+#[test]
+fn tabs_show_the_child_of_the_pressed_button() {
+    let mut app = app("tabs");
+    let (buttons, pages) = tab_parts(&mut app, 30);
+    assert_eq!((buttons.len(), pages.len()), (2, 2));
+    assert_eq!(displayed(&app, &pages), [true, false]);
+    // the buttons are named after the children
+    let label = app.world().get::<Children>(buttons[1]).unwrap()[0];
+    assert_eq!(app.world().get::<Text>(label).unwrap().0, "node 32");
+    // and the children are in the nodes that are shown and hidden
+    let inside = find(&mut app, 33).unwrap();
+    let child = find(&mut app, 32).unwrap();
+    assert_eq!(app.world().get::<ChildOf>(child).unwrap().parent(), pages[1]);
+    assert_eq!(app.world().get::<ChildOf>(inside).unwrap().parent(), child);
+
+    app.world_mut().resource_mut::<Sent>().0.clear();
+    press(&mut app, buttons[1]);
+    app.update();
+    assert_eq!(displayed(&app, &pages), [false, true]);
+    let sent = app.world().resource::<Sent>().0.clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].name, "tab");
+    assert_eq!(sent[0].argument, "node 32");
+    assert_eq!(sent[0].value, 1.0);
+    // the active button is painted, the other is not
+    let back = |app: &App, entity: Entity| app.world().get::<BackgroundColor>(entity).unwrap().0;
+    assert_ne!(back(&app, buttons[1]), Color::NONE);
+    assert_eq!(back(&app, buttons[0]), Color::NONE);
+}
+
+#[test]
+fn tabs_follow_their_value() {
+    let mut app = app("tabs_value");
+    let (buttons, pages) = tab_parts(&mut app, 34);
+    assert_eq!(displayed(&app, &pages), [true, false, false]);
+    set(&mut app, "page", 2.0);
+    app.update();
+    assert_eq!(displayed(&app, &pages), [false, false, true]);
+    // a press alone changes nothing, the game decides
+    press(&mut app, buttons[0]);
+    app.update();
+    assert_eq!(displayed(&app, &pages), [false, false, true]);
+    // what is past the last child is the last child
+    set(&mut app, "page", 9.0);
+    app.update();
+    assert_eq!(displayed(&app, &pages), [false, false, true]);
+    set(&mut app, "page", 1.0);
+    app.update();
+    assert_eq!(displayed(&app, &pages), [false, true, false]);
+}
+
+#[test]
+fn a_field_takes_the_text_of_its_value() {
+    use bevy::text::{EditableText, TextEdit, TextReadWriteMode};
+    let mut app = app("field");
+    let holder = find(&mut app, 38).unwrap();
+    let mut fields = app.world_mut().query_filtered::<Entity, With<EditableText>>();
+    let field = fields.single(app.world()).unwrap();
+    assert_eq!(app.world().get::<ChildOf>(field).unwrap().parent(), holder);
+    assert_eq!(app.world().get::<EditableText>(field).unwrap().max_characters, Some(12));
+    // what stands in it while it is empty
+    let hints: Vec<Entity> = (app.world().get::<Children>(holder).unwrap().iter())
+        .filter(|child| *child != field)
+        .collect();
+    assert_eq!(app.world().get::<Text>(hints[0]).unwrap().0, "your name");
+    assert_eq!(displayed(&app, &hints), [true]);
+
+    set(&mut app, "name", "Ada");
+    app.update();
+    let text = app.world().get::<EditableText>(field).unwrap();
+    assert!(
+        matches!(text.pending_edits.last(), Some(TextEdit::Insert(text)) if text.as_str() == "Ada")
+    );
+    assert_eq!(displayed(&app, &hints), [false]);
+
+    // a field in a node that is disabled can only be read
+    set(&mut app, "can", false);
+    app.update();
+    let mode = |app: &App| *app.world().get::<TextReadWriteMode>(field).unwrap();
+    assert_eq!(mode(&app), TextReadWriteMode::ReadOnly);
+    set(&mut app, "can", true);
+    app.update();
+    assert_eq!(mode(&app), TextReadWriteMode::Editable);
 }

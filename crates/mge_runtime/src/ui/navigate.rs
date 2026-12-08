@@ -14,7 +14,9 @@ use super::UiAction;
 use super::screens::{Shown, Ui};
 use super::spawn::{MgeUi, UiNode, UiRoot};
 use super::values::{UiItem, UiValues};
+use super::fields::{BoundInput, UiTab};
 use super::widgets::{BoundSlider, BoundToggle, UiButton, UiFlash, UiFocused};
+use bevy::input_focus::InputFocus;
 use crate::input::{ActionKind, Actions, Bindings, Device, Rebind, UI_ACCEPT, UI_BACK, UI_MOVE};
 
 /// Name of the list [`publish_bindings`] fills.
@@ -134,10 +136,17 @@ pub(crate) fn nearest(from: Rect, direction: IVec2, rects: &[Rect]) -> Option<us
 }
 
 /// Screens cover the game: its actions are up while one is shown.
-pub(crate) fn cover(shown: Res<Shown>, mut actions: ResMut<Actions>) {
+pub(crate) fn cover(
+    shown: Res<Shown>,
+    mut actions: ResMut<Actions>,
+    focus: Option<Res<InputFocus>>,
+    inputs: Query<(), With<BoundInput>>,
+) {
+    // so are they while the player writes: keys are letters then
+    let writing = (focus.and_then(|focus| focus.get())).is_some_and(|field| inputs.contains(field));
     actions
         .bypass_change_detection()
-        .cover(shown.top().is_some());
+        .cover(shown.top().is_some() || writing);
 }
 
 type Focusable = (
@@ -157,7 +166,7 @@ pub(crate) fn navigate(
     mut actions: ResMut<Actions>,
     navigation: Res<UiNavigation>,
     time: Res<Time>,
-    nodes: Query<Focusable, Or<(With<UiButton>, With<BoundSlider>, With<BoundToggle>)>>,
+    nodes: Query<Focusable, Or<(With<UiButton>, With<BoundSlider>, With<BoundToggle>, With<UiTab>)>>,
     sliders: Query<(&SliderValue, &SliderRange, Option<&SliderStep>)>,
     checked: Query<Has<Checked>>,
     roots: Query<&UiRoot>,

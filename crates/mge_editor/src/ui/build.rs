@@ -341,10 +341,14 @@ fn targets(
                     theme::text_field(ui, &mut target.binary, "target/release/game", 460.0);
                     ui.end_row();
                     ui.label("Kind")
-                        .on_hover_text("A page is bound with wasm-bindgen and gets an index.html.");
+                        .on_hover_text(
+                            "A page is bound with wasm-bindgen and gets an index.html. A server \
+                             gets a script that starts the program without a window.",
+                        );
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut target.kind, TargetKind::Native, "Program");
                         ui.radio_value(&mut target.kind, TargetKind::Web, "Web page");
+                        ui.radio_value(&mut target.kind, TargetKind::Server, "Server");
                     });
                     ui.end_row();
                 });

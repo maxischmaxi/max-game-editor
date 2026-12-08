@@ -594,6 +594,34 @@ pub enum UiWidgetDef {
         #[serde(default)]
         action: String,
     },
+    /// A line of text the player writes. It shows the text value named by
+    /// `value` when there is one, and sends `action` with what was written as
+    /// the argument on every change, `submit` when Enter is pressed.
+    Input {
+        #[serde(default)]
+        value: String,
+        /// Shown while nothing is written.
+        #[serde(default)]
+        placeholder: String,
+        /// Characters at most, 0 for as many as fit.
+        #[serde(default)]
+        max: u32,
+        #[serde(default)]
+        action: String,
+        #[serde(default)]
+        submit: String,
+    },
+    /// Shows one of its children at a time, under a row with a button for
+    /// each that carries the child's name. The number value named by `value`
+    /// picks the child when there is one, and `action` is sent with the
+    /// position as the value and the name as the argument when a button is
+    /// pressed. The buttons take the styles `tab` and `tab_active`.
+    Tabs {
+        #[serde(default)]
+        value: String,
+        #[serde(default)]
+        action: String,
+    },
     /// Shows another interface inside this node.
     Instance {
         ui: AssetRef,
@@ -807,6 +835,13 @@ impl UiDef {
                     bind(&mut own, value, UiUsage::Number)
                 }
                 UiWidgetDef::Toggle { value, .. } => bind(&mut own, value, UiUsage::Flag),
+                UiWidgetDef::Tabs { value, .. } => bind(&mut own, value, UiUsage::Number),
+                UiWidgetDef::Input {
+                    value, placeholder, ..
+                } => {
+                    bind(&mut own, value, UiUsage::Text(ValueFormat::default()));
+                    template(placeholder, &mut own);
+                }
                 UiWidgetDef::Image { value, .. } => bind(&mut own, value, UiUsage::Image),
                 UiWidgetDef::List { items } => repeats = items,
                 _ => {}

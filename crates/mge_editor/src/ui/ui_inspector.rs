@@ -817,6 +817,44 @@ fn widget(ui: &mut egui::Ui, widget: &mut UiWidgetDef, own: &str, options: &Opti
                     text(ui, action, "mute");
                 });
             }
+            UiWidgetDef::Input {
+                value,
+                placeholder,
+                max,
+                action,
+                submit,
+            } => {
+                row(ui, "value", |ui| {
+                    text(ui, value, "code");
+                    ui.response()
+                        .on_hover_text("a text value the field shows, empty keeps what was written");
+                });
+                row(ui, "placeholder", |ui| {
+                    text(ui, placeholder, "paste a save here");
+                });
+                row(ui, "characters", |ui| {
+                    ui.add(egui::DragValue::new(max).speed(1.0).range(0..=100_000));
+                    ui.response().on_hover_text("at most, 0 for no limit");
+                });
+                row(ui, "action", |ui| {
+                    text(ui, action, "code_changed");
+                    ui.response()
+                        .on_hover_text("sent on every change, the argument is the text");
+                });
+                row(ui, "on enter", |ui| {
+                    text(ui, submit, "import_save");
+                });
+            }
+            UiWidgetDef::Tabs { value, action } => {
+                row(ui, "value", |ui| {
+                    text(ui, value, "page");
+                    ui.response()
+                        .on_hover_text("a number value that picks the child, empty lets the player pick");
+                });
+                row(ui, "action", |ui| {
+                    text(ui, action, "open_page");
+                });
+            }
             UiWidgetDef::Instance { ui: other } => {
                 let others: Vec<&str> = (options.interfaces.iter())
                     .map(String::as_str)
@@ -936,7 +974,10 @@ fn node(
     layout(ui, &mut node.layout, leaf);
     let states = matches!(
         node.widget,
-        UiWidgetDef::Button { .. } | UiWidgetDef::Slider { .. } | UiWidgetDef::Toggle { .. }
+        UiWidgetDef::Button { .. }
+            | UiWidgetDef::Slider { .. }
+            | UiWidgetDef::Toggle { .. }
+            | UiWidgetDef::Input { .. }
     );
     look(ui, def, theme, &mut node.look, "", states, options);
     theme::section(ui, "Behaviour");

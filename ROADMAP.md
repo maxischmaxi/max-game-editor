@@ -72,13 +72,15 @@ working graphics driver.
 Game:
 
 - [ ] upgrades, autobuyers, a second prestige layer, workers and buildings in the world
-- [ ] new widgets: text input (save import and export), tabs
+- [x] new widgets: text input (save import and export), tabs; typing into a field was not seen in a window yet
 
 Engine:
 
-- [ ] new crate `mge_net`: server authoritative, replication of components by the stable entity ids; a spike of the existing Bevy netcode crates first
-- [ ] headless dedicated server as a build target
-- [ ] editor: box select, hide and lock in the hierarchy
+- [x] new crate `mge_net`: server authoritative, replication of components by the stable entity ids, over plain `renet`; lightyear and bevy_replicon were looked at and left, the map entities exist on both sides already
+- [ ] open: no transport for a page, entities inside prefab instances have no id of their own on the wire, a join carries every value
+- [x] headless dedicated server as a build target: the game itself with `--server`, the multiplayer template shows it
+- [x] editor: box select, hide and lock in the hierarchy; both live in the session and not in the map
+- [ ] open: dragging the rectangle was not tried by hand
 
 Accepted when two clients and a server show the same map and moving entities.
 

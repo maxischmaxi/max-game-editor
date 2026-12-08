@@ -12,6 +12,7 @@ use mge_runtime::terrain::{
     Brush, BrushEdit, GenerateSettings, Landscape, Rng, TerrainField, brush, generate::generate,
 };
 
+use crate::game_crate::Game;
 use crate::project::{EFFECT_EXTENSION, Project, WORLD_EXTENSION};
 use crate::vfx_edit::{STARTERS, starter};
 
@@ -45,10 +46,11 @@ pub enum Template {
     Greybox,
     TopDown2d,
     Incremental,
+    Multiplayer,
 }
 
 impl Template {
-    pub const ALL: [Template; 9] = [
+    pub const ALL: [Template; 10] = [
         Template::Blank3d,
         Template::Blank2d,
         Template::Primitives3d,
@@ -58,6 +60,7 @@ impl Template {
         Template::Greybox,
         Template::TopDown2d,
         Template::Incremental,
+        Template::Multiplayer,
     ];
 
     pub fn label(self) -> &'static str {
@@ -71,6 +74,7 @@ impl Template {
             Template::Greybox => "First Person Greybox",
             Template::TopDown2d => "Top Down 2D",
             Template::Incremental => "Incremental",
+            Template::Multiplayer => "Multiplayer",
         }
     }
 
@@ -86,6 +90,9 @@ impl Template {
             Template::TopDown2d => "A walled room seen from above, without gravity.",
             Template::Incremental => {
                 "An idle game: a table of generators, a hud, texts in two languages, saves."
+            }
+            Template::Multiplayer => {
+                "A server and its clients: everybody walks a player around the same map."
             }
         }
     }
@@ -109,6 +116,7 @@ impl Template {
             Template::Greybox => "greybox",
             Template::TopDown2d => "top_down_2d",
             Template::Incremental => "incremental",
+            Template::Multiplayer => "multiplayer",
         }
     }
 
@@ -126,6 +134,7 @@ impl Template {
             Template::Greybox => include_bytes!("../assets/templates/greybox.png"),
             Template::TopDown2d => include_bytes!("../assets/templates/top_down_2d.png"),
             Template::Incremental => include_bytes!("../assets/templates/incremental.png"),
+            Template::Multiplayer => include_bytes!("../assets/templates/multiplayer.png"),
         }
     }
 }
@@ -184,6 +193,10 @@ pub fn create(template: Template, root: &Path) -> Result {
         }
         Template::Blank2d => pack.map("main", map(MapKind::D2, Scene::default(), None)),
         Template::Primitives3d | Template::Incremental => primitives(&mut pack),
+        Template::Multiplayer => {
+            primitives(&mut pack);
+            player(&mut pack);
+        }
         Template::Sample2d => platformer(&mut pack),
         Template::TerrainIsland => island(&mut pack),
         Template::PhysicsPlayground => playground(&mut pack),
@@ -236,7 +249,11 @@ pub fn add_game(template: Template, root: &Path, title: &str) -> Result {
         title,
         map: &map.name,
         kind: template.kind(),
-        incremental: template == Template::Incremental,
+        game: match template {
+            Template::Incremental => Game::Incremental,
+            Template::Multiplayer => Game::Multiplayer,
+            _ => Game::Plain,
+        },
     })?;
     Ok(())
 }
@@ -504,6 +521,20 @@ fn map(kind: MapKind, scene: Scene, sky: Option<SkyDef>) -> MapDef {
         nav: Default::default(),
         sea: None,
     }
+}
+
+/// What every player of a game over a network is.
+fn player(pack: &mut Pack) {
+    pack.material("player", [0.9, 0.45, 0.1], 0.5, 0.0);
+    let mut body = EntityDef::new(EntityId(1), "player");
+    body.components = vec![mesh(
+        MeshShape::Capsule {
+            radius: 0.5,
+            height: 1.0,
+        },
+        "player",
+    )];
+    pack.prefab("player", body);
 }
 
 fn primitives(pack: &mut Pack) {
@@ -1150,7 +1181,12 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
         let target = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/game_crates"));
-        for template in [Template::Blank3d, Template::Blank2d, Template::Incremental] {
+        for template in [
+            Template::Blank3d,
+            Template::Blank2d,
+            Template::Incremental,
+            Template::Multiplayer,
+        ] {
             let root = base.join(template.slug());
             create(template, &root).unwrap();
             add_game(template, &root, "A Game").unwrap();

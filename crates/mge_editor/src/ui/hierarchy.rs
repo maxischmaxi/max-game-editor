@@ -38,6 +38,10 @@ struct Pass {
     /// Line and place in `order` of each entity that has a row.
     place: Arc<HashMap<EntityId, (usize, usize)>>,
     searching: bool,
+    /// Entities the viewport leaves out, theirs or one above them is hidden.
+    unseen: HashSet<EntityId>,
+    /// Entities the viewport does not pick.
+    untouchable: HashSet<EntityId>,
 }
 
 /// The rows of the tree, kept until something they are made from changes.
@@ -179,6 +183,8 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         order: listing.order.clone(),
         place: listing.place.clone(),
         searching: !fuzzy.is_empty(),
+        unseen: editor.unseen(),
+        untouchable: editor.untouchable(),
     };
     // the tab never holds the focus, so the shortcuts of the editor keep working
     if editor.keyboard_free && pass.rename.is_none() && ui.rect_contains_pointer(full) {
@@ -455,18 +461,7 @@ fn pick(editor: &mut Editor, id: EntityId, toggle: bool, range: bool, order: &[E
         editor.select_all(ids, Some(id));
         editor.outline.anchor = Some(anchor);
     } else if toggle {
-        let mut ids = editor.chosen();
-        match ids.iter().position(|other| *other == id) {
-            Some(at) => {
-                ids.remove(at);
-                let main = ids.last().copied();
-                editor.select_all(ids, main);
-            }
-            None => {
-                ids.push(id);
-                editor.select_all(ids, Some(id));
-            }
-        }
+        editor.toggle_selected(id);
         editor.outline.anchor = Some(id);
     } else {
         editor.select(Some(id));
@@ -691,14 +686,16 @@ fn entry(ui: &mut egui::Ui, editor: &mut Editor, pass: &mut Pass, row: &Row, rec
         hits: &row.hits,
         note: &row.path,
         selected,
+        dim: pass.unseen.contains(&row.id),
         open: (row.folds() && !pass.searching).then_some(row.open),
         ..Default::default()
     };
     let hit = tree::row(ui, rect, row.id.0, &look, Sense::click_and_drag());
     let response = hit.row;
+    switches(ui, editor, pass, row, rect, response.hovered());
     if row.clickable {
         ui.painter().text(
-            rect.right_center() - egui::vec2(6.0, 0.0),
+            rect.right_center() - egui::vec2(6.0 + 2.0 * SWITCH, 0.0),
             egui::Align2::RIGHT_CENTER,
             icon::CURSOR_CLICK,
             theme::icon_font(12.0),
@@ -752,6 +749,59 @@ fn entry(ui: &mut egui::Ui, editor: &mut Editor, pass: &mut Pass, row: &Row, rec
         }
     }
     response.context_menu(|ui| row_menu(ui, editor, pass, row));
+}
+
+/// Width of the eye and of the lock at the end of a row.
+const SWITCH: f32 = 18.0;
+
+/// The eye and the lock of a row: whether the viewport shows the entity and
+/// whether it picks it. With several rows selected one click switches all.
+fn switches(ui: &mut egui::Ui, editor: &mut Editor, pass: &Pass, row: &Row, rect: Rect, hovered: bool) {
+    let hidden = editor.outline.hidden.contains(&row.id);
+    let locked = editor.outline.locked.contains(&row.id);
+    let place = |nth: f32| {
+        let centre = rect.right_center() - vec2(SWITCH * (nth + 0.5), 0.0);
+        Rect::from_center_size(centre, vec2(SWITCH, rect.height()))
+    };
+    let (eye, lock) = (place(0.0), place(1.0));
+    let over = hovered || ui.rect_contains_pointer(eye.union(lock));
+    // what is hidden or locked through one above shows it quietly
+    let above_hidden = !hidden && pass.unseen.contains(&row.id);
+    let above_locked = !locked && !above_hidden && pass.untouchable.contains(&row.id) && !hidden;
+    let targets = |editor: &Editor| match pass.chosen.contains(&row.id) {
+        true => editor.chosen(),
+        false => vec![row.id],
+    };
+    let switch = |at: Rect, glyph: &str, set: bool, above: bool, salt: &str, tip: &str| {
+        if !(set || above || over) {
+            return false;
+        }
+        let response = ui
+            .interact(at, ui.id().with((salt, row.id.0)), Sense::click())
+            .on_hover_text(tip);
+        let color = match (set, response.hovered()) {
+            (_, true) => theme::TEXT_STRONG,
+            (true, _) => theme::TEXT,
+            _ => theme::TEXT_WEAK.gamma_multiply(if above { 1.0 } else { 0.6 }),
+        };
+        ui.painter().text(
+            at.center(),
+            egui::Align2::CENTER_CENTER,
+            glyph,
+            theme::icon_font(12.0),
+            color,
+        );
+        response.clicked()
+    };
+    let glyph = if hidden || above_hidden { icon::EYE_SLASH } else { icon::EYE };
+    if switch(eye, glyph, hidden, above_hidden, "eye", "Show in the viewport") {
+        let ids = targets(editor);
+        editor.set_hidden(&ids, !hidden);
+    }
+    if switch(lock, icon::LOCK, locked, above_locked, "lock", "Keep the viewport from picking it") {
+        let ids = targets(editor);
+        editor.set_locked(&ids, !locked);
+    }
 }
 
 /// Selects a collider of an entity.

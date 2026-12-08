@@ -6,9 +6,10 @@ use bevy::picking::Pickable;
 use bevy::picking::hover::Hovered;
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
-use bevy::text::{FontSize, FontSource, FontWeight};
+use bevy::text::{EditableText, FontSize, FontSource, FontWeight};
 use bevy::ui_widgets::{
     Button, Checkbox, ScrollArea, Slider, SliderRange, SliderStep, SliderThumb, SliderValue,
+    TextInput,
 };
 use mge_format::{
     AssetRef, Rgba, UiAlign, UiCorner, UiDef, UiDirection, UiEdges, UiFill, UiJustify, UiLayoutDef,
@@ -17,6 +18,7 @@ use mge_format::{
 };
 
 use super::bind::{BoundBar, BoundFlag, BoundImage, BoundList, BoundText, Glide, Rebind};
+use super::fields::{BoundInput, TabLook, UiTab, UiTabs};
 use super::motion::Moved;
 use super::tooltip::Tip;
 use super::values::UiInItem;
@@ -389,7 +391,7 @@ fn holds_nodes(widget: &UiWidgetDef) -> bool {
     use UiWidgetDef::*;
     matches!(
         widget,
-        Panel | Button { .. } | List { .. } | Instance { .. } | Slot
+        Panel | Button { .. } | List { .. } | Tabs { .. } | Instance { .. } | Slot
     )
 }
 
@@ -818,6 +820,193 @@ pub(crate) fn spawn_node(
                 ToggleParts { mark },
             ));
             children = false;
+        }
+        UiWidgetDef::Input {
+            value,
+            placeholder,
+            max,
+            action,
+            submit,
+        } => {
+            (seen, wants_pointer) = (true, true);
+            children = false;
+            let of = UiNode {
+                id: def.id,
+                interface: inherit.interface,
+            };
+            // what stands in the field while nothing is written
+            let mut faint = source.text(&text, opacity);
+            faint.1 = TextColor(color(text.color, opacity * 0.5));
+            let hint = Node {
+                position_type: PositionType::Absolute,
+                ..default()
+            };
+            let commands = entity.commands_mut();
+            let mut hint = commands.spawn((hint, faint, Pickable::IGNORE, of, ChildOf(id)));
+            let parts = parse_template(mge_format::literal_text(placeholder));
+            if mge_format::text_key(placeholder).is_some() || has_placeholders(&parts) {
+                hint.insert((Text::default(), BoundText::new(placeholder)));
+            } else {
+                hint.insert(Text::new(mge_format::literal_text(placeholder)));
+            }
+            let hint = hint.id();
+            if let Some(item) = &inherit.item {
+                commands.entity(hint).insert(item.clone());
+            }
+            // a field measures itself, so it is a node of its own in this one
+            let field = Node {
+                flex_grow: 1.0,
+                min_width: px(0),
+                ..default()
+            };
+            let mut field = commands.spawn((
+                field,
+                TextInput,
+                EditableText {
+                    max_characters: (*max > 0).then_some(*max as usize),
+                    ..default()
+                },
+                source.text(&text, opacity),
+                of,
+                BoundInput {
+                    value: value.clone(),
+                    action: action.clone(),
+                    submit: submit.clone(),
+                    written: String::new(),
+                    placeholder: Some(hint),
+                },
+                ChildOf(id),
+            ));
+            if let Some(item) = &inherit.item {
+                field.insert(item.clone());
+            }
+        }
+        UiWidgetDef::Tabs { value, action } => {
+            children = false;
+            // a tab looks like its style, or plain when the theme has none
+            let tab = |name: &str, fade: f32, back: f32| {
+                let style = source.style(name);
+                let look = (style.as_ref().and_then(|style| style.text.clone()))
+                    .unwrap_or_else(|| text.clone());
+                let fade = if style.is_some() { 1.0 } else { fade };
+                let background = (style.as_ref())
+                    .and_then(|style| style.background.as_ref())
+                    .map(|fill| source.fill(fill, opacity));
+                let plain = Fill::Color(Color::srgba(1.0, 1.0, 1.0, back * opacity));
+                let border = style.as_ref().and_then(|style| style.border);
+                let shown = TabLook {
+                    paint: Paint {
+                        background: background.or((style.is_none() && back > 0.0).then_some(plain)),
+                        border: border.map(|border| (border.width, color(border.color, opacity))),
+                    },
+                    text: color(look.color, opacity * fade),
+                };
+                (style, look, shown)
+            };
+            let (style, label, rest) = tab("tab", 0.6, 0.0);
+            let (_, _, active) = tab("tab_active", 1.0, 0.12);
+            let along = def.layout.direction;
+            let header = Node {
+                // the buttons run across the way the node lays out
+                flex_direction: match along {
+                    UiDirection::Row => FlexDirection::Column,
+                    UiDirection::Column => FlexDirection::Row,
+                },
+                flex_shrink: 0.0,
+                column_gap: px(4),
+                row_gap: px(4),
+                ..default()
+            };
+            let button = Node {
+                padding: UiRect::axes(px(12), px(6)),
+                border: UiRect::all(px(style
+                    .as_ref()
+                    .and_then(|style| style.border)
+                    .map_or(0.0, |border| border.width))),
+                border_radius: BorderRadius::all(px(style
+                    .as_ref()
+                    .and_then(|style| style.radius)
+                    .unwrap_or(4.0))),
+                justify_content: JustifyContent::Center,
+                ..default()
+            };
+            let hovered = style.as_ref().and_then(|style| source.state(&style.hovered, opacity));
+            let pressed = style.as_ref().and_then(|style| source.state(&style.pressed, opacity));
+            let disabled = style.as_ref().and_then(|style| source.state(&style.disabled, opacity));
+            let states = hovered.is_some() || pressed.is_some() || disabled.is_some();
+            let mut below = inherit.clone();
+            below.opacity = opacity;
+            below.text = text.clone();
+            below.direction = UiDirection::Column;
+
+            let commands = entity.commands_mut();
+            let header = commands.spawn((header, Pickable::IGNORE, ChildOf(id))).id();
+            let (mut pages, mut buttons) = (Vec::new(), Vec::new());
+            for (index, child) in ui.def.children(Some(def.id)).enumerate() {
+                let mut pressable = commands.spawn((
+                    button.clone(),
+                    Button,
+                    Hovered::default(),
+                    UiNode {
+                        id: def.id,
+                        interface: inherit.interface,
+                    },
+                    Name::new(child.name.clone()),
+                    ChildOf(header),
+                ));
+                let pressable_id = pressable.id();
+                if states {
+                    pressable.insert(StateLook::new(
+                        rest.paint.clone(),
+                        hovered.clone(),
+                        pressed.clone(),
+                        disabled.clone(),
+                    ));
+                }
+                if let Some(item) = &inherit.item {
+                    pressable.insert(item.clone());
+                }
+                let written = commands
+                    .spawn((
+                        Text::new(child.name.clone()),
+                        source.text(&label, opacity),
+                        TextTint(rest.text),
+                        Pickable::IGNORE,
+                        ChildOf(pressable_id),
+                    ))
+                    .id();
+                commands.entity(pressable_id).insert(UiTab {
+                    tabs: id,
+                    index,
+                    name: child.name.clone(),
+                    label: written,
+                    rest: rest.clone(),
+                    active: active.clone(),
+                });
+                let page = Node {
+                    flex_direction: FlexDirection::Column,
+                    flex_grow: 1.0,
+                    min_width: px(0),
+                    min_height: px(0),
+                    display: if index == 0 {
+                        Display::Flex
+                    } else {
+                        Display::None
+                    },
+                    ..default()
+                };
+                let page = commands.spawn((page, Pickable::IGNORE, ChildOf(id))).id();
+                spawn_node(commands, assets, handle, child, page, &below);
+                pages.push(page);
+                buttons.push(pressable_id);
+            }
+            entity.insert(UiTabs {
+                value: value.clone(),
+                action: action.clone(),
+                selected: 0,
+                pages,
+                buttons,
+            });
         }
         UiWidgetDef::Instance { ui: other } => {
             children = false;

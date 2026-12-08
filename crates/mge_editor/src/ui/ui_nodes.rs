@@ -28,6 +28,8 @@ pub fn kind_icon(widget: &UiWidgetDef) -> &'static str {
         UiWidgetDef::Toggle { .. } => icon::TOGGLE_LEFT,
         UiWidgetDef::Instance { .. } => icon::LINK,
         UiWidgetDef::Slot => icon::PUZZLE_PIECE,
+        UiWidgetDef::Input { .. } => icon::TEXTBOX,
+        UiWidgetDef::Tabs { .. } => icon::TABS,
     }
 }
 
@@ -74,6 +76,8 @@ fn note(node: &UiNodeDef) -> String {
         UiWidgetDef::Bar { value, .. }
         | UiWidgetDef::Slider { value, .. }
         | UiWidgetDef::Toggle { value, .. }
+        | UiWidgetDef::Input { value, .. }
+        | UiWidgetDef::Tabs { value, .. }
             if !value.is_empty() =>
         {
             named(value)

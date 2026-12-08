@@ -109,12 +109,13 @@ impl UiEdit {
 }
 
 /// The kinds of widget in the order menus list them.
-pub const KINDS: [&str; 10] = [
+pub const KINDS: [&str; 12] = [
     "Panel", "Text", "Image", "Button", "Bar", "List", "Slider", "Toggle", "Instance", "Slot",
+    "Input", "Tabs",
 ];
 
 pub const ONE_CHILD: &str = "a list repeats exactly one child";
-const NO_CHILDREN: &str = "only panels, buttons and lists hold nodes";
+const NO_CHILDREN: &str = "only panels, buttons, lists and tabs hold nodes";
 
 /// Position of a widget in [`KINDS`].
 pub fn kind_of(widget: &UiWidgetDef) -> usize {
@@ -129,6 +130,8 @@ pub fn kind_of(widget: &UiWidgetDef) -> usize {
         UiWidgetDef::Toggle { .. } => 7,
         UiWidgetDef::Instance { .. } => 8,
         UiWidgetDef::Slot => 9,
+        UiWidgetDef::Input { .. } => 10,
+        UiWidgetDef::Tabs { .. } => 11,
     }
 }
 
@@ -176,6 +179,17 @@ pub fn widget_of(kind: usize) -> UiWidgetDef {
             ui: AssetRef::new(""),
         },
         9 => UiWidgetDef::Slot,
+        10 => UiWidgetDef::Input {
+            value: String::new(),
+            placeholder: String::new(),
+            max: 0,
+            action: String::new(),
+            submit: String::new(),
+        },
+        11 => UiWidgetDef::Tabs {
+            value: String::new(),
+            action: String::new(),
+        },
         _ => UiWidgetDef::Panel,
     }
 }
@@ -183,7 +197,10 @@ pub fn widget_of(kind: usize) -> UiWidgetDef {
 pub fn holds_children(widget: &UiWidgetDef) -> bool {
     matches!(
         widget,
-        UiWidgetDef::Panel | UiWidgetDef::Button { .. } | UiWidgetDef::List { .. }
+        UiWidgetDef::Panel
+            | UiWidgetDef::Button { .. }
+            | UiWidgetDef::List { .. }
+            | UiWidgetDef::Tabs { .. }
     )
 }
 

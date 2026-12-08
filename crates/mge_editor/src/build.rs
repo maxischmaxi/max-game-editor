@@ -343,6 +343,36 @@ fn web_sizes(data: &Path) -> Vec<String> {
 }
 
 /// Adds the page and the data to a folder that holds the bound game.
+/// Writes the script that starts the program in `folder` as a server, and
+/// answers with its name. What follows the script on the command line reaches
+/// the program.
+pub fn server_script(folder: &Path, binary: &Path) -> Result<String, String> {
+    let program = binary
+        .file_name()
+        .map(|file| file.to_string_lossy().into_owned())
+        .ok_or("the program has no name")?;
+    let argument = mge_runtime::server::ARGUMENT;
+    let (name, text) = match program.ends_with(".exe") {
+        true => (
+            "start-server.bat",
+            format!("@echo off\r\ncd /d \"%~dp0\"\r\n\"{program}\" {argument} %*\r\n"),
+        ),
+        false => (
+            "start-server.sh",
+            format!("#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 1\nexec \"./{program}\" {argument} \"$@\"\n"),
+        ),
+    };
+    let file = folder.join(name);
+    fs::write(&file, text).map_err(|error| format!("{}: {error}", file.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755))
+            .map_err(|error| format!("{}: {error}", file.display()))?;
+    }
+    Ok(name.to_owned())
+}
+
 pub fn assemble_web(
     folder: &Path,
     data: &Path,
@@ -493,6 +523,10 @@ impl BuildPlan {
                 } else {
                     warnings.extend(assemble(&folder, &binary, &data, &crate_folder, &config)?);
                 }
+                let script = match target.kind {
+                    TargetKind::Server => Some(server_script(&folder, &binary)?),
+                    _ => None,
+                };
                 if let Some(library) = &library
                     && let Some(name) = library.file_name()
                 {
@@ -517,8 +551,10 @@ impl BuildPlan {
                         .file_name()
                         .map(|file| file.to_string_lossy().into_owned());
                     let program = format!("{name}/{}", program.unwrap_or_default());
+                    let script = script.as_ref().map(|script| format!("{name}/{script}"));
                     for entry in &mut entries {
-                        entry.executable = entry.name == program;
+                        entry.executable =
+                            entry.name == program || Some(&entry.name) == script.as_ref();
                     }
                     let file = output.join(format!("{name}-{}.zip", config.version));
                     zip::write(&file, &entries, || {}).map_err(failed)?;
@@ -879,7 +915,7 @@ pub fn preflight(
         if web {
             checks.extend(web_checks(name, &parts, crate_folder, &manifest, machine));
         }
-        if steam::uses_steam(&manifest) && !steam::wants_steam(&parts) && !web {
+        if steam::uses_steam(&manifest) && !steam::wants_steam(&parts) && target.for_players() {
             checks.push(Check::new(
                 Warn,
                 format!("{name}: built without Steam, no achievements and no overlay"),
@@ -1237,6 +1273,27 @@ mod tests {
         config.extra = vec![("assets".to_owned(), "assets".to_owned())];
         let checks = preflight(&config, &crate_folder, &project, true, &everything());
         assert!(fails(&checks)[0].contains("must never be shipped"));
+    }
+
+    #[test]
+    fn a_server_comes_with_a_script_that_starts_it() {
+        let dir = scratch("server");
+        let name = server_script(&dir, Path::new("target/release/arena")).unwrap();
+        assert_eq!(name, "start-server.sh");
+        let text = fs::read_to_string(dir.join(&name)).unwrap();
+        assert!(text.starts_with("#!/bin/sh\n"));
+        assert!(text.contains("exec \"./arena\" --server \"$@\""));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.join(&name)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o111, 0o111);
+        }
+        let name = server_script(&dir, Path::new("target/x/release/arena.exe")).unwrap();
+        assert_eq!(name, "start-server.bat");
+        let text = fs::read_to_string(dir.join(&name)).unwrap();
+        assert!(text.contains("\"arena.exe\" --server %*\r\n"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,0 +1,25 @@
+[package]
+name = "mge_net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["udp"]
+# sockets; without it only links inside one process exist, as on a page
+udp = ["dep:renet_netcode"]
+
+[dependencies]
+mge_format.workspace = true
+mge_runtime.workspace = true
+serde.workspace = true
+postcard.workspace = true
+thiserror.workspace = true
+# serialize: a game replicates `Transform` as it is
+bevy = { workspace = true, features = ["std", "bevy_log", "serialize"] }
+# channels, resending and splitting of large messages
+renet = "2.0.1"
+renet_netcode = { version = "2.0.1", optional = true }
+
+[lints]
+workspace = true

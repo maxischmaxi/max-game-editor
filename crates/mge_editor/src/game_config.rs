@@ -90,6 +90,9 @@ pub enum TargetKind {
     Native,
     /// A page for a browser.
     Web,
+    /// The program as a server: it comes with a script that starts it
+    /// without a window, see `mge_runtime::server`.
+    Server,
 }
 
 /// One platform a game is built for.
@@ -134,6 +137,28 @@ impl BuildTarget {
             binary: format!("target/{WEB_TARGET}/{WEB_PROFILE}/{package}.wasm"),
             kind: TargetKind::Web,
         }
+    }
+
+    /// The game as a server for the machine the editor runs on, for games
+    /// that are played over a network.
+    pub fn server(package: &str, dev_by_default: bool) -> Self {
+        let plain = if dev_by_default {
+            " --no-default-features"
+        } else {
+            ""
+        };
+        Self {
+            name: "server".to_owned(),
+            enabled: true,
+            command: format!("cargo build --release{plain}"),
+            binary: format!("target/release/{package}"),
+            kind: TargetKind::Server,
+        }
+    }
+
+    /// Steam has no depot for it: pages and servers are not what players install.
+    pub fn for_players(&self) -> bool {
+        self.kind == TargetKind::Native
     }
 
     /// The page target of the crate in `folder`.
