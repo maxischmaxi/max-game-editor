@@ -341,7 +341,7 @@ pub mod prelude {
     pub use crate::components::*;
     pub use crate::controller::{
         CharacterController, CharacterControllerDef, CharacterSnapshot, CharacterState, Fling,
-        Jumped, Landed, MoveIntent, Puppet, drive_animator,
+        Jumped, Landed, Led, MoveIntent, Puppet, drive_animator,
     };
     #[cfg(feature = "avian3d")]
     pub use crate::controller::CharacterSim;

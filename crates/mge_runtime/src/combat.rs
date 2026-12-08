@@ -20,9 +20,10 @@ use crate::bones::MgeBoneFollow;
 use crate::cast::{CastFilter, Casts, Hit};
 use crate::controller::CharacterTick;
 use crate::game::GameComponentsExt;
+use serde::{Deserialize, Serialize};
 
 /// What can be hurt. At zero it is dead and takes no more damage.
-#[derive(Component, Reflect, Debug, Clone, Copy, PartialEq)]
+#[derive(Component, Reflect, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[reflect(Component, Default)]
 pub struct Health {
     pub max: f32,

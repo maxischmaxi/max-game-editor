@@ -2,12 +2,14 @@
 
 #[cfg(feature = "udp")]
 use std::net::{SocketAddr, UdpSocket};
+use std::collections::VecDeque;
+use std::time::Duration;
 #[cfg(feature = "udp")]
 use std::time::SystemTime;
 
 use bevy::prelude::*;
 use mge_runtime::{MapByName, PrefabByName};
-use renet::RenetClient;
+use renet::{Bytes, RenetClient};
 #[cfg(feature = "udp")]
 use renet_netcode::{ClientAuthentication, NetcodeClientTransport};
 
@@ -29,6 +31,17 @@ pub struct NetClient {
     udp: Option<NetcodeClientTransport>,
     id: u64,
     greeted: bool,
+    lag: Lag,
+}
+
+/// A slow line played on a fast one: everything waits half the ping on its
+/// way out and half on its way in.
+#[derive(Default)]
+struct Lag {
+    half: Duration,
+    now: Duration,
+    out: VecDeque<(Duration, u8, Vec<u8>)>,
+    back: VecDeque<(Duration, u8, Bytes)>,
 }
 
 /// How far the client is with the server.
@@ -80,6 +93,7 @@ impl NetClient {
             udp: Some(udp),
             id,
             greeted: false,
+            lag: Lag::default(),
         })
     }
 
@@ -90,7 +104,14 @@ impl NetClient {
             udp: None,
             id,
             greeted: false,
+            lag: Lag::default(),
         }
+    }
+
+    /// Makes the line as slow as one with this ping, to see what a game does
+    /// on it. Zero is the line as it is.
+    pub fn simulate_ping(&mut self, ping: Duration) {
+        self.lag.half = ping / 2;
     }
 
     /// The number the server knows this client by.
@@ -116,7 +137,42 @@ impl NetClient {
     }
 
     pub(crate) fn send(&mut self, channel: u8, bytes: Vec<u8>) {
-        self.renet.send_message(channel, bytes);
+        if self.lag.half.is_zero() && self.lag.out.is_empty() {
+            self.renet.send_message(channel, bytes);
+            return;
+        }
+        let due = self.lag.now + self.lag.half;
+        self.lag.out.push_back((due, channel, bytes));
+    }
+
+    /// Lets time pass on the slow line.
+    fn wait(&mut self, delta: Duration) {
+        let lag = &mut self.lag;
+        lag.now += delta;
+        while lag.out.front().is_some_and(|(due, ..)| *due <= lag.now) {
+            let (_, channel, bytes) = lag.out.pop_front().unwrap();
+            self.renet.send_message(channel, bytes);
+        }
+        if lag.half.is_zero() && lag.back.is_empty() {
+            return;
+        }
+        let due = lag.now + lag.half;
+        for channel in [RELIABLE, STATE, LOOSE] {
+            while let Some(bytes) = self.renet.receive_message(channel) {
+                lag.back.push_back((due, channel, bytes));
+            }
+        }
+    }
+
+    /// The next message of a channel that got here.
+    fn heard(&mut self, channel: u8) -> Option<Bytes> {
+        let lag = &mut self.lag;
+        if lag.half.is_zero() && lag.back.is_empty() {
+            return self.renet.receive_message(channel);
+        }
+        let now = lag.now;
+        let next = (lag.back.iter()).position(|(due, of, _)| *of == channel && *due <= now)?;
+        lag.back.remove(next).map(|(.., bytes)| bytes)
     }
 }
 
@@ -146,6 +202,7 @@ pub(crate) fn receive(world: &mut World) {
             set(world, NetStatus::Connecting);
             return;
         }
+        client.wait(delta);
         if !client.greeted {
             client.greeted = true;
             let hello = Up::Hello {
@@ -155,7 +212,7 @@ pub(crate) fn receive(world: &mut World) {
             client.renet.send_message(RELIABLE, encode(&hello));
             set(world, NetStatus::Connecting);
         }
-        while let Some(bytes) = client.renet.receive_message(RELIABLE) {
+        while let Some(bytes) = client.heard(RELIABLE) {
             match decode::<Down>(&bytes) {
                 Some(Down::Welcome {
                     client: id,
@@ -191,7 +248,7 @@ pub(crate) fn receive(world: &mut World) {
             }
         }
         let mut heard = false;
-        while let Some(bytes) = client.renet.receive_message(STATE) {
+        while let Some(bytes) = client.heard(STATE) {
             let Some(state) = decode::<State>(&bytes) else {
                 continue;
             };
@@ -204,11 +261,9 @@ pub(crate) fn receive(world: &mut World) {
         if heard {
             // lost acks only make the server send more than it had to
             let whole = world.resource::<Held>().whole;
-            client
-                .renet
-                .send_message(LOOSE, encode(&LooseUp::Ack(whole)));
+            client.send(LOOSE, encode(&LooseUp::Ack(whole)));
         }
-        while let Some(bytes) = client.renet.receive_message(LOOSE) {
+        while let Some(bytes) = client.heard(LOOSE) {
             if let Some(LooseDown::Message { kind, bytes }) = decode(&bytes) {
                 message(world, kind, &bytes);
             }

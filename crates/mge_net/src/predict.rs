@@ -1,0 +1,571 @@
+//! Characters that move at once for who steers them.
+//!
+//! The server puts [`NetCharacter`] on a body with a `CharacterController`.
+//! The client that owns it steps its copy right away from its `MoveIntent`
+//! and `WeaponIntent`, sends what it did, and the server does the same steps
+//! in the same order. When the server ends up somewhere else the client goes
+//! there and does again what the server has not seen yet.
+//!
+//! Everybody else is shown a little in the past, see `replicate_smooth`. A
+//! shot is decided by the server with the targets where the shooter saw them.
+
+use std::collections::VecDeque;
+
+use bevy::prelude::*;
+use mge_runtime::combat::{DamageElsewhere, Rewind, WeaponIntent};
+use mge_runtime::controller::{
+    CharacterSim, CharacterSnapshot, CharacterState, CharacterTick, Led, MoveIntent, Puppet,
+    has_physics,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::messages::{Delivery, FromClient, NetMessageExt, ToServer};
+use crate::replicate::ReplicateExt;
+use crate::{
+    Clock, HOST, NetClient, NetConfig, NetOwner, NetServer, NetSet, NetTick, NetView, Predicted,
+};
+
+/// Inputs sent again with every new one, a lost packet costs nothing then.
+const RESENT: usize = 4;
+/// Inputs a server keeps for one character.
+const QUEUE: usize = 16;
+/// Fixed steps without an input after which a character goes on by itself.
+const IDLE: u32 = 16;
+/// Steps a character may catch up after its inputs came late.
+const CREDIT: u32 = 8;
+/// How far a prediction may be off before it is corrected.
+const TOLERANCE: f32 = 0.02;
+/// Steps a client remembers, 4 seconds.
+const TRAIL: usize = 256;
+/// How far from its body a client may say it shoots from.
+const ARM: f32 = 4.0;
+
+/// Makes the server step this character from what its owner sends, and the
+/// owner predict it. Without a [`NetOwner`], or owned by the host, it is
+/// stepped from its own `MoveIntent` like any other.
+#[derive(Component, Debug, Clone, Copy, Default)]
+#[require(CharacterSync, Puppet, Inbox, Rewind)]
+pub struct NetCharacter;
+
+/// What the server says about a character: where it is after which input.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct CharacterSync {
+    /// The number of the last input that is in the state, 0 for none.
+    pub input: u32,
+    pub state: CharacterSnapshot,
+}
+
+/// One fixed step of what a player wants.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct CharacterInput {
+    pub direction: Vec3,
+    pub sprint: bool,
+    pub jump: bool,
+    pub face: Option<Vec3>,
+    pub fire: bool,
+    pub reload: bool,
+    /// Where a shot starts.
+    pub origin: Vec3,
+    /// Where it goes.
+    pub aim: Vec3,
+}
+
+impl CharacterInput {
+    fn of(walk: &MoveIntent, weapon: Option<&WeaponIntent>) -> Self {
+        let weapon = weapon.copied().unwrap_or_default();
+        Self {
+            direction: walk.direction,
+            sprint: walk.sprint,
+            jump: walk.jump,
+            face: walk.face,
+            fire: weapon.fire,
+            reload: weapon.reload,
+            origin: weapon.origin,
+            aim: weapon.direction,
+        }
+    }
+
+    fn walk(&self) -> MoveIntent {
+        MoveIntent {
+            direction: self.direction,
+            sprint: self.sprint,
+            jump: self.jump,
+            face: self.face,
+        }
+    }
+
+    /// Without numbers a body cannot be moved by.
+    fn checked(mut self) -> Self {
+        let sound = |value: Vec3| if value.is_finite() { value } else { Vec3::ZERO };
+        self.direction = sound(self.direction).clamp_length_max(1.0);
+        self.face = self.face.filter(|face| face.is_finite());
+        self.origin = sound(self.origin);
+        self.aim = sound(self.aim);
+        self
+    }
+}
+
+/// The newest inputs of a client.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct InputPacket {
+    /// The server tick the client shows everybody else at.
+    view: f32,
+    /// The number of the first input.
+    first: u32,
+    inputs: Vec<CharacterInput>,
+}
+
+/// What a server still has to do for a character.
+#[derive(Component, Debug, Default)]
+pub(crate) struct Inbox {
+    queue: VecDeque<(u32, CharacterInput, f32)>,
+    /// The newest number that was put in the queue.
+    taken: u32,
+    /// The newest number the body was stepped with.
+    applied: u32,
+    idle: u32,
+    credit: u32,
+}
+
+/// How the prediction of this client does.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Default)]
+pub struct Prediction {
+    /// How often the server put the character somewhere else.
+    pub corrections: u32,
+    /// How far off the last correction was, in metres.
+    pub error: f32,
+    /// Inputs the server has not answered yet.
+    pub pending: u32,
+}
+
+/// What a client did since the server last answered.
+#[derive(Component, Debug, Default)]
+pub(crate) struct Trail {
+    next: u32,
+    steps: VecDeque<Step>,
+    seen: Option<CharacterSync>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Step {
+    number: u32,
+    input: CharacterInput,
+    after: CharacterSnapshot,
+}
+
+/// Where the characters were at the last ticks of the server.
+#[derive(Resource, Debug, Default)]
+pub(crate) struct Past {
+    ticks: VecDeque<(u32, Vec<(Entity, Vec3)>)>,
+}
+
+impl Past {
+    fn place(&self, index: usize, entity: Entity) -> Option<Vec3> {
+        let (_, places) = self.ticks.get(index)?;
+        let found = places.iter().find(|(other, _)| *other == entity);
+        found.map(|(_, place)| *place)
+    }
+
+    /// Where `entity` was at a tick, between two ticks in between.
+    fn at(&self, entity: Entity, tick: f32) -> Option<Vec3> {
+        let later = self.ticks.iter().position(|(at, _)| *at as f32 >= tick);
+        let Some(later) = later else {
+            return self.place(self.ticks.len().checked_sub(1)?, entity);
+        };
+        let to = self.place(later, entity)?;
+        let Some(from) = later.checked_sub(1).and_then(|i| self.place(i, entity)) else {
+            return Some(to);
+        };
+        let (before, after) = (self.ticks[later - 1].0 as f32, self.ticks[later].0 as f32);
+        let share = (tick - before) / (after - before).max(f32::EPSILON);
+        Some(from.lerp(to, share.clamp(0.0, 1.0)))
+    }
+}
+
+pub(crate) fn plugin(app: &mut App) {
+    let server = resource_exists::<NetServer>;
+    let client = only_client;
+    app.init_resource::<Prediction>()
+        .init_resource::<Past>()
+        .replicate::<CharacterSync>()
+        .client_message::<InputPacket>(Delivery::Loose)
+        .add_systems(
+            PreUpdate,
+            (
+                intake.run_if(server),
+                (adopt, mirror).chain().run_if(client),
+                whose_damage,
+            )
+                .after(NetSet::Receive),
+        )
+        .add_systems(
+            FixedUpdate,
+            (drive.run_if(server), predict.run_if(client))
+                .run_if(has_physics)
+                .before(CharacterTick),
+        )
+        .add_systems(
+            PostUpdate,
+            remember
+                .in_set(NetSet::Collect)
+                .run_if(server)
+                .run_if(|clock: Res<Clock>| clock.due),
+        );
+}
+
+/// This app is a client and not also the server.
+fn only_client(client: Option<Res<NetClient>>, server: Option<Res<NetServer>>) -> bool {
+    client.is_some() && server.is_none()
+}
+
+/// A client leaves it to the server who is hurt.
+fn whose_damage(
+    client: Option<Res<NetClient>>,
+    server: Option<Res<NetServer>>,
+    mut ours: Local<bool>,
+    mut commands: Commands,
+) {
+    let wanted = client.is_some() && server.is_none();
+    if wanted && !*ours {
+        commands.insert_resource(DamageElsewhere);
+    } else if !wanted && *ours {
+        commands.remove_resource::<DamageElsewhere>();
+    }
+    *ours = wanted;
+}
+
+fn intake(
+    mut packets: MessageReader<FromClient<InputPacket>>,
+    mut inboxes: Query<(&NetOwner, &mut Inbox)>,
+) {
+    for packet in packets.read() {
+        let InputPacket {
+            view,
+            first,
+            inputs,
+        } = &packet.message;
+        let view = if view.is_finite() { *view } else { 0.0 };
+        for (owner, mut inbox) in &mut inboxes {
+            if owner.0 != packet.client {
+                continue;
+            }
+            for (index, input) in inputs.iter().take(RESENT * 2).enumerate() {
+                let number = first.wrapping_add(index as u32);
+                if number > inbox.taken {
+                    inbox.taken = number;
+                    inbox.queue.push_back((number, input.checked(), view));
+                }
+            }
+            // somebody sends faster than time passes, or was away for long
+            if inbox.queue.len() > QUEUE {
+                let over = inbox.queue.len() - QUEUE / 2;
+                inbox.queue.drain(..over);
+            }
+        }
+    }
+}
+
+type Driven<'a> = (
+    Entity,
+    Option<&'a NetOwner>,
+    &'a mut Inbox,
+    &'a mut CharacterSync,
+    &'a mut MoveIntent,
+    Option<&'a mut WeaponIntent>,
+    &'a mut Rewind,
+);
+
+/// The server steps every character, with what its owner sent.
+fn drive(
+    time: Res<Time>,
+    server: Res<NetServer>,
+    tick: Res<NetTick>,
+    past: Res<Past>,
+    mut sim: CharacterSim,
+    mut characters: Query<Driven, With<NetCharacter>>,
+) {
+    let dt = time.delta_secs();
+    let mut shooters = Vec::new();
+    for (entity, owner, mut inbox, mut sync, mut walk, mut weapon, mut rewind) in &mut characters {
+        let Some(before) = sim.snapshot(entity) else {
+            continue;
+        };
+        if !rewind.offsets.is_empty() {
+            rewind.offsets.clear();
+        }
+        let own = owner.is_none_or(|owner| owner.0 == HOST && server.has_host());
+        if own {
+            let intent = *walk;
+            if walk.jump {
+                walk.jump = false;
+            }
+            sim.step_with(entity, intent, dt, false);
+        } else {
+            inbox.credit = (inbox.credit + 1).min(CREDIT);
+            let mut stepped = false;
+            // one a step, a second one to catch up when they pile up
+            for _ in 0..2 {
+                if inbox.credit == 0 || (stepped && inbox.queue.len() < 2) {
+                    break;
+                }
+                let Some((number, input, view)) = inbox.queue.pop_front() else {
+                    break;
+                };
+                inbox.credit -= 1;
+                inbox.applied = number;
+                stepped = true;
+                let intent = input.walk();
+                sim.step_with(entity, intent, dt, false);
+                let shown = MoveIntent {
+                    jump: false,
+                    ..intent
+                };
+                if *walk != shown {
+                    *walk = shown;
+                }
+                if let Some(weapon) = weapon.as_mut() {
+                    let reach = (input.origin - before.position).clamp_length_max(ARM);
+                    let next = WeaponIntent {
+                        fire: input.fire,
+                        // asked once, it stays until the weapon took it
+                        reload: input.reload || weapon.reload,
+                        origin: before.position + reach,
+                        direction: input.aim,
+                    };
+                    if **weapon != next {
+                        **weapon = next;
+                    }
+                }
+                if input.fire {
+                    shooters.push((entity, view));
+                }
+            }
+            if stepped {
+                inbox.idle = 0;
+            } else {
+                inbox.idle += 1;
+                // nothing comes any more: it must not hang in the air
+                if inbox.idle > IDLE {
+                    inbox.credit = inbox.credit.saturating_sub(1);
+                    let still = MoveIntent::default();
+                    sim.step_with(entity, still, dt, false);
+                    if *walk != still {
+                        *walk = still;
+                    }
+                    if let Some(weapon) = weapon.as_mut()
+                        && weapon.fire
+                    {
+                        weapon.fire = false;
+                    }
+                }
+            }
+        }
+        let next = CharacterSync {
+            input: inbox.applied,
+            state: sim.snapshot(entity).unwrap_or(before),
+        };
+        if *sync != next {
+            *sync = next;
+        }
+    }
+    if shooters.is_empty() {
+        return;
+    }
+    // who shoots hits the others where it saw them
+    let now: Vec<(Entity, Vec3)> = (characters.iter())
+        .filter_map(|(entity, ..)| Some((entity, sim.snapshot(entity)?.position)))
+        .collect();
+    for (shooter, view) in shooters {
+        let Ok((.., mut rewind)) = characters.get_mut(shooter) else {
+            continue;
+        };
+        let view = view.min(tick.0 as f32);
+        for (target, place) in &now {
+            if *target == shooter {
+                continue;
+            }
+            let Some(was) = past.at(*target, view) else {
+                continue;
+            };
+            let offset = was - *place;
+            if offset.length_squared() > 1e-6 {
+                rewind.offsets.push((*target, offset));
+            }
+        }
+    }
+}
+
+/// Keeps where the characters are at this tick, for a second.
+fn remember(
+    config: Res<NetConfig>,
+    tick: Res<NetTick>,
+    mut past: ResMut<Past>,
+    characters: Query<(Entity, &Transform), With<NetCharacter>>,
+) {
+    let places = (characters.iter())
+        .map(|(entity, transform)| (entity, transform.translation))
+        .collect();
+    past.ticks.push_back((tick.0, places));
+    let kept = (config.rate.clamp(1.0, 240.0).ceil() as usize).max(8);
+    while past.ticks.len() > kept {
+        past.ticks.pop_front();
+    }
+}
+
+/// A client steps no character by itself: its own is predicted, the others
+/// are put where the server had them.
+fn adopt(
+    client: Res<NetClient>,
+    fresh: Query<(Entity, Option<&NetOwner>), (With<CharacterSync>, Without<Puppet>)>,
+    led: Query<(Entity, &NetOwner), (With<Led>, Changed<NetOwner>)>,
+    mut commands: Commands,
+) {
+    let own = || (Puppet, Predicted, Trail::default());
+    for (entity, owner) in &fresh {
+        if owner.is_some_and(|owner| owner.0 == client.id()) {
+            commands.entity(entity).insert(own());
+        } else {
+            commands.entity(entity).insert(Led);
+        }
+    }
+    // who owns it was said later than that it exists
+    for (entity, owner) in &led {
+        if owner.0 == client.id() {
+            commands.entity(entity).remove::<Led>().insert(own());
+        }
+    }
+}
+
+/// What the server says about the others, for who animates them.
+fn mirror(
+    mut others: Query<
+        (&CharacterSync, &mut CharacterState),
+        (Changed<CharacterSync>, Without<Predicted>),
+    >,
+) {
+    for (sync, mut state) in &mut others {
+        let said = sync.state;
+        state.velocity = said.velocity;
+        state.grounded = said.grounded;
+        state.ground_normal = said.ground_normal;
+        state.air_time = said.air_time;
+        state.yaw = said.yaw;
+    }
+}
+
+type Own<'a> = (
+    Entity,
+    &'a CharacterSync,
+    &'a mut Trail,
+    &'a mut MoveIntent,
+    Option<&'a WeaponIntent>,
+);
+
+/// The client steps its own character and puts right what the server saw
+/// differently.
+fn predict(
+    time: Res<Time>,
+    view: Res<NetView>,
+    mut sim: CharacterSim,
+    mut own: Query<Own, With<Predicted>>,
+    mut stats: ResMut<Prediction>,
+    mut out: MessageWriter<ToServer<InputPacket>>,
+) {
+    let dt = time.delta_secs();
+    for (entity, sync, mut trail, mut walk, weapon) in &mut own {
+        if sim.snapshot(entity).is_none() {
+            continue;
+        }
+        if trail.seen != Some(*sync) {
+            trail.seen = Some(*sync);
+            while (trail.steps.front()).is_some_and(|step| step.number < sync.input) {
+                trail.steps.pop_front();
+            }
+            let known = (trail.steps.front()).filter(|step| step.number == sync.input);
+            let known = known.map(|step| step.after);
+            let error = known.map_or(f32::INFINITY, |after| after.distance(&sync.state));
+            if error > TOLERANCE {
+                sim.restore(entity, &sync.state);
+                for step in &mut trail.steps {
+                    if step.number > sync.input {
+                        sim.step_with(entity, step.input.walk(), dt, true);
+                    }
+                    step.after = sim.snapshot(entity).unwrap_or(step.after);
+                }
+                // before the first answer there is nothing to be wrong about
+                if known.is_some() {
+                    stats.corrections += 1;
+                    stats.error = error;
+                }
+            }
+        }
+        trail.next += 1;
+        let number = trail.next;
+        let input = CharacterInput::of(&walk, weapon);
+        if walk.jump {
+            walk.jump = false;
+        }
+        sim.step_with(entity, input.walk(), dt, false);
+        let Some(after) = sim.snapshot(entity) else {
+            continue;
+        };
+        trail.steps.push_back(Step {
+            number,
+            input,
+            after,
+        });
+        if trail.steps.len() > TRAIL {
+            trail.steps.pop_front();
+        }
+        let newest = trail.steps.len().saturating_sub(RESENT);
+        let inputs: Vec<CharacterInput> = (trail.steps.iter().skip(newest))
+            .map(|step| step.input)
+            .collect();
+        let pending = number.saturating_sub(sync.input);
+        if stats.pending != pending {
+            stats.pending = pending;
+        }
+        out.write(ToServer(InputPacket {
+            view: view.shown,
+            first: number + 1 - inputs.len() as u32,
+            inputs,
+        }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_past_is_read_between_its_ticks() {
+        let mut world = World::new();
+        let (a, b) = (world.spawn_empty().id(), world.spawn_empty().id());
+        let mut past = Past::default();
+        assert_eq!(past.at(a, 3.0), None);
+        for tick in 10..=12 {
+            let x = (tick - 10) as f32 * 2.0;
+            past.ticks.push_back((tick, vec![(a, Vec3::X * x)]));
+        }
+        assert_eq!(past.at(a, 11.0), Some(Vec3::X * 2.0));
+        assert_eq!(past.at(a, 11.25), Some(Vec3::X * 2.5));
+        // not before what is kept and not after it
+        assert_eq!(past.at(a, 2.0), Some(Vec3::ZERO));
+        assert_eq!(past.at(a, 40.0), Some(Vec3::X * 4.0));
+        assert_eq!(past.at(b, 11.0), None);
+    }
+
+    #[test]
+    fn an_input_is_made_sound() {
+        let input = CharacterInput {
+            direction: Vec3::new(30.0, 0.0, 40.0),
+            face: Some(Vec3::NAN),
+            aim: Vec3::new(f32::INFINITY, 0.0, 0.0),
+            ..default()
+        };
+        let checked = input.checked();
+        assert!((checked.direction.length() - 1.0).abs() < 1e-5);
+        assert_eq!(checked.face, None);
+        assert_eq!(checked.aim, Vec3::ZERO);
+    }
+}

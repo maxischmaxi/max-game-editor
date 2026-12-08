@@ -20,24 +20,37 @@ mod client;
 mod ids;
 mod messages;
 mod protocol;
+#[cfg(feature = "avian3d")]
+mod predict;
 mod replicate;
 mod server;
+mod smooth;
 
 use bevy::prelude::*;
 
 pub use client::{NetClient, NetStatus};
 pub use ids::{NetEntities, NetId, NetOwner, NetSpawn};
 pub use messages::{Delivery, FromClient, FromServer, NetMessageExt, Target, ToClients, ToServer};
+#[cfg(feature = "avian3d")]
+pub use predict::{CharacterInput, CharacterSync, NetCharacter, Prediction};
 pub use replicate::ReplicateExt;
+pub use smooth::{Blend, NetView, Smooth};
 pub use server::{ClientJoined, ClientLeft, NetServer};
 
 pub mod prelude {
     pub use crate::{
         ClientJoined, ClientLeft, Delivery, FromClient, FromServer, HOST, NetClient, NetConfig,
         NetEntities, NetId, NetMessageExt, NetOwner, NetPlugin, NetServer, NetSet, NetSpawn,
-        NetStatus, NetTick, ReplicateExt, Target, ToClients, ToServer,
+        NetStatus, NetTick, NetView, Predicted, ReplicateExt, Target, ToClients, ToServer,
     };
+    #[cfg(feature = "avian3d")]
+    pub use crate::{CharacterInput, CharacterSync, NetCharacter, Prediction};
 }
+
+/// On a client: what this client moves by itself, ahead of the server. The
+/// smooth values of the server are not shown on it.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct Predicted;
 
 /// The client a listen server is itself.
 pub const HOST: u64 = 0;
@@ -125,6 +138,8 @@ impl Plugin for NetPlugin {
             .init_resource::<replicate::Kinds>()
             .init_resource::<replicate::Sent>()
             .init_resource::<replicate::Held>()
+            .init_resource::<replicate::Arriving>()
+            .init_resource::<NetView>()
             .init_resource::<messages::Routes>()
             .add_message::<ClientJoined>()
             .add_message::<ClientLeft>()
@@ -145,6 +160,10 @@ impl Plugin for NetPlugin {
                     .in_set(NetSet::Receive),
             )
             .add_systems(
+                PreUpdate,
+                smooth::advance.after(NetSet::Receive).run_if(client),
+            )
+            .add_systems(
                 PostUpdate,
                 (
                     (server::clock, server::name_spawned)
@@ -162,6 +181,8 @@ impl Plugin for NetPlugin {
                 ),
             )
             .replicate::<NetOwner>();
+        #[cfg(feature = "avian3d")]
+        predict::plugin(app);
     }
 }
 

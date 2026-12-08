@@ -8,7 +8,9 @@ use serde::de::DeserializeOwned;
 
 use crate::ids::{NetEntities, NetId};
 use crate::protocol::{State, Value, decode, encode};
+use crate::client::NetClient;
 use crate::server::NetServer;
+use crate::smooth::{self, Blend, Smooth};
 use crate::{NetSet, due};
 
 /// One replicated component, as both sides know it.
@@ -48,6 +50,10 @@ pub(crate) struct Held {
     pub whole: u32,
 }
 
+/// The tick of the server the values that are taken right now are of.
+#[derive(Resource, Default)]
+pub(crate) struct Arriving(pub u32);
+
 /// Registers what is replicated.
 pub trait ReplicateExt {
     /// Sends this component of every entity with a [`NetId`] from the server
@@ -56,6 +62,19 @@ pub trait ReplicateExt {
     fn replicate<C>(&mut self) -> &mut Self
     where
         C: Component<Mutability = Mutable> + Serialize + DeserializeOwned + PartialEq;
+
+    /// Like [`replicate`](Self::replicate), but a client moves evenly from
+    /// one value to the next instead of jumping there. For that it shows
+    /// the values a little late, see [`NetView`](crate::NetView). Use it
+    /// for the `Transform` of what moves.
+    fn replicate_smooth<C>(&mut self) -> &mut Self
+    where
+        C: Component<Mutability = Mutable>
+            + Serialize
+            + DeserializeOwned
+            + PartialEq
+            + Clone
+            + Blend;
 }
 
 impl ReplicateExt for App {
@@ -63,25 +82,59 @@ impl ReplicateExt for App {
     where
         C: Component<Mutability = Mutable> + Serialize + DeserializeOwned + PartialEq,
     {
-        let mut kinds = self.world_mut().get_resource_or_init::<Kinds>();
-        let kind = kinds.0.len() as u16;
-        kinds.0.push(Kind {
-            name: std::any::type_name::<C>(),
-            apply: apply::<C>,
-            remove: |world, entity| {
-                if let Ok(mut entity) = world.get_entity_mut(entity) {
-                    entity.remove::<C>();
-                }
-            },
-        });
-        self.add_systems(
-            PostUpdate,
-            collect::<C>(kind)
-                .in_set(NetSet::Collect)
-                .run_if(resource_exists::<NetServer>)
-                .run_if(due),
+        register::<C>(self, apply::<C>, |world, entity| {
+            if let Ok(mut entity) = world.get_entity_mut(entity) {
+                entity.remove::<C>();
+            }
+        })
+    }
+
+    fn replicate_smooth<C>(&mut self) -> &mut Self
+    where
+        C: Component<Mutability = Mutable>
+            + Serialize
+            + DeserializeOwned
+            + PartialEq
+            + Clone
+            + Blend,
+    {
+        register::<C>(self, smooth::apply::<C>, |world, entity| {
+            if let Ok(mut entity) = world.get_entity_mut(entity) {
+                entity.remove::<(C, Smooth<C>)>();
+            }
+        })
+        .add_systems(
+            PreUpdate,
+            smooth::show::<C>
+                .after(smooth::advance)
+                .after(NetSet::Receive)
+                .run_if(resource_exists::<NetClient>),
         )
     }
+}
+
+fn register<C>(
+    app: &mut App,
+    apply: fn(&mut World, Entity, &[u8]),
+    remove: fn(&mut World, Entity),
+) -> &mut App
+where
+    C: Component<Mutability = Mutable> + Serialize,
+{
+    let mut kinds = app.world_mut().get_resource_or_init::<Kinds>();
+    let kind = kinds.0.len() as u16;
+    kinds.0.push(Kind {
+        name: std::any::type_name::<C>(),
+        apply,
+        remove,
+    });
+    app.add_systems(
+        PostUpdate,
+        collect::<C>(kind)
+            .in_set(NetSet::Collect)
+            .run_if(resource_exists::<NetServer>)
+            .run_if(due),
+    )
 }
 
 fn apply<C>(world: &mut World, entity: Entity, bytes: &[u8])
@@ -169,6 +222,7 @@ impl Sent {
 
 /// Takes what the server sent, values of entities that are not there wait.
 pub(crate) fn take(world: &mut World, state: State) {
+    world.resource_mut::<Arriving>().0 = state.tick;
     for value in state.values {
         let key = (value.id, value.kind);
         let entity = {

@@ -134,6 +134,13 @@ impl Default for CharacterState {
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Puppet;
 
+/// The body is where its `Transform` is put, every frame and by somebody
+/// else: a client shows a player of another client like that. Nothing steps
+/// it and nothing eases it between two steps, which would put it back.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[require(Puppet)]
+pub struct Led;
+
 /// Everything the next step of a body depends on. Taken with
 /// [`CharacterSim::snapshot`] and put back with [`CharacterSim::restore`].
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -330,7 +337,7 @@ pub fn drive_animator(
 }
 
 #[cfg(feature = "avian3d")]
-pub use physics::CharacterSim;
+pub use physics::{CharacterSim, has_physics};
 #[cfg(feature = "avian3d")]
 pub(crate) use physics::plugin;
 
@@ -359,7 +366,21 @@ mod physics {
     #[derive(Resource, Default)]
     struct Pushes(Vec<(Entity, Vec3, Vec3)>);
 
+    /// Whether the physics run in this app. A game may leave them out, then
+    /// no character can be stepped.
+    pub fn has_physics(trees: Option<Res<avian3d::collider_tree::ColliderTrees>>) -> bool {
+        trees.is_some()
+    }
+
     pub(crate) fn plugin(app: &mut App) {
+        app.add_observer(|add: On<Add<Led>>, mut commands: Commands| {
+            commands.entity(add.entity).insert(NoTransformEasing);
+        })
+        .add_observer(|remove: On<Remove<Led>>, mut commands: Commands| {
+            commands
+                .entity(remove.entity)
+                .try_remove::<NoTransformEasing>();
+        });
         app.init_resource::<Pushes>()
             // a game may leave the physics out, then nothing walks
             .add_systems(
@@ -514,7 +535,9 @@ mod physics {
         }
 
         /// Puts the body where a snapshot was taken. False before it has a
-        /// capsule.
+        /// capsule. Only inside the fixed steps: between them the body is
+        /// eased and what is written then is lost, use
+        /// [`CharacterController::teleport`] there.
         pub fn restore(&mut self, entity: Entity, snapshot: &CharacterSnapshot) -> bool {
             let Ok((_, mut state, mut motion, mut transform, _)) = self.bodies.get_mut(entity)
             else {

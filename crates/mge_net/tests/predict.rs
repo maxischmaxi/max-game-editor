@@ -1,0 +1,273 @@
+//! A client that walks ahead of the server, and what the others see of it.
+
+use std::time::Duration;
+
+use avian3d::prelude::*;
+use bevy::prelude::*;
+use bevy::time::TimeUpdateStrategy;
+use mge_net::prelude::*;
+use mge_net::{NetCharacter, Predicted, Prediction, exchange};
+use mge_runtime::prelude::*;
+
+const TICK: f32 = 1.0 / 64.0;
+
+fn body() -> impl Bundle {
+    (
+        CharacterController::new(CharacterControllerDef::default()),
+        Health::new(100.0),
+        Weapon {
+            rate: 0.0,
+            ..default()
+        },
+    )
+}
+
+fn app() -> App {
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin::default(),
+        TransformPlugin,
+        bevy::world_serialization::WorldSerializationPlugin,
+        bevy::gltf::GltfPlugin::default(),
+        MgePlugin::default(),
+        PhysicsPlugins::default(),
+        NetPlugin {
+            config: NetConfig {
+                game: "test".into(),
+                ..default()
+            },
+        },
+    ))
+    .init_asset::<Mesh>()
+    .init_asset::<Image>()
+    .init_asset::<StandardMaterial>()
+    .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+        TICK,
+    )))
+    .replicate_smooth::<Transform>()
+    .replicate::<Health>()
+    // what a prefab does in a game: a client builds the body itself
+    .add_observer(
+        |add: On<Add<NetSpawn>>, server: Option<Res<NetServer>>, mut commands: Commands| {
+            if server.is_none() {
+                commands.entity(add.entity).insert(body());
+            }
+        },
+    );
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(200.0, 1.0, 200.0),
+        Transform::from_xyz(0.0, -0.5, 0.0),
+    ));
+    app.finish();
+    app.cleanup();
+    app
+}
+
+fn server() -> App {
+    let mut app = app();
+    app.insert_resource(NetServer::local());
+    app
+}
+
+fn client(server: &mut App, id: u64, ping: u64) -> App {
+    let mut app = app();
+    let mut link = server
+        .world_mut()
+        .resource_mut::<NetServer>()
+        .local_client(id);
+    link.simulate_ping(Duration::from_millis(ping));
+    app.insert_resource(link);
+    app
+}
+
+fn run(server: &mut App, clients: &mut [&mut App], frames: usize) {
+    for _ in 0..frames {
+        server.update();
+        for client in clients.iter_mut() {
+            exchange(server, client);
+            client.update();
+            exchange(server, client);
+        }
+    }
+}
+
+/// A character of the server, steered by `owner` or by the server itself.
+fn character(server: &mut App, owner: Option<u64>, at: Vec3) -> Entity {
+    let world = server.world_mut();
+    let entity = world
+        .spawn((
+            NetSpawn::new(""),
+            NetCharacter,
+            body(),
+            Transform::from_translation(at),
+        ))
+        .id();
+    if let Some(owner) = owner {
+        world.entity_mut(entity).insert(NetOwner(owner));
+    }
+    entity
+}
+
+fn spawned(app: &App, id: u32) -> Entity {
+    let entities = app.world().resource::<NetEntities>();
+    entities.get(NetId::Spawned(id)).expect("it was spawned")
+}
+
+fn place(app: &App, entity: Entity) -> Vec3 {
+    app.world().get::<Transform>(entity).unwrap().translation
+}
+
+fn walk(app: &mut App, entity: Entity, direction: Vec3) {
+    let mut intent = app.world_mut().get_mut::<MoveIntent>(entity).unwrap();
+    intent.direction = direction;
+}
+
+fn stats(app: &App) -> Prediction {
+    *app.world().resource::<Prediction>()
+}
+
+#[test]
+fn a_client_walks_at_once_and_ends_where_the_server_does() {
+    let mut server = server();
+    let mut one = client(&mut server, 1, 200);
+    let there = character(&mut server, Some(1), Vec3::new(2.0, 0.0, 3.0));
+    run(&mut server, &mut [&mut one], 90);
+    let here = spawned(&one, 1);
+    assert!(one.world().get::<Predicted>(here).is_some());
+    assert!(place(&one, here).distance(place(&server, there)) < 0.01);
+
+    // the server hears of it a tenth of a second later
+    let start = place(&server, there);
+    walk(&mut one, here, Vec3::X);
+    run(&mut server, &mut [&mut one], 4);
+    assert!(
+        place(&one, here).x > start.x + 0.01,
+        "{}",
+        place(&one, here)
+    );
+    assert_eq!(place(&server, there), start);
+
+    run(&mut server, &mut [&mut one], 40);
+    one.world_mut().get_mut::<MoveIntent>(here).unwrap().jump = true;
+    run(&mut server, &mut [&mut one], 12);
+    assert!(
+        place(&one, here).y > 0.1,
+        "it jumped: {}",
+        place(&one, here)
+    );
+    run(&mut server, &mut [&mut one], 60);
+    walk(&mut one, here, Vec3::ZERO);
+    run(&mut server, &mut [&mut one], 90);
+
+    let (ours, theirs) = (place(&one, here), place(&server, there));
+    assert!(theirs.x > start.x + 3.0, "{theirs}");
+    assert!(ours.distance(theirs) < 0.01, "{ours} and {theirs}");
+    assert_eq!(stats(&one).corrections, 0, "{:?}", stats(&one));
+}
+
+#[test]
+fn the_server_has_the_last_word() {
+    let mut server = server();
+    let mut one = client(&mut server, 1, 100);
+    let there = character(&mut server, Some(1), Vec3::ZERO);
+    run(&mut server, &mut [&mut one], 90);
+    let here = spawned(&one, 1);
+    walk(&mut one, here, Vec3::X);
+    run(&mut server, &mut [&mut one], 30);
+    assert_eq!(stats(&one).corrections, 0);
+
+    // something only the server knows of moved it
+    let mut to = place(&server, there);
+    to.z = 5.0;
+    CharacterController::teleport(&mut server.world_mut().commands(), there, to);
+    server.world_mut().flush();
+    run(&mut server, &mut [&mut one], 30);
+    walk(&mut one, here, Vec3::ZERO);
+    run(&mut server, &mut [&mut one], 60);
+
+    let (ours, theirs) = (place(&one, here), place(&server, there));
+    assert!((theirs.z - 5.0).abs() < 0.01, "{theirs}");
+    assert!(ours.distance(theirs) < 0.01, "{ours} and {theirs}");
+    let stats = stats(&one);
+    assert_eq!(stats.corrections, 1, "{stats:?}");
+    assert!((stats.error - 5.0).abs() < 0.1, "{stats:?}");
+}
+
+#[test]
+fn somebody_else_moves_evenly_and_a_little_late() {
+    let mut server = server();
+    let mut one = client(&mut server, 1, 100);
+    let mut two = client(&mut server, 2, 100);
+    let there = character(&mut server, Some(1), Vec3::ZERO);
+    run(&mut server, &mut [&mut one, &mut two], 90);
+    let (here, seen) = (spawned(&one, 1), spawned(&two, 1));
+    assert!(two.world().get::<Predicted>(seen).is_none());
+    assert!(two.world().get::<Puppet>(seen).is_some());
+
+    walk(&mut one, here, Vec3::X);
+    run(&mut server, &mut [&mut one, &mut two], 60);
+    let speed = CharacterControllerDef::default().speed;
+    let mut last = place(&two, seen).x;
+    let mut moved = 0;
+    for _ in 0..64 {
+        run(&mut server, &mut [&mut one, &mut two], 1);
+        let now = place(&two, seen).x;
+        let step = now - last;
+        // the server sends every third frame, yet it moves in every one
+        assert!(
+            step > -1e-4 && step < speed * TICK * 2.5,
+            "a step of {step}"
+        );
+        moved += usize::from(step > speed * TICK * 0.3);
+        last = now;
+    }
+    assert!(moved > 56, "it moved in {moved} of 64 frames");
+    let behind = place(&server, there).x - last;
+    assert!(behind > 0.2 && behind < speed * 0.5, "{behind} behind");
+    // for who animates it
+    let state = two.world().get::<CharacterState>(seen).unwrap();
+    assert!(
+        state.velocity.x > speed * 0.9 && state.grounded,
+        "{state:?}"
+    );
+}
+
+#[test]
+fn a_shot_hits_what_the_shooter_saw() {
+    let mut server = server();
+    let mut one = client(&mut server, 1, 200);
+    let shooter = character(&mut server, Some(1), Vec3::ZERO);
+    // the numbers are given in no order to what is spawned in one frame
+    run(&mut server, &mut [&mut one], 1);
+    let target = character(&mut server, None, Vec3::new(12.0, 0.0, -30.0));
+    walk(&mut server, target, Vec3::Z);
+    run(&mut server, &mut [&mut one], 120);
+    let (here, seen) = (spawned(&one, 1), spawned(&one, 2));
+
+    let mut lead = 0.0;
+    for _ in 0..40 {
+        let origin = place(&one, here) + Vec3::Y;
+        let aim = place(&one, seen) + Vec3::Y * 0.9 - origin;
+        lead = place(&server, target).distance(place(&one, seen));
+        let mut intent = one.world_mut().get_mut::<WeaponIntent>(here).unwrap();
+        *intent = WeaponIntent {
+            fire: true,
+            reload: false,
+            origin,
+            direction: aim.normalize(),
+        };
+        run(&mut server, &mut [&mut one], 1);
+    }
+    // it aimed where the target is no more
+    let radius = CharacterControllerDef::default().radius;
+    assert!(lead > radius * 2.0, "the target is {lead} ahead");
+    let health = |app: &App, entity| *app.world().get::<Health>(entity).unwrap();
+    assert!(health(&server, target).current < 100.0, "the shots missed");
+    assert_eq!(health(&server, shooter).current, 100.0);
+    // the client did not decide it, it was told
+    run(&mut server, &mut [&mut one], 30);
+    assert_eq!(health(&one, seen), health(&server, target));
+}
