@@ -9,6 +9,10 @@ use crate::{AssetRef, Document, DocumentKind, Rgba};
 pub const MAX_KEYS: usize = 8;
 /// Most particles one emitter may hold.
 pub const MAX_PARTICLES: u32 = 4096;
+/// Most particles an emitter simulated on the graphics card may hold.
+pub const MAX_GPU_PARTICLES: u32 = 262_144;
+/// Most points of the trail behind one particle.
+pub const MAX_TRAIL_POINTS: usize = 16;
 
 /// Layers of particles that play together, like sparks over smoke.
 /// Stored as `vfx/<name>.vfx.ron`.
@@ -85,6 +89,83 @@ pub enum EffectSpace {
     World,
     /// Particles follow the emitter.
     Local,
+}
+
+/// When a sub emitter emits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SubEvent {
+    /// Where a particle is born.
+    Birth,
+    /// Where a particle dies, like sparks when a firework bursts.
+    #[default]
+    Death,
+}
+
+/// Another emitter of the effect that emits where particles of this one are
+/// born or die.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubEmitterDef {
+    /// The name of the other emitter. It emits nothing of its own then, only
+    /// set its rate to 0 and give it no bursts.
+    pub emitter: String,
+    pub on: SubEvent,
+    /// Particles per event.
+    pub count: FloatRange,
+    /// Share of the speed of the particle the new ones keep, 0 to 1.
+    pub inherit: f32,
+}
+
+impl Default for SubEmitterDef {
+    fn default() -> Self {
+        Self {
+            emitter: String::new(),
+            on: SubEvent::Death,
+            count: FloatRange::fixed(8.0),
+            inherit: 0.0,
+        }
+    }
+}
+
+/// A ribbon behind each particle along the way it went.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrailDef {
+    /// Seconds the ribbon reaches back.
+    pub time: f32,
+    /// Points of the ribbon, at most [`MAX_TRAIL_POINTS`].
+    pub points: u32,
+    /// Share of the size of the particle the ribbon starts with, it gets
+    /// thinner and fades towards its end.
+    pub width: f32,
+}
+
+impl Default for TrailDef {
+    fn default() -> Self {
+        Self {
+            time: 0.3,
+            points: 8,
+            width: 1.0,
+        }
+    }
+}
+
+impl TrailDef {
+    pub fn points(&self) -> usize {
+        (self.points as usize).clamp(2, MAX_TRAIL_POINTS)
+    }
+}
+
+/// Where the particles of an emitter are moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Simulation {
+    /// On the processor: sub emitters and trails work, few thousand particles.
+    #[default]
+    Cpu,
+    /// On the graphics card: hundreds of thousands, but no sub emitters,
+    /// trails or sorting. Where there are no compute shaders, as in the
+    /// browser, it falls back to the processor and its limit.
+    Gpu,
 }
 
 /// Particles emitted at once.
@@ -323,6 +404,10 @@ pub struct EmitterDef {
     pub speed_over_life: EffectCurve,
     /// Stretches the particle along its way, 0 for off.
     pub stretch: f32,
+
+    pub simulation: Simulation,
+    pub sub_emitters: Vec<SubEmitterDef>,
+    pub trail: Option<TrailDef>,
 }
 
 impl Default for EmitterDef {
@@ -357,6 +442,9 @@ impl Default for EmitterDef {
             color_over_life: EffectGradient::default(),
             speed_over_life: EffectCurve::constant(1.0),
             stretch: 0.0,
+            simulation: Simulation::Cpu,
+            sub_emitters: Vec::new(),
+            trail: None,
         }
     }
 }
@@ -364,6 +452,16 @@ impl Default for EmitterDef {
 impl EmitterDef {
     /// The limit that is kept, whatever the file says.
     pub fn limit(&self) -> usize {
+        let most = match self.simulation {
+            Simulation::Cpu => MAX_PARTICLES,
+            Simulation::Gpu => MAX_GPU_PARTICLES,
+        };
+        self.max_particles.min(most) as usize
+    }
+
+    /// The limit on the processor, also of an emitter meant for the graphics
+    /// card where there is none.
+    pub fn cpu_limit(&self) -> usize {
         self.max_particles.min(MAX_PARTICLES) as usize
     }
 

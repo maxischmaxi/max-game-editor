@@ -138,7 +138,8 @@ pub struct Profile {
     /// Milliseconds of the frame that runs, fixed steps add up.
     now: Vec<f32>,
     started: Vec<Option<Instant>>,
-    /// The game writes its snapshots here.
+    /// The game writes its snapshots here, the browser has no files.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     file: Option<PathBuf>,
     wait: f32,
     snapshot: ProfileSnapshot,

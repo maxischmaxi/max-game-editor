@@ -6,11 +6,11 @@ use bevy::{
     pbr::{Material, MaterialPipeline, MaterialPipelineKey, MaterialPlugin},
     prelude::*,
     render::{
-        storage::ShaderBuffer,
         render_resource::{
-        AsBindGroup, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError,
-        TextureDimension, TextureFormat,
+            AsBindGroup, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+            TextureDimension, TextureFormat,
         },
+        storage::ShaderBuffer,
     },
     shader::ShaderRef,
 };

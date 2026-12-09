@@ -78,11 +78,12 @@ pub const OPS: &[OpSpec] = &[
         title: "Open a document",
         description: "Makes a map or a prefab the open document, the one edits without `doc` \
                       go to and the window shows. An animator or a behavior tree, named by its \
-                      path, is shown in its workspace, a cue in the inspector.",
+                      path, is shown in its workspace, an effect in the vfx workspace, a cue in \
+                      the inspector.",
         input_schema: || {
             object(
                 json!({
-                    "kind": {"type": "string", "enum": ["map", "prefab", "animator", "behavior", "cue"]},
+                    "kind": {"type": "string", "enum": ["map", "prefab", "animator", "behavior", "effect", "cue"]},
                     "name": {"type": "string"},
                 }),
                 &["kind", "name"],
@@ -369,11 +370,15 @@ fn open(ctx: &mut Ctx, args: Value) -> OpResult {
         let shown = match args.kind.as_str() {
             "animator" => {
                 ctx.editor.open_animator(&path);
-                ctx.editor.animator_doc().is_some_and(|doc| doc.path == path)
+                ctx.editor
+                    .animator_doc()
+                    .is_some_and(|doc| doc.path == path)
             }
             _ => {
                 ctx.editor.open_behavior(&path);
-                ctx.editor.behavior_doc().is_some_and(|doc| doc.path == path)
+                ctx.editor
+                    .behavior_doc()
+                    .is_some_and(|doc| doc.path == path)
             }
         };
         if !shown {
@@ -385,6 +390,17 @@ fn open(ctx: &mut Ctx, args: Value) -> OpResult {
         return Ok(Reply::said(
             format!("{} is open", args.name),
             json!({"doc": format!("{}:{}", args.kind, args.name)}),
+        ));
+    }
+    if args.kind == "effect" {
+        load(&mut ctx.editor.project, &args.kind, &args.name);
+        let index = (ctx.editor.project.effects.iter())
+            .position(|doc| doc.name == args.name)
+            .ok_or_else(|| OpError::not_found(format!("there is no effect {}", args.name)))?;
+        ctx.editor.open_effect(index);
+        return Ok(Reply::said(
+            format!("{} is open", args.name),
+            json!({"doc": format!("effect:{}", args.name)}),
         ));
     }
     if args.kind == "cue" {
@@ -401,7 +417,7 @@ fn open(ctx: &mut Ctx, args: Value) -> OpResult {
     }
     if args.kind != "map" && args.kind != "prefab" {
         return Err(OpError::invalid(
-            "only a map, a prefab, an animator, a behavior tree or a cue can be opened",
+            "only a map, a prefab, an animator, a behavior tree, an effect or a cue can be opened",
         ));
     }
     let doc = format!("{}:{}", args.kind, args.name);

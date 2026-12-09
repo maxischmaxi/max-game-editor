@@ -1,7 +1,7 @@
 //! The simulation of one emitter. Plain data, no engine types beyond math.
 
 use bevy::math::{Quat, Vec3};
-use mge_format::{EffectSpace, EmitShape, EmitterDef};
+use mge_format::{EffectSpace, EmitShape, EmitterDef, MAX_TRAIL_POINTS, SubEvent};
 
 /// Longest step simulated at once, a hitch does not fling particles away.
 pub const MAX_STEP: f32 = 0.1;
@@ -45,9 +45,50 @@ impl Particle {
     }
 }
 
+/// The way a particle went, the newest point first. In the space of its
+/// particles.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Trail {
+    pub points: [Vec3; MAX_TRAIL_POINTS],
+    pub len: u8,
+    /// Seconds until the next point.
+    wait: f32,
+}
+
+impl Default for Trail {
+    fn default() -> Self {
+        Self {
+            points: [Vec3::ZERO; MAX_TRAIL_POINTS],
+            len: 0,
+            wait: 0.0,
+        }
+    }
+}
+
+impl Trail {
+    pub fn points(&self) -> &[Vec3] {
+        &self.points[..self.len as usize]
+    }
+}
+
+/// Where a particle was born or died and how fast it went, for the sub
+/// emitters. In the space of its particles until the effect turns it into
+/// the world.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spark {
+    pub position: Vec3,
+    pub velocity: Vec3,
+}
+
 #[derive(Debug, Clone)]
 pub struct EmitterState {
     pub particles: Vec<Particle>,
+    /// One per particle when the emitter draws trails, else empty.
+    pub trails: Vec<Trail>,
+    /// Births and deaths since the effect last took them, only while a sub
+    /// emitter waits for them.
+    pub born: Vec<Spark>,
+    pub died: Vec<Spark>,
     /// Seconds since the start, the delay included.
     pub time: f32,
     /// No new particles, the ones there finish.
@@ -66,12 +107,23 @@ impl EmitterState {
             for particle in &mut self.particles {
                 particle.position -= by;
             }
+            for trail in &mut self.trails {
+                for point in &mut trail.points[..trail.len as usize] {
+                    *point -= by;
+                }
+            }
+            for spark in self.born.iter_mut().chain(&mut self.died) {
+                spark.position -= by;
+            }
         }
     }
 
     pub fn new(seed: u32) -> Self {
         Self {
             particles: Vec::new(),
+            trails: Vec::new(),
+            born: Vec::new(),
+            died: Vec::new(),
             time: 0.0,
             stopped: false,
             carry: 0.0,
@@ -84,6 +136,9 @@ impl EmitterState {
     /// Back to the start, the random numbers go on.
     pub fn restart(&mut self) {
         self.particles.clear();
+        self.trails.clear();
+        self.born.clear();
+        self.died.clear();
         self.time = 0.0;
         self.carry = 0.0;
         self.stopped = false;
@@ -146,7 +201,12 @@ impl EmitterState {
     }
 
     fn spawn(&mut self, def: &EmitterDef, origin: &Origin, at: Vec3) {
-        if self.particles.len() >= def.limit() {
+        self.spawn_pushed(def, origin, at, Vec3::ZERO);
+    }
+
+    /// `push` is added to the velocity, in the space of the particles.
+    fn spawn_pushed(&mut self, def: &EmitterDef, origin: &Origin, at: Vec3, push: Vec3) {
+        if self.particles.len() >= def.cpu_limit() {
             return;
         }
         let (offset, direction) = self.start(def.shape);
@@ -160,7 +220,7 @@ impl EmitterState {
         let speed = def.speed.at(self.unit()) * origin.scale;
         let particle = Particle {
             position: offset,
-            velocity: direction * speed,
+            velocity: direction * speed + push,
             age: 0.0,
             life: def.lifetime.at(self.unit()).max(0.01),
             size: def.size.at(self.unit()) * origin.scale,
@@ -168,7 +228,60 @@ impl EmitterState {
             spin: def.spin.at(self.unit()).to_radians(),
             seed: self.next(),
         };
+        if def.sub_emitters.iter().any(|sub| sub.on == SubEvent::Birth) {
+            self.born.push(Spark {
+                position: particle.position,
+                velocity: particle.velocity,
+            });
+        }
         self.particles.push(particle);
+        if def.trail.is_some() {
+            self.trails.push(Trail::default());
+        }
+    }
+
+    /// Emits `count` particles at a place in the world, for a sub emitter.
+    /// `push` is a velocity in the world that is added to theirs.
+    pub fn emit_at(
+        &mut self,
+        def: &EmitterDef,
+        origin: &Origin,
+        at: Vec3,
+        push: Vec3,
+        count: usize,
+    ) {
+        let (at, push) = match def.space {
+            EffectSpace::World => (at, push),
+            // the particles of a local emitter live around it
+            EffectSpace::Local => {
+                let back = origin.rotation.inverse();
+                (back * (at - origin.translation), back * push)
+            }
+        };
+        for _ in 0..count {
+            // the shape starts them around the place, not around the emitter
+            let start = match def.space {
+                EffectSpace::World => at,
+                EffectSpace::Local => Vec3::ZERO,
+            };
+            let before = self.particles.len();
+            self.spawn_pushed(def, origin, start, push);
+            if def.space == EffectSpace::Local
+                && let Some(particle) = self.particles.get_mut(before)
+            {
+                particle.position += at;
+            }
+        }
+    }
+
+    /// A random number for the graphics card, which draws its own from it.
+    pub fn seed(&mut self) -> u32 {
+        self.next()
+    }
+
+    /// A random number of a range, for the count of a sub emitter.
+    pub fn roll(&mut self, range: mge_format::FloatRange) -> f32 {
+        range.at(self.unit())
     }
 
     /// Seconds after the delay at which nothing new comes any more.
@@ -188,12 +301,33 @@ impl EmitterState {
         let keep = (1.0 - def.drag * dt).max(0.0);
         let steady = def.speed_over_life.is_constant();
         let pace = def.speed_over_life.sample(0.0);
+        let deaths = def.sub_emitters.iter().any(|sub| sub.on == SubEvent::Death);
+        let trail = def.trail.map(|trail| {
+            (
+                trail.points(),
+                trail.time.max(0.001) / (trail.points() - 1) as f32,
+            )
+        });
+        // a trail switched on or off while it plays
+        match trail {
+            Some(_) => self.trails.resize(self.particles.len(), Trail::default()),
+            None => self.trails.clear(),
+        }
         let mut index = 0;
         while index < self.particles.len() {
             let particle = &mut self.particles[index];
             particle.age += dt;
             if particle.age >= particle.life {
+                if deaths {
+                    self.died.push(Spark {
+                        position: particle.position,
+                        velocity: particle.velocity,
+                    });
+                }
                 self.particles.swap_remove(index);
+                if trail.is_some() {
+                    self.trails.swap_remove(index);
+                }
                 continue;
             }
             particle.velocity = (particle.velocity + gravity * dt) * keep;
@@ -202,20 +336,53 @@ impl EmitterState {
             } else {
                 def.speed_over_life.sample(particle.progress())
             };
+            let was = particle.position;
             particle.position += particle.velocity * pace * dt;
             particle.rotation += particle.spin * dt;
+            if let Some((most, every)) = trail {
+                let trail = &mut self.trails[index];
+                trail.wait -= dt;
+                if trail.len == 0 || trail.wait <= 0.0 {
+                    // the newest point is where the particle was, the
+                    // ribbon then reaches from where it is now to it
+                    trail.points.copy_within(0..most - 1, 1);
+                    trail.points[0] = was;
+                    trail.len = (trail.len + 1).min(most as u8);
+                    trail.wait += every;
+                    trail.wait = trail.wait.max(0.0);
+                }
+            }
             index += 1;
         }
 
+        let (count, from) = self.emission(def, origin, dt, rate_scale);
+        for index in 0..count {
+            // spread along the way the emitter went, or a fast one leaves gaps
+            let share = (index + 1) as f32 / count as f32;
+            self.spawn(def, origin, from.lerp(origin.translation, share));
+        }
+    }
+
+    /// Lets the time of the emitter pass and says how many particles are
+    /// born in this step, and where the emitter was before it. The particles
+    /// themselves are left alone, the graphics card may move them.
+    pub fn emission(
+        &mut self,
+        def: &EmitterDef,
+        origin: &Origin,
+        dt: f32,
+        rate_scale: f32,
+    ) -> (usize, Vec3) {
+        let dt = dt.clamp(0.0, MAX_STEP);
         let before = self.time - def.delay;
         self.time += dt;
         let now = self.time - def.delay;
         let from = self.last.replace(origin.translation);
+        let from = from.unwrap_or(origin.translation);
         if self.stopped || now <= 0.0 || dt <= 0.0 {
-            return;
+            return (0, from);
         }
         let before = before.max(0.0);
-        let from = from.unwrap_or(origin.translation);
 
         // seconds of this step in which the rate runs
         let running = if def.looping {
@@ -246,18 +413,17 @@ impl EmitterState {
             }
         }
 
-        let count = count as usize;
-        for index in 0..count {
-            // spread along the way the emitter went, or a fast one leaves gaps
-            let share = (index + 1) as f32 / count as f32;
-            self.spawn(def, origin, from.lerp(origin.translation, share));
-        }
+        (count as usize, from)
+    }
+
+    /// Whether nothing new will come.
+    pub fn over(&self, def: &EmitterDef) -> bool {
+        self.stopped || (!def.looping && self.time > def.delay + Self::end(def))
     }
 
     /// Whether nothing is left and nothing will come.
     pub fn done(&self, def: &EmitterDef) -> bool {
-        let over = self.stopped || (!def.looping && self.time > def.delay + Self::end(def));
-        over && self.particles.is_empty()
+        self.over(def) && self.particles.is_empty() && self.born.is_empty() && self.died.is_empty()
     }
 }
 
@@ -424,6 +590,92 @@ mod tests {
         let mut third = EmitterState::new(43);
         run(&mut third, &def, 2.0, 120);
         assert_ne!(one.particles, third.particles);
+    }
+
+    #[test]
+    fn a_trail_follows_its_particle() {
+        let def = EmitterDef {
+            rate: 0.0,
+            bursts: vec![BurstDef {
+                time: 0.0,
+                count: FloatRange::fixed(1.0),
+            }],
+            speed: FloatRange::fixed(2.0),
+            shape: EmitShape::Box { size: Vec3::ZERO },
+            trail: Some(mge_format::TrailDef {
+                time: 0.4,
+                points: 5,
+                width: 1.0,
+            }),
+            ..steady()
+        };
+        let mut state = EmitterState::new(1);
+        run(&mut state, &def, 1.0, 100);
+        assert_eq!(state.trails.len(), 1);
+        let (particle, trail) = (state.particles[0], state.trails[0]);
+        assert_eq!(trail.len, 5);
+        // the points lie behind the particle, the oldest farthest
+        let mut last = particle.position.y;
+        for point in trail.points() {
+            assert!(point.y < last, "{:?}", trail.points());
+            last = point.y;
+        }
+        // and reach back its time, and at most one step between points more
+        let reach = particle.position.y - last;
+        assert!((0.75..=1.05).contains(&reach), "{reach}");
+    }
+
+    #[test]
+    fn deaths_are_kept_for_the_sub_emitters() {
+        let def = EmitterDef {
+            lifetime: FloatRange::fixed(0.2),
+            sub_emitters: vec![mge_format::SubEmitterDef {
+                emitter: "sparks".into(),
+                ..Default::default()
+            }],
+            ..steady()
+        };
+        let mut state = EmitterState::new(1);
+        run(&mut state, &def, 1.0, 60);
+        // about ten were born and all but the last two died
+        assert!((7..=10).contains(&state.died.len()), "{}", state.died.len());
+        assert!(state.born.is_empty());
+        // without a sub emitter nothing is kept
+        let mut plain = EmitterState::new(1);
+        run(&mut plain, &steady(), 1.0, 60);
+        assert!(plain.died.is_empty());
+    }
+
+    #[test]
+    fn a_sub_emitter_emits_at_a_place() {
+        let def = EmitterDef {
+            rate: 0.0,
+            speed: FloatRange::fixed(0.0),
+            shape: EmitShape::Box { size: Vec3::ZERO },
+            ..steady()
+        };
+        let mut state = EmitterState::new(1);
+        let at = Vec3::new(3.0, 4.0, 5.0);
+        state.emit_at(&def, &Origin::default(), at, Vec3::X, 6);
+        assert_eq!(state.particles.len(), 6);
+        assert!(
+            state
+                .particles
+                .iter()
+                .all(|p| p.position == at && p.velocity == Vec3::X)
+        );
+        // a local emitter keeps them where they are in the world
+        let local = EmitterDef {
+            space: EffectSpace::Local,
+            ..def
+        };
+        let origin = Origin {
+            translation: Vec3::new(1.0, 0.0, 0.0),
+            ..Default::default()
+        };
+        let mut state = EmitterState::new(1);
+        state.emit_at(&local, &origin, at, Vec3::ZERO, 1);
+        assert_eq!(state.particles[0].position, at - origin.translation);
     }
 
     #[test]

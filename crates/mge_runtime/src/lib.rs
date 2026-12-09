@@ -600,6 +600,7 @@ impl Plugin for MgePlugin {
         bevy::asset::embedded_asset!(app, "sky/sky.wesl");
         bevy::asset::embedded_asset!(app, "particles/particles.wesl");
         bevy::asset::embedded_asset!(app, "particles/buffer.wesl");
+        bevy::asset::embedded_asset!(app, "particles/gpu.wesl");
         let rendered = app.is_plugin_added::<bevy::pbr::PbrPlugin>();
         if rendered {
             app.add_plugins(MaterialPlugin::<MgeShaderMaterial>::default());
@@ -667,6 +668,7 @@ impl Plugin for MgePlugin {
             terrain::material::plugin(app);
             sky::material::plugin(app);
             particles::material::plugin(app);
+            app.add_plugins(particles::gpu::GpuParticlesPlugin);
             water::draw_plugin(app);
             decal::draw_plugin(app);
         }

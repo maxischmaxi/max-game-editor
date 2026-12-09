@@ -1,7 +1,9 @@
-//! Particle effects: simulated on the cpu, drawn as quads that face the
-//! camera. An emitter writes its particles into a buffer of its own, or into a
-//! mesh of its own where storage buffers are missing.
+//! Particle effects: simulated on the cpu, or on the graphics card for
+//! emitters that ask for it, drawn as quads that face the camera. An emitter
+//! writes its particles into a buffer of its own, or into a mesh of its own
+//! where storage buffers are missing.
 
+pub mod gpu;
 pub mod material;
 pub mod mesh;
 pub mod sim;
@@ -18,11 +20,12 @@ use bevy::{
     prelude::*,
     render::storage::ShaderBuffer,
 };
-use mge_format::{EffectBlend, EffectDef, EffectSpace};
+use mge_format::{EffectBlend, EffectDef, EffectSpace, Simulation};
 
 use crate::ActiveWorld;
 use crate::assets::{MgeLoadError, MgeWorld, read_document};
 use crate::paths::{resolve, world_root};
+use gpu::{GpuEmitter, GpuParticles, GpuRun};
 use material::{Dot, ParticleBufferMaterial, ParticleMaterial};
 use mesh::{Buffers, Packed};
 use sim::{EmitterState, Origin};
@@ -150,6 +153,8 @@ struct Running {
     buffer: Option<Handle<ShaderBuffer>>,
     /// Quads of the shared mesh in use, with a buffer.
     quads: usize,
+    /// Set when the graphics card moves its particles.
+    gpu: Option<GpuRun>,
 }
 
 /// Whether emitters write buffers instead of meshes. WebGL2 has no storage
@@ -194,13 +199,19 @@ impl EffectState {
             let space = effect
                 .and_then(|effect| effect.def.emitters.get(index))
                 .map(|def| def.space);
-            running.state.shift(by, space != Some(EffectSpace::Local));
+            let world = space != Some(EffectSpace::Local);
+            running.state.shift(by, world);
+            if let Some(gpu) = running.gpu.as_mut().filter(|_| world) {
+                gpu.shift += by;
+            }
         }
     }
 
     pub fn particles(&self) -> usize {
         (self.emitters.iter())
-            .map(|running| running.state.particles.len())
+            .map(|running| {
+                running.state.particles.len() + running.gpu.as_ref().map_or(0, GpuRun::alive)
+            })
             .sum()
     }
 
@@ -340,6 +351,8 @@ struct Drawing<'w, 's> {
     buffers: Option<ResMut<'w, Assets<ShaderBuffer>>>,
     quads: ResMut<'w, QuadMeshes>,
     mode: Res<'w, ParticleDrawing>,
+    compute: Res<'w, GpuParticles>,
+    gpu: Query<'w, 's, &'static mut GpuEmitter>,
     dot: Option<Res<'w, Dot>>,
     #[allow(clippy::type_complexity)]
     drawn: Query<
@@ -401,6 +414,7 @@ impl Drawing<'_, '_> {
                 mesh: mesh.filter(|_| !buffered),
                 buffer: None,
                 quads: mesh::bucket(0),
+                gpu: None,
             });
         }
         let (Some(materials), Some(dot)) = (self.materials.as_mut(), self.dot.as_ref()) else {
@@ -413,11 +427,33 @@ impl Drawing<'_, '_> {
                 && let (Some(buffers), Some(materials)) =
                     (self.buffers.as_mut(), self.buffer_materials.as_mut())
             {
+                let on_gpu = def.simulation == Simulation::Gpu && self.compute.0;
                 // as large as the emitter can get, so it is never moved
-                let size = (mesh::bucket(def.limit()) * size_of::<Packed>()) as u64;
+                let quads = match on_gpu {
+                    true => def.limit(),
+                    false => def.cpu_limit() * mesh::quads_per_particle(def),
+                };
+                let size = (mesh::bucket(quads) * size_of::<Packed>()) as u64;
                 let mut buffer = ShaderBuffer::with_size(size, default());
                 buffer.label = "particles".into();
                 let buffer = buffers.add(buffer);
+                let mut drawn = self.commands.entity(running.drawn);
+                drawn.remove::<GpuEmitter>();
+                running.gpu = None;
+                if on_gpu {
+                    let particles = gpu::particle_buffer(def.limit(), buffers);
+                    drawn.insert(GpuEmitter {
+                        params: [Vec4::ZERO; gpu::ROWS],
+                        particles,
+                        drawn: buffer.clone(),
+                    });
+                    // the ring has particles anywhere, every slot is drawn
+                    running.quads = mesh::bucket(quads);
+                    if let Some(meshes) = self.meshes.as_mut() {
+                        drawn.insert(Mesh3d(self.quads.get(running.quads, meshes)));
+                    }
+                    running.gpu = Some(GpuRun::new());
+                }
                 let material = materials.add(ParticleBufferMaterial::new(
                     texture.unwrap_or_else(|| dot.0.clone()),
                     def.blend == EffectBlend::Additive,
@@ -459,6 +495,7 @@ fn simulate(
     mut order: Local<Vec<u32>>,
     mut depths: Local<Vec<f32>>,
     mut packed: Local<Vec<Packed>>,
+    mut sparks: Local<Vec<(usize, sim::Spark, mge_format::FloatRange, f32)>>,
 ) {
     let changed: HashSet<AssetId<MgeEffect>> = (changes.read())
         .filter_map(|change| match change {
@@ -471,6 +508,8 @@ fn simulate(
         .find(|(_, camera)| camera.is_active)
         .map(|(transform, _)| (transform.translation(), transform.forward().as_vec3()));
     let mut total = 0;
+    // not held against the budget, the graphics card has its own limits
+    let mut gpu_total = 0;
     for (entity, mut particles, mut state, transform, visible, pooled, alive) in &mut emitters {
         let id = particles.handle.id();
         let Some(effect) = effects.get(id) else {
@@ -497,6 +536,9 @@ fn simulate(
             particles.bypass_change_detection().restart = false;
             for running in &mut state.emitters {
                 running.state.restart();
+                if let Some(gpu) = running.gpu.as_mut() {
+                    gpu.restart();
+                }
             }
         }
         let (scale, rotation, translation) = transform.to_scale_rotation_translation();
@@ -510,6 +552,7 @@ fn simulate(
 
             // a looping emitter nobody saw only lets its time pass
             let unseen = camera.is_some()
+                && running.gpu.is_none()
                 && def.looping
                 && !running.state.particles.is_empty()
                 // a mesh shown only now was not looked at yet
@@ -541,6 +584,53 @@ fn simulate(
                 budget.quality.clamp(0.0, 1.0)
             };
             let dt = dt * particles.speed.max(0.0);
+            if let Some(run) = running.gpu.as_mut() {
+                let (born, from) = running.state.emission(def, &origin, dt, rate);
+                done &= running.state.over(def) && run.alive() == 0;
+                let Some((mut place, mut global, mut aabb, mut shown, _)) = drawn else {
+                    continue;
+                };
+                // the mesh stands where the emitter is, its box is as far
+                // as a particle can fly
+                let offset = if world { translation } else { Vec3::ZERO };
+                *place = if world {
+                    Transform::from_translation(offset)
+                } else {
+                    Transform {
+                        translation,
+                        rotation,
+                        scale,
+                    }
+                };
+                *global = GlobalTransform::from(*place);
+                let reach = Vec3::splat(gpu::reach(def, origin.scale));
+                *aabb = Aabb::from_min_max(-reach, reach);
+                let limit = def.limit() as u32;
+                let params = gpu::step(
+                    run,
+                    gpu::Step {
+                        def,
+                        origin: &origin,
+                        from,
+                        dt: dt.clamp(0.0, sim::MAX_STEP),
+                        born: born as u32,
+                        seed: running.state.seed(),
+                        tint,
+                        offset,
+                        time: running.state.time,
+                    },
+                    limit,
+                );
+                gpu_total += run.alive();
+                shown.set_if_neq(match run.alive() {
+                    0 => Visibility::Hidden,
+                    _ => Visibility::Inherited,
+                });
+                if let Ok(mut emitter) = drawing.gpu.get_mut(running.drawn) {
+                    emitter.params = params;
+                }
+                continue;
+            }
             running.state.step(def, &origin, dt, rate);
             total += running.state.particles.len();
             done &= running.state.done(def);
@@ -548,7 +638,8 @@ fn simulate(
             let Some((mut place, mut global, mut aabb, mut shown, _)) = drawn else {
                 continue;
             };
-            let Some((min, max)) = mesh::bounds(def, &running.state.particles) else {
+            let all = mesh::Drawn::new(&running.state.particles, &running.state.trails);
+            let Some((min, max)) = mesh::bounds(def, all) else {
                 shown.set_if_neq(Visibility::Hidden);
                 continue;
             };
@@ -597,7 +688,7 @@ fn simulate(
                 .zip(drawing.buffers.as_mut())
                 .and_then(|(handle, buffers)| buffers.get_mut(handle))
             {
-                mesh::pack(&mut packed, def, &running.state.particles, order, offset, tint);
+                mesh::pack(&mut packed, def, all, order, offset, tint);
                 let size = buffer.buffer_size();
                 let fits = size as usize / size_of::<Packed>();
                 packed.truncate(fits);
@@ -621,17 +712,70 @@ fn simulate(
                 .and_then(|(handle, meshes)| meshes.get_mut(handle));
             if let Some(mut mesh) = mesh {
                 let mut buffers = Buffers::take(&mut mesh);
-                buffers.fill(
-                    def,
-                    &running.state.particles,
-                    order,
-                    offset,
-                    tint,
-                );
+                buffers.fill(def, all, order, offset, tint);
                 buffers.give(&mut mesh);
             }
         }
 
+        // what was born or died emits from the emitters that wait for it
+        sparks.clear();
+        for (index, running) in state.emitters.iter_mut().enumerate() {
+            let def = &effect.def.emitters[index];
+            let (born, died) = (&mut running.state.born, &mut running.state.died);
+            for sub in &def.sub_emitters {
+                let Some(target) =
+                    (effect.def.emitters.iter()).position(|other| other.name == sub.emitter)
+                else {
+                    continue;
+                };
+                let from = match sub.on {
+                    mge_format::SubEvent::Birth => &*born,
+                    mge_format::SubEvent::Death => &*died,
+                };
+                for spark in from {
+                    // into the world, the particles of a local emitter live around it
+                    let spark = match def.space {
+                        EffectSpace::World => *spark,
+                        EffectSpace::Local => sim::Spark {
+                            position: transform.transform_point(spark.position),
+                            velocity: rotation * spark.velocity,
+                        },
+                    };
+                    sparks.push((target, spark, sub.count, sub.inherit.clamp(0.0, 1.0)));
+                }
+            }
+            born.clear();
+            died.clear();
+        }
+        let quality = budget.quality.clamp(0.0, 1.0);
+        for (target, spark, count, inherit) in sparks.drain(..) {
+            let def = &effect.def.emitters[target];
+            let running = &mut state.emitters[target];
+            if !particles.playing || total >= budget.max_particles {
+                continue;
+            }
+            let origin = Origin {
+                translation,
+                rotation,
+                scale: particles.scale
+                    * if def.space == EffectSpace::World {
+                        scale.max_element()
+                    } else {
+                        1.0
+                    },
+            };
+            let count = (running.state.roll(count) * quality).round().max(0.0) as usize;
+            let before = running.state.particles.len();
+            running.state.emit_at(
+                def,
+                &origin,
+                spark.position,
+                spark.velocity * inherit,
+                count,
+            );
+            total += running.state.particles.len() - before;
+            done = false;
+        }
         if !done {
             if !alive {
                 drawing.commands.entity(entity).insert(EffectAlive);
@@ -651,7 +795,7 @@ fn simulate(
             }
         }
     }
-    count.0 = total;
+    count.0 = total + gpu_total;
 }
 
 /// The drawing entities have no parent, they go with their effect.
@@ -685,6 +829,7 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<Pool>()
         .init_resource::<ParticleDrawing>()
         .init_resource::<QuadMeshes>()
+        .init_resource::<GpuParticles>()
         .add_observer(clean_up)
         .add_systems(PreUpdate, (collect, quality))
         .add_systems(

@@ -4,7 +4,8 @@ use bevy::math::Vec3;
 use bevy_egui::egui::{self, DragValue};
 use mge_format::{
     BurstDef, EffectBlend, EffectCurve, EffectSpace, EmitShape, EmitterDef, FloatRange, FrameMode,
-    MAX_PARTICLES,
+    MAX_GPU_PARTICLES, MAX_PARTICLES, MAX_TRAIL_POINTS, Simulation, SubEmitterDef, SubEvent,
+    TrailDef,
 };
 
 use super::inspector::{color, drag, fill, grid, pick, row, row_hint, vec3};
@@ -175,8 +176,25 @@ fn render(ui: &mut egui::Ui, emitter: &mut EmitterDef, images: &[&str]) {
                 combo(ui, "space", width, &mut emitter.space, &spaces);
             },
         );
+        row_hint(
+            ui,
+            "runs on",
+            "graphics card: hundreds of thousands of particles, but no trails, sub emitters or sorting. In the browser it runs on the processor",
+            |ui| {
+                let runs = [
+                    ("processor", Simulation::Cpu),
+                    ("graphics card", Simulation::Gpu),
+                ];
+                let width = ui.available_width() - 8.0;
+                combo(ui, "simulation", width, &mut emitter.simulation, &runs);
+            },
+        );
+        let most = match emitter.simulation {
+            Simulation::Cpu => MAX_PARTICLES,
+            Simulation::Gpu => MAX_GPU_PARTICLES,
+        };
         row_hint(ui, "most", "particles alive at once", |ui| {
-            whole(ui, &mut emitter.max_particles, MAX_PARTICLES);
+            whole(ui, &mut emitter.max_particles, most);
         });
     });
 }
@@ -409,6 +427,116 @@ fn over_life(ui: &mut egui::Ui, emitter: &mut EmitterDef) {
     });
 }
 
+fn trail(ui: &mut egui::Ui, emitter: &mut EmitterDef) {
+    theme::section(ui, "Trail");
+    if emitter.simulation == Simulation::Gpu {
+        ui.weak("only on the processor");
+        return;
+    }
+    grid(ui, "trail", |ui| {
+        row_hint(ui, "trail", "a ribbon behind every particle", |ui| {
+            let mut on = emitter.trail.is_some();
+            theme::switch(ui, &mut on);
+            match (on, emitter.trail.is_some()) {
+                (true, false) => emitter.trail = Some(TrailDef::default()),
+                (false, true) => emitter.trail = None,
+                _ => {}
+            }
+        });
+        let Some(trail) = emitter.trail.as_mut() else {
+            return;
+        };
+        row_hint(ui, "time", "seconds the ribbon reaches back", |ui| {
+            drag(ui, &mut trail.time, 0.01, 0.01);
+        });
+        row_hint(ui, "points", "more is smoother and costs more", |ui| {
+            fill(
+                ui,
+                DragValue::new(&mut trail.points).range(2..=MAX_TRAIL_POINTS),
+            );
+        });
+        row_hint(
+            ui,
+            "width",
+            "times the size of the particle, it gets thinner towards the end",
+            |ui| drag(ui, &mut trail.width, 0.01, 0.0),
+        );
+    });
+}
+
+/// `others` are the names of the other emitters of the effect.
+fn sub_emitters(ui: &mut egui::Ui, emitter: &mut EmitterDef, others: &[String]) {
+    theme::section(ui, "Sub emitters");
+    if emitter.simulation == Simulation::Gpu {
+        ui.weak("only on the processor");
+        return;
+    }
+    let mut removed = None;
+    grid(ui, "sub emitters", |ui| {
+        for (index, sub) in emitter.sub_emitters.iter_mut().enumerate() {
+            ui.push_id(index, |ui| {
+                row_hint(
+                    ui,
+                    "emitter",
+                    "emits where this one's particles are born or die, give it no rate of its own",
+                    |ui| {
+                        let gap = ui.spacing().item_spacing.x;
+                        let width = ui.available_width() - theme::CONTROL - gap;
+                        let names: Vec<(&str, String)> = others
+                            .iter()
+                            .map(|name| (name.as_str(), name.clone()))
+                            .collect();
+                        combo(ui, "sub emitter", width, &mut sub.emitter, &names);
+                        if theme::icon_button(ui, icon::TRASH, "Remove the sub emitter").clicked() {
+                            removed = Some(index);
+                        }
+                    },
+                );
+                row(ui, "when", |ui| {
+                    let events = [
+                        ("a particle is born", SubEvent::Birth),
+                        ("a particle dies", SubEvent::Death),
+                    ];
+                    let width = ui.available_width() - 8.0;
+                    combo(ui, "sub event", width, &mut sub.on, &events);
+                });
+                range(ui, "count", "particles each time", &mut sub.count, 0.1, 0.0);
+                row_hint(
+                    ui,
+                    "inherit",
+                    "share of the speed the new particles keep",
+                    |ui| {
+                        fill(
+                            ui,
+                            DragValue::new(&mut sub.inherit)
+                                .speed(0.01)
+                                .range(0.0..=1.0),
+                        );
+                    },
+                );
+            });
+        }
+        row(ui, "", |ui| {
+            let label = theme::with_icon(icon::PLUS, "Sub emitter", theme::TEXT);
+            let button = ui.add_enabled(!others.is_empty(), egui::Button::new(label));
+            let button = button
+                .on_hover_text(
+                    "Another emitter of the effect starts where particles are born or die",
+                )
+                .on_disabled_hover_text("Add a second emitter to the effect first");
+            if button.clicked() {
+                emitter.sub_emitters.push(SubEmitterDef {
+                    emitter: others[0].clone(),
+                    ..Default::default()
+                });
+            }
+        });
+    });
+    if let Some(index) = removed {
+        emitter.sub_emitters.remove(index);
+    }
+}
+
 pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     let Some(doc) = editor.effect_doc() else {
         return;
@@ -419,6 +547,10 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     };
     let images = editor.project.kinds.images.to_vec();
     let images: Vec<&str> = images.iter().map(String::as_str).collect();
+    let others: Vec<String> = (doc.def.emitters.iter().enumerate())
+        .filter(|(other, _)| *other != index)
+        .map(|(_, emitter)| emitter.name.clone())
+        .collect();
 
     egui::ScrollArea::vertical()
         .auto_shrink(false)
@@ -428,6 +560,8 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
             shape(ui, &mut emitter);
             start(ui, &mut emitter);
             over_life(ui, &mut emitter);
+            trail(ui, &mut emitter);
+            sub_emitters(ui, &mut emitter, &others);
             ui.add_space(8.0);
         });
 

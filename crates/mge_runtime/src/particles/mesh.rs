@@ -8,7 +8,36 @@ use bevy::{
 };
 use mge_format::{EmitterDef, FrameMode};
 
-use super::sim::Particle;
+use super::sim::{Particle, Trail};
+
+/// The particles of an emitter and, when it draws them, their trails.
+#[derive(Clone, Copy)]
+pub struct Drawn<'a> {
+    pub particles: &'a [Particle],
+    /// Empty or one per particle.
+    pub trails: &'a [Trail],
+}
+
+impl<'a> Drawn<'a> {
+    pub fn new(particles: &'a [Particle], trails: &'a [Trail]) -> Self {
+        Self { particles, trails }
+    }
+
+    /// Quads drawn: one per particle and one per piece of each trail.
+    pub fn quads(&self) -> usize {
+        self.particles.len()
+            + self
+                .trails
+                .iter()
+                .map(|trail| trail.len as usize)
+                .sum::<usize>()
+    }
+}
+
+/// Quads one particle may need with its trail.
+pub fn quads_per_particle(def: &EmitterDef) -> usize {
+    1 + def.trail.map_or(0, |trail| trail.points())
+}
 
 /// Corner of the quad (x, y), size, rotation in radians.
 pub const ATTRIBUTE_PARTICLE: MeshVertexAttribute =
@@ -79,7 +108,7 @@ impl Buffers {
     pub fn fill(
         &mut self,
         def: &EmitterDef,
-        particles: &[Particle],
+        particles: Drawn,
         order: Option<&[u32]>,
         offset: Vec3,
         tint: [f32; 4],
@@ -102,7 +131,7 @@ impl Buffers {
             }
         });
         // the indices of n quads never differ
-        let wanted = particles.len() * 6;
+        let wanted = self.positions.len() / 4 * 6;
         self.indices.truncate(wanted);
         while self.indices.len() < wanted {
             let first = (self.indices.len() / 6 * 4) as u32;
@@ -127,7 +156,7 @@ struct Shown {
 /// `offset` is taken off every position.
 fn shown(
     def: &EmitterDef,
-    particles: &[Particle],
+    drawn: Drawn,
     order: Option<&[u32]>,
     offset: Vec3,
     tint: [f32; 4],
@@ -137,11 +166,14 @@ fn shown(
     let rows = def.frames.y.max(1);
     let frames = def.frame_count().max(1);
     let base = def.color.0;
+    let particles = drawn.particles;
+    let width = def.trail.map_or(0.0, |trail| trail.width.max(0.0));
     for index in 0..particles.len() {
-        let particle = match order {
-            Some(order) => &particles[order[index] as usize],
-            None => &particles[index],
+        let index = match order {
+            Some(order) => order[index] as usize,
+            None => index,
         };
+        let particle = &particles[index];
         let t = particle.progress();
         let frame = match def.frame_mode {
             FrameMode::OverLife => ((t * frames as f32) as u32).min(frames - 1),
@@ -151,18 +183,46 @@ fn shown(
         let left = (frame % columns) as f32 / columns as f32;
         let top = (frame / columns) as f32 / rows as f32;
         let shade = def.color_over_life.sample(t).0;
+        let size = particle.size * def.size_over_life.sample(t);
+        let color = [
+            base[0] * shade[0] * tint[0],
+            base[1] * shade[1] * tint[1],
+            base[2] * shade[2] * tint[2],
+            base[3] * shade[3] * tint[3] * def.alpha_over_life.sample(t),
+        ];
+        let frame = [
+            left,
+            top,
+            left + 1.0 / columns as f32,
+            top + 1.0 / rows as f32,
+        ];
+        // the trail first, so the particle lies over it
+        if let Some(trail) = drawn.trails.get(index) {
+            let points = trail.points();
+            let mut from = particle.position;
+            for (step, point) in points.iter().enumerate() {
+                // thinner and fainter towards its end
+                let fade = 1.0 - (step as f32 + 0.5) / points.len() as f32;
+                let piece = from - *point;
+                let [r, g, b, a] = color;
+                each(Shown {
+                    position: ((from + *point) / 2.0 - offset).to_array(),
+                    size: size * width * fade.max(0.05),
+                    rotation: 0.0,
+                    color: [r, g, b, a * fade],
+                    stretch: piece.to_array(),
+                    frame,
+                });
+                from = *point;
+            }
+        }
         each(Shown {
             position: (particle.position - offset).to_array(),
-            size: particle.size * def.size_over_life.sample(t),
+            size,
             rotation: particle.rotation,
-            color: [
-                base[0] * shade[0] * tint[0],
-                base[1] * shade[1] * tint[1],
-                base[2] * shade[2] * tint[2],
-                base[3] * shade[3] * tint[3] * def.alpha_over_life.sample(t),
-            ],
+            color,
             stretch: (particle.velocity * def.stretch).to_array(),
-            frame: [left, top, left + 1.0 / columns as f32, top + 1.0 / rows as f32],
+            frame,
         });
     }
 }
@@ -181,7 +241,7 @@ pub fn bucket(count: usize) -> usize {
 pub fn pack(
     packed: &mut Vec<Packed>,
     def: &EmitterDef,
-    particles: &[Particle],
+    particles: Drawn,
     order: Option<&[u32]>,
     offset: Vec3,
     tint: [f32; 4],
@@ -191,10 +251,25 @@ pub fn pack(
         let ([x, y, z], [r, g, b, a]) = (shown.position, shown.color);
         let ([sx, sy, sz], [left, top, right, bottom]) = (shown.stretch, shown.frame);
         packed.push([
-            x, y, z, shown.size, r, g, b, a, sx, sy, sz, shown.rotation, left, top, right, bottom,
+            x,
+            y,
+            z,
+            shown.size,
+            r,
+            g,
+            b,
+            a,
+            sx,
+            sy,
+            sz,
+            shown.rotation,
+            left,
+            top,
+            right,
+            bottom,
         ]);
     });
-    packed.resize(bucket(particles.len()), [0.0; 16]);
+    packed.resize(bucket(packed.len()), [0.0; 16]);
 }
 
 /// Quads that only know their corner and which particle they are, the rest
@@ -234,7 +309,8 @@ pub fn empty() -> Mesh {
 }
 
 /// The box around everything the particles can cover.
-pub fn bounds(def: &EmitterDef, particles: &[Particle]) -> Option<(Vec3, Vec3)> {
+pub fn bounds(def: &EmitterDef, drawn: Drawn) -> Option<(Vec3, Vec3)> {
+    let particles = drawn.particles;
     let peak = (def.size_over_life.keys.iter())
         .map(|key| key.1)
         .fold(f32::MIN, f32::max);
@@ -249,6 +325,14 @@ pub fn bounds(def: &EmitterDef, particles: &[Particle]) -> Option<(Vec3, Vec3)> 
             Some((min, max)) => (min.min(low), max.max(high)),
             None => (low, high),
         });
+    }
+    let width = def.trail.map_or(0.0, |trail| trail.width.max(0.0));
+    for (particle, trail) in particles.iter().zip(drawn.trails) {
+        let reach = particle.size * peak * width;
+        for point in trail.points() {
+            let (low, high) = (*point - reach, *point + reach);
+            all = all.map(|(min, max)| (min.min(low), max.max(high)));
+        }
     }
     all
 }
@@ -277,7 +361,13 @@ mod tests {
         let def = EmitterDef::default();
         let particles = [particle(Vec3::ZERO), particle(Vec3::X), particle(Vec3::Y)];
         let mut buffers = Buffers::default();
-        buffers.fill(&def, &particles, None, Vec3::ZERO, [1.0; 4]);
+        buffers.fill(
+            &def,
+            Drawn::new(&particles, &[]),
+            None,
+            Vec3::ZERO,
+            [1.0; 4],
+        );
         assert_eq!(buffers.positions.len(), 12);
         assert_eq!(buffers.uvs.len(), 12);
         assert_eq!(buffers.colors.len(), 12);
@@ -286,7 +376,13 @@ mod tests {
         assert_eq!(buffers.indices.len(), 18);
         assert_eq!(buffers.indices[6..12], [4, 5, 6, 4, 6, 7]);
         // fewer particles shrink it again
-        buffers.fill(&def, &particles[..1], None, Vec3::ZERO, [1.0; 4]);
+        buffers.fill(
+            &def,
+            Drawn::new(&particles[..1], &[]),
+            None,
+            Vec3::ZERO,
+            [1.0; 4],
+        );
         assert_eq!(buffers.positions.len(), 4);
         assert_eq!(buffers.indices.len(), 6);
     }
@@ -297,9 +393,22 @@ mod tests {
         let particles = [particle(Vec3::ZERO), particle(Vec3::new(4.0, 5.0, 6.0))];
         let (offset, tint) = (Vec3::new(1.0, 0.0, 0.0), [1.0, 0.5, 1.0, 1.0]);
         let mut buffers = Buffers::default();
-        buffers.fill(&def, &particles, Some(&[1, 0]), offset, tint);
+        buffers.fill(
+            &def,
+            Drawn::new(&particles, &[]),
+            Some(&[1, 0]),
+            offset,
+            tint,
+        );
         let mut packed = Vec::new();
-        pack(&mut packed, &def, &particles, Some(&[1, 0]), offset, tint);
+        pack(
+            &mut packed,
+            &def,
+            Drawn::new(&particles, &[]),
+            Some(&[1, 0]),
+            offset,
+            tint,
+        );
         assert_eq!(packed.len(), bucket(2));
         for (index, particle) in packed[..2].iter().enumerate() {
             let vertex = index * 4;
@@ -314,22 +423,51 @@ mod tests {
         }
         assert!(packed[2..].iter().all(|particle| particle[3] == 0.0));
         let quads = quads(8);
-        assert_eq!((quads.count_vertices(), quads.indices().unwrap().len()), (32, 48));
+        assert_eq!(
+            (quads.count_vertices(), quads.indices().unwrap().len()),
+            (32, 48)
+        );
     }
 
     #[test]
     fn the_bounds_cover_all_particles() {
         let def = EmitterDef::default();
-        assert!(bounds(&def, &[]).is_none());
+        assert!(bounds(&def, Drawn::new(&[], &[])).is_none());
         let particles = [
             particle(Vec3::new(-3.0, 0.0, 0.0)),
             particle(Vec3::new(4.0, 2.0, -1.0)),
         ];
-        let (min, max) = bounds(&def, &particles).unwrap();
+        let (min, max) = bounds(&def, Drawn::new(&particles, &[])).unwrap();
         for particle in &particles {
             assert!(min.cmple(particle.position - 0.5).all());
             assert!(max.cmpge(particle.position + 0.5).all());
         }
+    }
+
+    #[test]
+    fn a_trail_draws_a_piece_between_each_two_points() {
+        let def = EmitterDef {
+            trail: Some(mge_format::TrailDef::default()),
+            ..EmitterDef::default()
+        };
+        let particles = [particle(Vec3::new(0.0, 3.0, 0.0))];
+        let mut trail = Trail::default();
+        trail.points[..3].copy_from_slice(&[Vec3::new(0.0, 2.0, 0.0), Vec3::Y, Vec3::ZERO]);
+        trail.len = 3;
+        let drawn = Drawn::new(&particles, std::slice::from_ref(&trail));
+        assert_eq!(drawn.quads(), 4);
+        let mut packed = Vec::new();
+        pack(&mut packed, &def, drawn, None, Vec3::ZERO, [1.0; 4]);
+        // three pieces of one metre, halfway between their points, then the particle
+        for (piece, middle) in [2.5, 1.5, 0.5].into_iter().enumerate() {
+            assert_eq!(packed[piece][..3], [0.0, middle, 0.0]);
+            assert_eq!(packed[piece][8..11], [0.0, 1.0, 0.0]);
+        }
+        assert_eq!(packed[3][..3], [0.0, 3.0, 0.0]);
+        // fainter towards the end
+        assert!(packed[0][7] > packed[1][7] && packed[1][7] > packed[2][7]);
+        let (min, _) = bounds(&def, drawn).unwrap();
+        assert!(min.y < 0.0);
     }
 
     #[test]

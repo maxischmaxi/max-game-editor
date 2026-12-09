@@ -158,14 +158,8 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                 editor.vfx.renaming = name.map(|name| (index, name, true));
             }
             Wish::Renamed(index, name) => {
-                let name = name.trim().to_owned();
-                if let Some(doc) = editor.effect_doc_mut()
-                    && !name.is_empty()
-                    && doc.def.emitters.get(index).is_some_and(|e| e.name != name)
-                {
-                    doc.checkpoint(false);
-                    doc.def.emitters[index].name = name;
-                    doc.touch();
+                if let Some(doc) = editor.effect_doc_mut() {
+                    vfx_edit::rename_emitter(doc, index, &name);
                 }
             }
             Wish::Add => {

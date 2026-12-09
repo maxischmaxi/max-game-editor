@@ -110,7 +110,38 @@ pub fn delete_emitter(doc: &mut EffectDoc, index: usize) -> bool {
         return false;
     }
     doc.checkpoint(false);
-    doc.def.emitters.remove(index);
+    let gone = doc.def.emitters.remove(index).name;
+    // what emitted into it emits nothing now
+    for emitter in &mut doc.def.emitters {
+        emitter.sub_emitters.retain(|sub| sub.emitter != gone);
+    }
+    doc.touch();
+    true
+}
+
+/// Gives an emitter another name, the sub emitters that name it follow.
+pub fn rename_emitter(doc: &mut EffectDoc, index: usize, name: &str) -> bool {
+    let name = name.trim();
+    let Some(old) = doc
+        .def
+        .emitters
+        .get(index)
+        .map(|emitter| emitter.name.clone())
+    else {
+        return false;
+    };
+    if name.is_empty() || old == name {
+        return false;
+    }
+    doc.checkpoint(false);
+    doc.def.emitters[index].name = name.to_owned();
+    for emitter in &mut doc.def.emitters {
+        for sub in &mut emitter.sub_emitters {
+            if sub.emitter == old {
+                sub.emitter = name.to_owned();
+            }
+        }
+    }
     doc.touch();
     true
 }
@@ -267,6 +298,21 @@ mod tests {
         assert_eq!(names(&doc), ["a", "a 2", "b", "c"]);
         doc.undo();
         assert_eq!(names(&doc), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn sub_emitters_follow_renames_and_go_with_deletes() {
+        let mut doc = doc();
+        let sub = |name: &str| mge_format::SubEmitterDef {
+            emitter: name.into(),
+            ..Default::default()
+        };
+        doc.def.emitters[0].sub_emitters = vec![sub("b"), sub("c")];
+        assert!(rename_emitter(&mut doc, 1, " sparks "));
+        assert_eq!(doc.def.emitters[0].sub_emitters[0].emitter, "sparks");
+        assert!(!rename_emitter(&mut doc, 1, "sparks"));
+        assert!(delete_emitter(&mut doc, 2));
+        assert_eq!(doc.def.emitters[0].sub_emitters, vec![sub("sparks")]);
     }
 
     #[test]

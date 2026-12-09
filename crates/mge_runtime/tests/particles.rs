@@ -36,6 +36,7 @@ fn write_world(name: &str) -> PathBuf {
         documents: vec![
             named("smoke", "vfx/smoke.vfx.ron"),
             named("pop", "vfx/pop.vfx.ron"),
+            named("firework", "vfx/firework.vfx.ron"),
         ],
         default_map: Some("level".into()),
         ..Default::default()
@@ -75,6 +76,41 @@ fn write_world(name: &str) -> PathBuf {
         }],
     };
     write(&root, "vfx/pop.vfx.ron", pop.to_ron().unwrap());
+    // two rockets that burst into sparks where they die
+    let firework = EffectDef {
+        emitters: vec![
+            EmitterDef {
+                name: "rocket".into(),
+                rate: 0.0,
+                bursts: vec![BurstDef {
+                    time: 0.0,
+                    count: FloatRange::fixed(2.0),
+                }],
+                duration: 0.1,
+                looping: false,
+                speed: FloatRange::fixed(10.0),
+                shape: EmitShape::Box { size: Vec3::ZERO },
+                lifetime: FloatRange::fixed(0.2),
+                trail: Some(TrailDef::default()),
+                sub_emitters: vec![SubEmitterDef {
+                    emitter: "sparks".into(),
+                    on: SubEvent::Death,
+                    count: FloatRange::fixed(6.0),
+                    inherit: 0.0,
+                }],
+                ..emitter()
+            },
+            EmitterDef {
+                name: "sparks".into(),
+                rate: 0.0,
+                duration: 0.0,
+                looping: false,
+                lifetime: FloatRange::fixed(0.3),
+                ..emitter()
+            },
+        ],
+    };
+    write(&root, "vfx/firework.vfx.ron", firework.to_ron().unwrap());
     root
 }
 
@@ -132,7 +168,7 @@ fn steps(app: &mut App, count: usize) {
 /// Starts the one-shot once its file is there.
 fn pop(app: &mut App) -> Entity {
     run_until(app, |app| {
-        app.world().resource::<Assets<MgeEffect>>().len() == 2
+        app.world().resource::<Assets<MgeEffect>>().len() == 3
     });
     let spawn = |mut effects: Effects| effects.spawn("pop", Vec3::X);
     app.world_mut().run_system_once(spawn).unwrap()
@@ -233,4 +269,32 @@ fn the_budget_drops_new_one_shots() {
     let spawn = |mut effects: Effects| effects.spawn("pop", Vec3::ZERO);
     let effect = app.world_mut().run_system_once(spawn).unwrap();
     assert_eq!(effect, Entity::PLACEHOLDER);
+}
+
+#[test]
+fn sub_emitters_burst_where_particles_die() {
+    let mut app = app("sub_emitters_burst_where_particles_die");
+    pop(&mut app);
+    let spawn = |mut effects: Effects| effects.spawn("firework", Vec3::ZERO);
+    let effect = app.world_mut().run_system_once(spawn).unwrap();
+    steps(&mut app, 3);
+    let counts = |app: &App| -> Vec<usize> {
+        let state = app.world().get::<EffectState>(effect).unwrap();
+        state.emitters().map(|emitter| emitter.particles.len()).collect()
+    };
+    assert_eq!(counts(&app), [2, 0]);
+    let trails = app.world().get::<EffectState>(effect).unwrap();
+    assert_eq!(trails.emitters().next().unwrap().trails.len(), 2);
+
+    // the rockets die after 0.2 seconds, twelve sparks are left at their end
+    steps(&mut app, 10);
+    assert_eq!(counts(&app), [0, 12]);
+    let state = app.world().get::<EffectState>(effect).unwrap();
+    let sparks = &state.emitters().nth(1).unwrap().particles;
+    assert!(sparks.iter().all(|spark| spark.position.y > 1.0), "{sparks:?}");
+    assert!(app.world().get::<EffectAlive>(effect).is_some());
+
+    steps(&mut app, 20);
+    assert_eq!(counts(&app), [0, 0]);
+    assert!(app.world().resource::<Seen>().finished.contains(&effect));
 }
