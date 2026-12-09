@@ -959,8 +959,15 @@ fn refresh(mut editor: ResMut<Editor>, mut output: ResMut<Output>, mut stage: Re
 }
 
 /// What the game is told about the project: the folder, its world and the map that is open.
-fn play_env(editor: &Editor) -> [(&'static str, String); 3] {
-    use mge_runtime::launch::{ENV_MAP, ENV_PROJECT, ENV_WORLD};
+/// Where a game started from the editor writes its frame times.
+pub fn game_profile() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("mge-profile-{}.ron", std::process::id()))
+}
+
+fn play_env(editor: &Editor) -> [(&'static str, String); 4] {
+    use mge_runtime::launch::{ENV_MAP, ENV_PROFILE, ENV_PROJECT, ENV_WORLD};
+    // what an earlier run left is not this one
+    let _ = std::fs::remove_file(game_profile());
     [
         (
             ENV_PROJECT,
@@ -968,6 +975,7 @@ fn play_env(editor: &Editor) -> [(&'static str, String); 3] {
         ),
         (ENV_WORLD, editor.project.world_file.clone()),
         (ENV_MAP, editor.map().name.clone()),
+        (ENV_PROFILE, game_profile().to_string_lossy().into_owned()),
     ]
 }
 

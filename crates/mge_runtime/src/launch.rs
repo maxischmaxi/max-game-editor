@@ -32,6 +32,8 @@ pub const ENV_WORLD: &str = "MGE_WORLD";
 pub const ENV_MAP: &str = "MGE_MAP";
 /// Variable naming the file the game writes its schema to before it exits.
 pub const ENV_SCHEMA: &str = "MGE_SCHEMA";
+/// Variable naming the file the game writes its frame times to, see [`crate::profile`].
+pub const ENV_PROFILE: &str = "MGE_PROFILE";
 
 /// Asset source the folder of the world is mounted as.
 pub const SOURCE: &str = "project";
@@ -54,6 +56,8 @@ pub struct Launch {
     pub map: Option<String>,
     /// The game only writes what it registered to this file, for the editor.
     pub schema: Option<PathBuf>,
+    /// The game writes how long its frames take to this file, for the editor.
+    pub profile: Option<PathBuf>,
     /// True when the data is an export, with binary documents.
     pub shipped: bool,
 }
@@ -151,6 +155,7 @@ impl Launch {
             world,
             map: get(ENV_MAP),
             schema: get(ENV_SCHEMA).map(PathBuf::from),
+            profile: get(ENV_PROFILE).map(PathBuf::from),
         }
     }
 

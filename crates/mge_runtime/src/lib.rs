@@ -262,6 +262,7 @@ pub mod vehicle;
 pub mod nav;
 pub mod behavior;
 pub mod perception;
+pub mod profile;
 pub mod game;
 pub mod input;
 pub mod interact;
@@ -508,6 +509,9 @@ pub struct MgePlugin {
     /// that is not complete yet, so set this only when the game waits for
     /// [`MapReady`], behind a loading screen for example.
     pub spawn_budget: Option<std::time::Duration>,
+    /// Measures the frames and the sections of the runtime, see [`profile`].
+    /// A game started with `MGE_PROFILE` measures without it.
+    pub profile: bool,
 }
 
 static ANISOTROPY: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(16);
@@ -563,6 +567,7 @@ impl Default for MgePlugin {
             graphics_config: GraphicsConfig::default(),
             interaction: true,
             spawn_budget: None,
+            profile: false,
         }
     }
 }
@@ -688,6 +693,10 @@ impl Plugin for MgePlugin {
         nav::plugin(app);
         behavior::plugin(app);
         perception::plugin(app);
+        let file = app.world().resource::<launch::Launch>().profile.clone();
+        if self.profile || file.is_some() {
+            profile::plugin(app, file);
+        }
         spline::plugin(app);
         water::plugin(app);
         decal::plugin(app);

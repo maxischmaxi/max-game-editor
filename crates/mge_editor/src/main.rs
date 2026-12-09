@@ -332,6 +332,8 @@ fn main() {
             // a big map opens over a few frames, nothing here plays on a half of it
             spawn_budget: Some(std::time::Duration::from_millis(8)),
             graphics: editor.settings.graphics.clone(),
+            // for the profiler window
+            profile: true,
             // the window is the editor's, and only the viewport is drawn
             // with the settings, not the cameras that bake or draw overlays
             graphics_config: mge_runtime::GraphicsConfig {

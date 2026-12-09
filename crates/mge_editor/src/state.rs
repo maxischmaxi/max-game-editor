@@ -178,6 +178,7 @@ pub struct Editor {
     pub show_game_settings: bool,
     /// Window with the lines of the last command of the game.
     pub show_output: bool,
+    pub show_profiler: bool,
     /// Runs the build command of the game.
     pub build_requested: bool,
     /// Window that builds the game to give it away.
@@ -590,6 +591,7 @@ impl Editor {
             messages_gone: 0,
             show_game_settings: false,
             show_output: false,
+            show_profiler: false,
             build_requested: false,
             show_build: false,
             refresh_requested: false,

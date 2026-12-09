@@ -28,10 +28,12 @@ pub enum Kind {
     Output,
     /// Builds the game to give it away.
     Build,
+    /// How long the frames take, of the editor or of the game it started.
+    Profiler,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 8] = [
+    pub const ALL: [Kind; 9] = [
         Kind::Settings,
         Kind::Messages,
         Kind::Import,
@@ -40,6 +42,7 @@ impl Kind {
         Kind::GameSettings,
         Kind::Output,
         Kind::Build,
+        Kind::Profiler,
     ];
 
     fn title(self) -> &'static str {
@@ -52,6 +55,7 @@ impl Kind {
             Kind::GameSettings => "Game Settings",
             Kind::Output => "Output",
             Kind::Build => "Build",
+            Kind::Profiler => "Profiler",
         }
     }
 
@@ -65,6 +69,7 @@ impl Kind {
             Kind::GameSettings => "mge-game-settings",
             Kind::Output => "mge-output",
             Kind::Build => "mge-build",
+            Kind::Profiler => "mge-profiler",
         }
     }
 
@@ -76,6 +81,7 @@ impl Kind {
             Kind::GameSettings => (520, 290),
             Kind::Output => (760, 420),
             Kind::Build => (620, 520),
+            Kind::Profiler => (640, 560),
         }
     }
 
@@ -98,6 +104,7 @@ impl Kind {
             Kind::GameSettings => editor.show_game_settings,
             Kind::Output => editor.show_output,
             Kind::Build => editor.show_build,
+            Kind::Profiler => editor.show_profiler,
             Kind::Leave => {
                 editor.leave.is_some() && !editor.leave_confirmed && editor.project.is_dirty()
             }
@@ -115,6 +122,7 @@ impl Kind {
             Kind::GameSettings => editor.show_game_settings = false,
             Kind::Output => editor.show_output = false,
             Kind::Build => editor.show_build = false,
+            Kind::Profiler => editor.show_profiler = false,
         }
     }
 }

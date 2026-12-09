@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::{
     camera::{OrbitCamera, ViewportCamera},
     state::Editor,
+    ui::windows::{Extra, Kind},
     workspace::{self, Workspace},
 };
 
@@ -35,7 +36,14 @@ const WINDOW: Duration = Duration::from_secs(10);
 /// Longest side of a picture when nothing else is asked for.
 const SIDE: u32 = 1280;
 
-const PANELS: [&str; 5] = ["messages", "settings", "game_settings", "output", "build"];
+const PANELS: [&str; 6] = [
+    "messages",
+    "settings",
+    "game_settings",
+    "output",
+    "build",
+    "profiler",
+];
 
 macro_rules! live {
     ($name:literal, $group:literal, $verb:literal, $title:literal, $description:expr, $schema:expr, $read:literal, $run:expr) => {
@@ -60,13 +68,14 @@ pub const OPS: &[OpSpec] = &[
         "view",
         "screenshot",
         "Take a picture of the editor",
-        "A picture of what the editor shows: the viewport alone or the whole window with its panels. \
-         Use it to check how a scene looks.",
+        "A picture of what the editor shows: the viewport alone, the whole window with its panels, \
+         or a window of its own like the profiler. Use it to check how a scene looks.",
         || {
             object(
                 json!({
                     "target": {"type": "string", "enum": ["viewport", "window"], "description": "Default viewport."},
                     "max_size": {"type": "integer", "description": "Longest side in pixels, default 1280."},
+                    "panel": {"type": "string", "enum": PANELS, "description": "Takes this window of its own instead, it has to be shown."},
                 }),
                 &[],
             )
@@ -293,6 +302,20 @@ fn begun<T>(result: Result<T, OpError>, then: impl FnOnce(T) -> Outcome) -> Outc
 struct Shot {
     target: Option<String>,
     max_size: Option<u32>,
+    panel: Option<String>,
+}
+
+/// The window of its own a panel of [`PANELS`] is shown in.
+fn panel_kind(panel: &str) -> Option<Kind> {
+    Some(match panel {
+        "messages" => Kind::Messages,
+        "settings" => Kind::Settings,
+        "game_settings" => Kind::GameSettings,
+        "output" => Kind::Output,
+        "build" => Kind::Build,
+        "profiler" => Kind::Profiler,
+        _ => return None,
+    })
 }
 
 /// The part of the window the viewport takes, in pixels of the picture.
@@ -309,6 +332,13 @@ fn viewport_pixels(editor: &Editor, width: u32, height: u32) -> Option<(u32, u32
 fn screenshot(ctx: &mut Ctx, args: Value) -> Outcome {
     let start = (|| {
         let args: Shot = parse(args)?;
+        let side = args.max_size.unwrap_or(SIDE).clamp(16, 8192);
+        if let Some(panel) = &args.panel {
+            let kind = panel_kind(panel).ok_or_else(|| {
+                OpError::invalid(format!("no panel {panel:?}, there is: {}", PANELS.join(", ")))
+            })?;
+            return Ok((Some(kind), true, side));
+        }
         let whole = match args.target.as_deref() {
             None | Some("viewport") => false,
             Some("window") => true,
@@ -323,10 +353,9 @@ fn screenshot(ctx: &mut Ctx, args: Value) -> Outcome {
                 "this workspace has no viewport, the target window shows it",
             ));
         }
-        let side = args.max_size.unwrap_or(SIDE).clamp(16, 8192);
-        Ok((whole, side))
+        Ok((None, whole, side))
     })();
-    begun(start, |(whole, side)| {
+    begun(start, |(panel, whole, side)| {
         let taken: Arc<Mutex<Option<image::DynamicImage>>> = Arc::default();
         let failed = Arc::new(Mutex::new(false));
         let since = Instant::now();
@@ -334,10 +363,25 @@ fn screenshot(ctx: &mut Ctx, args: Value) -> Outcome {
         Outcome::Pending(Box::new(move |ctx| {
             if !asked {
                 // an editor that just started swaps its window for the one of the project
-                let mut windows = ctx.world.query_filtered::<Entity, With<PrimaryWindow>>();
-                let Some(window) = windows.iter(ctx.world).next() else {
-                    return (since.elapsed() > WINDOW)
-                        .then(|| Err(OpError::failed("the editor has no window")));
+                let window = match panel {
+                    None => {
+                        let mut windows =
+                            ctx.world.query_filtered::<Entity, With<PrimaryWindow>>();
+                        windows.iter(ctx.world).next()
+                    }
+                    Some(kind) => {
+                        let mut windows = ctx.world.query::<(Entity, &Extra)>();
+                        (windows.iter(ctx.world))
+                            .find(|(_, extra)| extra.0 == kind)
+                            .map(|(window, _)| window)
+                    }
+                };
+                let Some(window) = window else {
+                    let error = match panel {
+                        None => "the editor has no window",
+                        Some(_) => "that panel is not shown, view panel shows it",
+                    };
+                    return (since.elapsed() > WINDOW).then(|| Err(OpError::failed(error)));
                 };
                 let (slot, broken) = (taken.clone(), failed.clone());
                 ctx.world.spawn(Screenshot::window(window)).observe(
@@ -671,6 +715,7 @@ fn panel_show(ctx: &mut Ctx, args: Value) -> OpResult {
         "game_settings" => &mut editor.show_game_settings,
         "output" => &mut editor.show_output,
         "build" => &mut editor.show_build,
+        "profiler" => &mut editor.show_profiler,
         other => {
             return Err(OpError::invalid(format!(
                 "no panel {other:?}, there is: {}",
