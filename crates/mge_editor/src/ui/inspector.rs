@@ -75,6 +75,8 @@ pub(super) struct Catalog<'a> {
     pub physical: bool,
     /// The entity has a camera.
     pub camera: bool,
+    /// The entity has a rigid body.
+    pub body: bool,
     /// The entity has a character controller.
     pub walks: bool,
     /// Model of the inspected entity.
@@ -171,6 +173,7 @@ impl<'a> Catalog<'a> {
             sensor: false,
             physical: false,
             camera: false,
+            body: false,
             walks: false,
             model: None,
             lod_model: None,
@@ -288,6 +291,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     catalog.physical = (before.components.iter())
         .any(|c| matches!(c, ComponentDef::Collider(_) | ComponentDef::RigidBody(_)));
     catalog.camera = (before.components.iter()).any(|c| matches!(c, ComponentDef::Camera(_)));
+    catalog.body = (before.components.iter()).any(|c| matches!(c, ComponentDef::RigidBody(_)));
     catalog.walks = (before.components.iter()).any(|c| matches!(c, ComponentDef::CharacterController(_)));
     catalog.tiles = editor.selected_layer().map_or(0, |layer| {
         let tiles = layer.chunks.iter().flat_map(|chunk| &chunk.tiles);
@@ -878,7 +882,7 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
     ui.menu_button(
         theme::with_icon(theme::icon::PLUS, "Add Component", theme::TEXT),
         |ui| {
-            let options: [(&str, fn() -> ComponentDef); 29] = [
+            let options: [(&str, fn() -> ComponentDef); 30] = [
                 ("sprite animator", || {
                     ComponentDef::SpriteAnimator(mge_format::SpriteAnimatorDef::default())
                 }),
@@ -950,6 +954,7 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                 ("particle emitter", || {
                     ComponentDef::ParticleEmitter(mge_format::ParticleEmitterDef::default())
                 }),
+                ("joint", || ComponentDef::Joint(mge_format::JointDef::default())),
                 ("character controller", || {
                     ComponentDef::CharacterController(mge_format::CharacterControllerDef::default())
                 }),
@@ -1067,6 +1072,7 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
         ComponentDef::Perception(perception) => perception_ui(ui, perception),
         ComponentDef::NavModifier(modifier) => nav_modifier_ui(ui, modifier, catalog),
         ComponentDef::NavObstacle(obstacle) => nav_obstacle_ui(ui, obstacle),
+        ComponentDef::Joint(joint) => joint_ui(ui, joint, catalog),
         ComponentDef::Path(path) => path_ui(ui, path, catalog),
         ComponentDef::PathFollower(follower) => path_follower_ui(ui, follower, catalog),
         ComponentDef::Water(water) => super::water::water_ui(ui, water, catalog),
@@ -1321,6 +1327,114 @@ fn nav_obstacle_ui(ui: &mut egui::Ui, obstacle: &mut mge_format::NavObstacleDef)
     row_hint(ui, "margin", "How far around the box nobody walks, about as wide as an agent.", |ui| {
         drag(ui, &mut obstacle.margin, 0.01, 0.0);
     });
+}
+
+/// A number that is only there when its switch is on.
+fn optional(ui: &mut egui::Ui, value: &mut Option<f32>, new: f32, field: impl FnOnce(&mut egui::Ui, &mut f32)) {
+    let mut on = value.is_some();
+    if theme::switch(ui, &mut on).changed() {
+        *value = on.then_some(new);
+    }
+    if let Some(value) = value {
+        field(ui, value);
+    }
+}
+
+fn joint_ui(ui: &mut egui::Ui, joint: &mut mge_format::JointDef, catalog: &Catalog) {
+    use mge_format::{JointKind, JointMotorDef};
+
+    let hint = "The entity with the other body. Without one the body is joined to the place it starts at.";
+    row_hint(ui, "to", hint, |ui| fields::entity_field(ui, &mut joint.other, catalog));
+    row(ui, "kind", |ui| {
+        egui::ComboBox::from_id_salt("joint kind").selected_text(joint.kind.label()).show_ui(ui, |ui| {
+            for kind in JointKind::ALL {
+                if ui.selectable_label(joint.kind == kind, kind.label()).clicked() && joint.kind != kind {
+                    joint.kind = kind;
+                    // degrees of one kind are not the metres of another
+                    joint.limits = None;
+                    joint.motor = None;
+                }
+            }
+        });
+    });
+    row_hint(ui, "anchor", "Where the bodies are joined, seen from this entity.", |ui| {
+        vec3(ui, &mut joint.anchor, 0.01);
+    });
+    if joint.kind.has_axis() {
+        let hint = match joint.kind {
+            JointKind::Hinge => "What it turns around, seen from this entity.",
+            JointKind::Slider => "What it slides along, seen from this entity.",
+            _ => "What it twists around, seen from this entity.",
+        };
+        row_hint(ui, "axis", hint, |ui| vec3(ui, &mut joint.axis, 0.01));
+    }
+    let (unit, speed, hint) = match joint.kind {
+        JointKind::Hinge => ("°", 1.0, "How far it turns to either side of how it starts."),
+        JointKind::Slider => (" m", 0.01, "How far it slides to either side of where it starts."),
+        JointKind::Distance => (" m", 0.01, "The shortest and the longest it gets. Without, it stays as long as it starts."),
+        _ => ("", 0.0, ""),
+    };
+    if !unit.is_empty() {
+        row_hint(ui, "limits", hint, |ui| {
+            let mut on = joint.limits.is_some();
+            if theme::switch(ui, &mut on).changed() {
+                joint.limits = on.then_some(match joint.kind {
+                    JointKind::Hinge => [-45.0, 45.0],
+                    JointKind::Slider => [-1.0, 1.0],
+                    _ => [0.0, 2.0],
+                });
+            }
+            if let Some([least, most]) = &mut joint.limits {
+                let floor = if joint.kind == JointKind::Distance { 0.0 } else { f32::MIN };
+                ui.add(DragValue::new(least).speed(speed).range(floor..=*most).suffix(unit));
+                ui.add(DragValue::new(most).speed(speed).range(*least..=f32::MAX).suffix(unit));
+            }
+        });
+    }
+    if joint.kind == JointKind::Ball {
+        row_hint(ui, "swing", "How far it leans away from its axis.", |ui| {
+            optional(ui, &mut joint.swing, 45.0, |ui, value| {
+                ui.add(DragValue::new(value).speed(1.0).range(0.0..=180.0).suffix("°"));
+            });
+        });
+        row_hint(ui, "twist", "How far it turns around its axis, to either side.", |ui| {
+            optional(ui, &mut joint.twist, 45.0, |ui, value| {
+                ui.add(DragValue::new(value).speed(1.0).range(0.0..=180.0).suffix("°"));
+            });
+        });
+    }
+    if joint.kind.has_motor() {
+        let turns = joint.kind == JointKind::Hinge;
+        row_hint(ui, "motor", "Drives it at a speed, as hard as its strength lets it.", |ui| {
+            let mut on = joint.motor.is_some();
+            if theme::switch(ui, &mut on).changed() {
+                let speed = if turns { 90.0 } else { 1.0 };
+                joint.motor = on.then_some(JointMotorDef { speed, ..Default::default() });
+            }
+        });
+        if let Some(motor) = &mut joint.motor {
+            row(ui, "speed", |ui| {
+                let unit = if turns { "° /s" } else { " m/s" };
+                fill(ui, DragValue::new(&mut motor.speed).speed(if turns { 1.0 } else { 0.01 }).suffix(unit));
+            });
+            let hint = if turns { "Newton metres it turns with at most." } else { "Newton it pushes with at most." };
+            row_hint(ui, "strength", hint, |ui| drag(ui, &mut motor.strength, 1.0, 0.0));
+        }
+    }
+    row_hint(ui, "softness", "Stiff at 0, more gives way like a spring.", |ui| {
+        drag(ui, &mut joint.softness, 0.01, 0.0);
+    });
+    row_hint(ui, "collide", "Whether the two bodies still bump into each other.", |ui| {
+        theme::switch(ui, &mut joint.collide);
+    });
+    row_hint(ui, "breaks at", "Newton it lets go at, 0 for never.", |ui| {
+        drag(ui, &mut joint.breaks_at, 10.0, 0.0);
+    });
+    if !catalog.body {
+        row(ui, "", |ui| {
+            ui.colored_label(theme::WARN, "needs a rigid body on this entity");
+        });
+    }
 }
 
 fn perception_ui(ui: &mut egui::Ui, perception: &mut mge_format::PerceptionDef) {
@@ -2146,6 +2260,7 @@ fn component_name(component: &ComponentDef) -> &str {
         ComponentDef::Perception(_) => "perception",
         ComponentDef::NavModifier(_) => "navigation modifier",
         ComponentDef::NavObstacle(_) => "navigation obstacle",
+        ComponentDef::Joint(_) => "joint",
         ComponentDef::Path(_) => "path",
         ComponentDef::PathFollower(_) => "path follower",
         ComponentDef::Water(_) => "water",

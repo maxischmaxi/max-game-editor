@@ -57,6 +57,7 @@ impl EntityDef {
                 }
                 ComponentDef::FollowCamera(camera) => visit(&mut camera.target),
                 ComponentDef::PathFollower(follower) => visit(&mut follower.path),
+                ComponentDef::Joint(joint) => visit(&mut joint.other),
                 _ => {}
             }
         }
@@ -120,6 +121,8 @@ pub enum ComponentDef {
     ReflectionProbe(crate::ReflectionProbeDef),
     /// Lets the entity decide by itself what it does, by a behavior tree.
     Behavior(crate::BehaviorRefDef),
+    /// Joins the body of the entity to another one.
+    Joint(crate::JointDef),
 }
 
 /// Reports what enters and leaves the sensor colliders of the entity.

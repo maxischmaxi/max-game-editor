@@ -256,6 +256,7 @@ mod dof;
 #[cfg(feature = "avian3d")]
 mod feet;
 pub mod follow;
+pub mod joint;
 pub mod nav;
 pub mod behavior;
 pub mod perception;
@@ -388,6 +389,7 @@ pub mod prelude {
         BehaviorStatus, BehaviorTick, BoardValue, MgeBehavior, MgeBehaviorAsset,
     };
     pub use mge_format::{BehaviorDef, BehaviorKind, BehaviorNodeDef, KeyDef, KeyKind, KeyTest, SetValue};
+    pub use crate::joint::{Joint, JointBroke, JointDef, JointKind, JointMotorDef, JointTick};
     pub use crate::perception::{
         Heard, Known, Lost, Noise, Perception, PerceptionTick, ShotLoudness, Spotted,
     };
@@ -675,6 +677,7 @@ impl Plugin for MgePlugin {
         #[cfg(feature = "avian3d")]
         combat::plugin(app);
         follow::plugin(app);
+        joint::plugin(app);
         origin::plugin(app);
         nav::plugin(app);
         behavior::plugin(app);

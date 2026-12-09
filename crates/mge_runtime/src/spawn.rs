@@ -377,6 +377,13 @@ impl Spawner<'_, '_> {
                     None => warn!("a path follower has no path to follow"),
                 }
             }
+            ComponentDef::Joint(def) => {
+                let mut joint = crate::joint::Joint::new(*def);
+                if let Some(other) = def.other.and_then(|other| ids.get(&other).copied()) {
+                    joint = joint.with_other(other);
+                }
+                self.commands.entity(entity).insert(joint);
+            }
             ComponentDef::FollowCamera(def) => {
                 let mut camera = crate::follow::FollowCamera::new(*def);
                 camera.target = def.target.and_then(|target| ids.get(&target).copied());
@@ -680,6 +687,10 @@ pub fn patch_entity(commands: &mut EntityCommands, def: &EntityDef) {
             }
             ComponentDef::ReverbZone(def) => {
                 commands.insert(crate::audio::ReverbZone::new(*def));
+            }
+            // joined anew, from the pose the bodies have now
+            ComponentDef::Joint(def) => {
+                commands.insert(crate::joint::Joint::new(*def));
             }
             ComponentDef::Perception(def) => {
                 let def = def.clone();
@@ -1046,6 +1057,7 @@ fn respawned(entities: &[EntityDef], wanted: &[EntityId]) -> HashSet<EntityId> {
                             | ComponentDef::Behavior(_)
                             | ComponentDef::FollowCamera(_)
                             | ComponentDef::PathFollower(_)
+                            | ComponentDef::Joint(_)
                     )
                 })
         })

@@ -448,6 +448,13 @@ fn navmeshes_round_trip() {
     }));
     blocker.components.push(ComponentDef::NavAgent(NavAgentDef::default()));
     blocker.components.push(ComponentDef::NavObstacle(mge_format::NavObstacleDef::default()));
+    blocker.components.push(ComponentDef::Joint(mge_format::JointDef {
+        other: Some(EntityId(1)),
+        kind: mge_format::JointKind::Hinge,
+        limits: Some([-45.0, 90.0]),
+        motor: Some(mge_format::JointMotorDef::default()),
+        ..Default::default()
+    }));
     blocker.components.push(ComponentDef::ReverbZone(mge_format::ReverbZoneDef {
         room: 0.9,
         ..Default::default()
