@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use bevy::asset::io::Reader;
-use bevy::asset::{AssetLoader, AssetPath, LoadContext, UntypedAssetId};
+use bevy::asset::{AssetLoader, AssetPath, LoadContext, RenderAssetUsages, UntypedAssetId};
 use bevy::gltf::GltfAssetLabel;
 use bevy::image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
 use bevy::math::IVec2;
@@ -119,10 +119,18 @@ pub struct Deps {
 /// Something that can hand out asset handles, used to fill [`Deps`].
 pub trait DepLoader {
     fn load_dep<A: Asset>(&mut self, path: AssetPath<'static>) -> Handle<A>;
+    /// Something out of a model file, its textures only kept on the gpu.
+    fn load_model<A: Asset>(&mut self, path: AssetPath<'static>) -> Handle<A>;
     /// An image that holds no colours and repeats.
     fn load_linear(&mut self, path: AssetPath<'static>) -> Handle<Image>;
     /// A coloured image that ends at its edges.
     fn load_clamped(&mut self, path: AssetPath<'static>) -> Handle<Image>;
+}
+
+/// Textures of models go to the gpu without a copy staying behind, which
+/// also spares the render world from cloning them on the frame they arrive.
+fn model(settings: &mut bevy::gltf::GltfLoaderSettings) {
+    settings.load_materials = RenderAssetUsages::RENDER_WORLD;
 }
 
 /// How an image that does not repeat is read.
@@ -151,6 +159,10 @@ impl DepLoader for LoadContext<'_> {
         self.load(path)
     }
 
+    fn load_model<A: Asset>(&mut self, path: AssetPath<'static>) -> Handle<A> {
+        self.load_builder().with_settings(model).load(path)
+    }
+
     fn load_linear(&mut self, path: AssetPath<'static>) -> Handle<Image> {
         if is_baked(&path) {
             return self.load(path);
@@ -169,6 +181,10 @@ impl DepLoader for LoadContext<'_> {
 impl DepLoader for &AssetServer {
     fn load_dep<A: Asset>(&mut self, path: AssetPath<'static>) -> Handle<A> {
         self.load(path)
+    }
+
+    fn load_model<A: Asset>(&mut self, path: AssetPath<'static>) -> Handle<A> {
+        self.load_builder().with_settings(model).load(path)
     }
 
     fn load_linear(&mut self, path: AssetPath<'static>) -> Handle<Image> {
@@ -268,7 +284,7 @@ impl Deps {
                     .or_insert_with(|| ctx.load_dep(resolve(root, source)));
             } else {
                 self.scenes.entry((source.clone(), 0)).or_insert_with(|| {
-                    ctx.load_dep(GltfAssetLabel::Scene(0).from_asset(resolve(root, source)))
+                    ctx.load_model(GltfAssetLabel::Scene(0).from_asset(resolve(root, source)))
                 });
             }
         }
@@ -310,7 +326,7 @@ impl Deps {
                     .entry((model.source.clone(), model.scene))
                     .or_insert_with(|| {
                         let label = GltfAssetLabel::Scene(model.scene as usize);
-                        ctx.load_dep(label.from_asset(resolve(root, &model.source)))
+                        ctx.load_model(label.from_asset(resolve(root, &model.source)))
                     });
             }
             ComponentDef::Mesh(mesh) => {
@@ -852,6 +868,8 @@ fn load_texture(
     ctx.load_builder()
         .with_settings(move |settings: &mut ImageLoaderSettings| {
             settings.is_srgb = is_srgb;
+            // reaches the gpu once its mip chain is there, not a second time with it
+            settings.asset_usage = crate::mipmaps::BEFORE_CHAIN;
             settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
                 address_mode_u: ImageAddressMode::Repeat,
                 address_mode_v: ImageAddressMode::Repeat,

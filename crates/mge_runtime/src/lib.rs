@@ -577,6 +577,15 @@ impl Default for MgePlugin {
     }
 }
 
+/// Bytes of textures and meshes sent to the gpu in one frame. A whole asset
+/// always goes, so one larger than this still arrives the same frame.
+/// 64 MiB stay under a frame on desktop gpus and keep a big model's textures
+/// from all arriving together.
+/// Size a mesh buffer starts at, a streamed world needs that much right away.
+pub const MESH_SLAB_BYTES: u64 = 32 << 20;
+
+pub const UPLOAD_BYTES_PER_FRAME: usize = 64 << 20;
+
 impl Plugin for MgePlugin {
     fn build(&self, app: &mut App) {
         set_texture_options(
@@ -608,7 +617,10 @@ impl Plugin for MgePlugin {
         bevy::asset::embedded_asset!(app, "particles/gpu.wesl");
         let rendered = app.is_plugin_added::<bevy::pbr::PbrPlugin>();
         if rendered {
-            app.add_plugins(MaterialPlugin::<MgeShaderMaterial>::default());
+            app.add_plugins(MaterialPlugin::<MgeShaderMaterial>::default())
+                .insert_resource(bevy::render::render_asset::RenderAssetBytesPerFrame::new(
+                    UPLOAD_BYTES_PER_FRAME,
+                ));
             mipmaps::plugin(app);
         } else {
             app.init_asset::<MgeShaderMaterial>();
@@ -716,6 +728,18 @@ impl Plugin for MgePlugin {
 
     /// Every plugin has registered its components by now and no window is open yet.
     fn finish(&self, app: &mut App) {
+        // a streamed world fills its mesh buffers within seconds, starting them
+        // large spares the copies of growing them step by step
+        if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            render_app.insert_resource(bevy::render::mesh::allocator::MeshAllocatorSettings {
+                slab_allocator_settings: bevy::render::slab_allocator::SlabAllocatorSettings {
+                    min_slab_size: MESH_SLAB_BYTES,
+                    growth_factor: 2.0,
+                    ..default()
+                },
+                ..default()
+            });
+        }
         let Some(file) = app.world().resource::<launch::Launch>().schema.clone() else {
             return;
         };

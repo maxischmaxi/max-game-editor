@@ -10,7 +10,7 @@ use bevy::mesh::skinning::SkinnedMesh;
 use bevy::mesh::{Indices, MeshVertexAttributeId, PrimitiveTopology};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
-use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
+use bevy::tasks::{AsyncComputeTaskPool, ComputeTaskPool, Task, block_on, futures_lite::future};
 use bevy::world_serialization::{WorldAsset, WorldAssetRoot};
 use mge_format::{
     ComponentDef, LodAssetDef, LodLevelDef, ScatterInstance, TerrainDef, TerrainTile,
@@ -1549,23 +1549,12 @@ fn surface(layout: TileLayout, tile: &TerrainTile, position: Vec2) -> (f32, Vec3
     }
 }
 
-/// Brings the scattered objects of a tile in line with its data.
-fn place_scatter(
-    commands: &mut Commands,
+/// Where the scattered objects of a tile stand, one list per kind.
+fn scatter_transforms(
     layout: TileLayout,
     tile: &TerrainTile,
-    state: &mut TileState,
     kinds: &[ScatterLook],
-    rebuild: bool,
-    holders: &mut Query<&mut TerrainScatter>,
-) {
-    if rebuild {
-        for holder in state.holders.drain(..).flatten() {
-            commands.entity(holder).try_despawn();
-        }
-    }
-    state.holders.resize(kinds.len(), None);
-    state.placed.clone_from(&tile.instances);
+) -> Vec<Vec<Transform>> {
     let half = layout.tile_size * 0.5;
     let mut wanted: Vec<Vec<Transform>> = vec![Vec::new(); kinds.len()];
     for instance in &tile.instances {
@@ -1587,6 +1576,28 @@ fn place_scatter(
             scale: Vec3::splat(instance.scale),
         });
     }
+    wanted
+}
+
+/// Brings the scattered objects of a tile in line with its data, `wanted`
+/// comes from [`scatter_transforms`].
+fn place_scatter(
+    commands: &mut Commands,
+    tile: &TerrainTile,
+    wanted: Vec<Vec<Transform>>,
+    state: &mut TileState,
+    kinds: &[ScatterLook],
+    layout: TileLayout,
+    rebuild: bool,
+    holders: &mut Query<&mut TerrainScatter>,
+) {
+    if rebuild {
+        for holder in state.holders.drain(..).flatten() {
+            commands.entity(holder).try_despawn();
+        }
+    }
+    state.holders.resize(kinds.len(), None);
+    state.placed.clone_from(&tile.instances);
     for (kind, objects) in wanted.into_iter().enumerate() {
         if objects.is_empty() {
             if let Some(holder) = state.holders[kind].take() {
@@ -2002,7 +2013,15 @@ pub(crate) fn sync_terrain(
                         if !copies.contains_key(&at)
                             && let Some(tile) = tile_at(at)
                         {
-                            copies.insert(at, Arc::new(tile.clone()));
+                            // the mesh never reads the scatter, the bulk of a tile
+                            let surface = TerrainTile {
+                                heights: tile.heights.clone(),
+                                layer_ids: tile.layer_ids.clone(),
+                                weights: tile.weights.clone(),
+                                holes: tile.holes.clone(),
+                                instances: Vec::new(),
+                            };
+                            copies.insert(at, Arc::new(surface));
                         }
                     }
                 }
@@ -2060,14 +2079,37 @@ pub(crate) fn sync_terrain(
         } else {
             own.into_iter().collect()
         };
-        for coord in coords {
+        // placing reads the ground under every object, the tiles share the threads
+        let placed: Vec<(IVec2, Vec<Vec<Transform>>)> = {
+            let kinds = &state.kinds;
+            let tiles: Vec<(IVec2, &TerrainTile)> = coords
+                .iter()
+                .filter(|coord| state.tiles.contains_key(*coord))
+                .filter_map(|coord| Some((*coord, tile_at(*coord)?)))
+                .collect();
+            ComputeTaskPool::get().scope(|scope| {
+                for chunk in tiles.chunks(tiles.len().div_ceil(8).max(1)) {
+                    scope.spawn(async move {
+                        chunk
+                            .iter()
+                            .map(|(coord, tile)| (*coord, scatter_transforms(layout, tile, kinds)))
+                            .collect::<Vec<_>>()
+                    });
+                }
+            })
+            .into_iter()
+            .flatten()
+            .collect()
+        };
+        for (coord, wanted) in placed {
             if let (Some(tile_state), Some(tile)) = (state.tiles.get_mut(&coord), tile_at(coord)) {
                 place_scatter(
                     &mut commands,
-                    layout,
                     tile,
+                    wanted,
                     tile_state,
                     &state.kinds,
+                    layout,
                     rebuild,
                     &mut holders,
                 );

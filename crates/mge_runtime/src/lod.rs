@@ -64,7 +64,7 @@ impl MgeLod {
             .filter_map(|level| match &level.source {
                 LodSource::Model { source, scene } => {
                     let label = GltfAssetLabel::Scene(*scene as usize);
-                    Some(ctx.load_dep(label.from_asset(resolve(&root, source))))
+                    Some(ctx.load_model(label.from_asset(resolve(&root, source))))
                 }
                 LodSource::Auto(_) => None,
             })

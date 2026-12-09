@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use bevy::{
-    asset::AssetEvent,
+    asset::{AssetEvent, RenderAssetUsages},
     prelude::*,
     render::render_resource::{TextureDataOrder, TextureDimension, TextureFormat},
     tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future},
@@ -22,6 +22,15 @@ pub(crate) fn plugin(app: &mut App) {
         )
             .chain(),
     );
+}
+
+/// How material textures are loaded: kept from the gpu until their chain is
+/// built, the upload without it would be thrown away a few frames later.
+pub(crate) const BEFORE_CHAIN: RenderAssetUsages = RenderAssetUsages::MAIN_WORLD;
+
+/// Lets a texture held back for its chain reach the gpu.
+fn release(image: &mut Image) {
+    image.asset_usage |= RenderAssetUsages::RENDER_WORLD;
 }
 
 /// Textures of materials and the chains still being built.
@@ -96,15 +105,16 @@ fn build(mut queue: ResMut<MipQueue>, mut images: ResMut<Assets<Image>>) {
         if queue.pending.contains(&id) {
             continue;
         }
-        if let Some(mut image) = images
-            .get_mut(id)
-            .filter(|image| mip_source(image).is_some())
-        {
+        let Some(mut image) = images.get_mut(id) else {
+            continue;
+        };
+        if mip_source(&image).is_some() {
             let size = image.texture_descriptor.size;
             image.texture_descriptor.mip_level_count = mip_levels(size.width, size.height);
             image.data_order = TextureDataOrder::LayerMajor;
             image.data = Some(data);
         }
+        release(&mut image);
     }
 
     // textures still loading stay pending
@@ -117,6 +127,13 @@ fn build(mut queue: ResMut<MipQueue>, mut images: ResMut<Assets<Image>>) {
     for id in loaded {
         queue.pending.remove(&id);
         let Some((data, width, height, srgb)) = images.get(id).and_then(mip_source) else {
+            // no chain to build, it goes up as it is
+            if let Some(mut image) = images
+                .get_mut(id)
+                .filter(|image| !image.asset_usage.contains(RenderAssetUsages::RENDER_WORLD))
+            {
+                release(&mut image);
+            }
             continue;
         };
         let task =
