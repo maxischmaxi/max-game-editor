@@ -26,6 +26,10 @@ struct Shown {
     state: (u64, MapSettings),
 }
 
+/// On the root of a map shown beside: its place in the project.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BesideMap(pub usize);
+
 /// The maps next to the open one, by their place in the project.
 #[derive(Resource, Default)]
 struct Beside(BTreeMap<usize, Shown>);
@@ -116,7 +120,7 @@ fn sync(
             }
             None => {
                 let handle = maps.add(shown_map(&document.def, settings, &server));
-                let root = commands.spawn(MapRoot(handle.clone())).id();
+                let root = commands.spawn((MapRoot(handle.clone()), BesideMap(index))).id();
                 beside.0.insert(
                     index,
                     Shown {

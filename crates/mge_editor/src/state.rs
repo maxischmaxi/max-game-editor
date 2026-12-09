@@ -753,6 +753,19 @@ impl Editor {
         self.selected_cue = None;
     }
 
+    /// Opens a map shown beside with one of its entities selected, the map
+    /// that was open stays beside it.
+    pub fn open_beside(&mut self, index: usize, id: EntityId) {
+        if !self.fits_beside(index) || self.active_prefab.is_some() {
+            return;
+        }
+        let was = self.active_map;
+        self.shown_maps.remove(&index);
+        self.switch_map(index);
+        self.shown_maps.insert(was);
+        self.select(Some(id));
+    }
+
     pub fn switch_map(&mut self, index: usize) {
         let changes = index != self.active_map || self.active_prefab.is_some();
         if changes && index < self.project.maps.len() {
@@ -2837,6 +2850,32 @@ mod tests {
         editor.undo();
         assert_eq!(editor.field().coords().len(), 5);
         assert_eq!(editor.field().height_at(center), Some(height));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_click_on_a_map_beside_opens_it_and_keeps_the_other_beside() {
+        let root = std::env::temp_dir().join(format!("mge_editor_beside_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        let first = editor.active_map;
+        let kind = editor.map().def.kind;
+        let second = editor.project.add_map(kind);
+        editor.switch_map(second);
+        let tree = editor.add_entity("tree", None, Vec::new());
+        editor.switch_map(first);
+        editor.shown_maps.insert(second);
+        assert_eq!(editor.maps_beside(), [second]);
+
+        editor.open_beside(second, tree);
+        assert_eq!(editor.active_map, second);
+        assert_eq!(editor.selection, Some(tree));
+        assert_eq!(editor.maps_beside(), [first]);
+
+        // a map of another kind is never beside, a click cannot open it
+        let flat = editor.project.add_map(MapKind::D2);
+        editor.open_beside(flat, tree);
+        assert_eq!(editor.active_map, second);
         let _ = std::fs::remove_dir_all(root);
     }
 

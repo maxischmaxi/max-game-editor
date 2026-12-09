@@ -106,7 +106,8 @@ Engine:
 - [x] decided: a game with `mge_net` does not shift. Server and clients would each move on their own and every place on the wire would be wrong for the others; `NetPlugin` puts in `OriginHeld`, which keeps the origin where it is (`a_held_origin_stays_on_a_map_with_a_distance`). A game that keeps places of its own watches `OriginShifted` or keeps them with `WorldOrigin::to_world`, as documented there
 - [x] a shift in a window: the bench flies 1200 m over `open_s` with an origin distance of 300 m, the scene moved back by 320 m and forth again, no error, the worst frame 9.4 ms (the camera of the bench now flies in the world, not in the scene). Whether a layer jumps was not compared picture by picture
 - [x] editor: other maps of the project are shown beside the open one (Map > Show Beside), the stream cells of the open map and its distances are drawn around the focus of the view (View > Show Stream Cells), both also as the operation `overlay_set`; seen in a window
-- [ ] open: only the open map is edited, a map beside cannot be selected and shows its terrain as it was saved
+- [x] a click on a map beside opens it with what was clicked selected, the map that was open is shown beside from then on (`Editor::open_beside`, `BesideMap` on its root)
+- [ ] open: a map beside shows its terrain as it was saved; the click was not tried in a window
 
 Accepted when the stress map `open_l` is flown through without a loading hitch
 above 16.7 ms and with constant memory.

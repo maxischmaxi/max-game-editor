@@ -651,9 +651,10 @@ pub(crate) fn pick(
     images: Res<Assets<Image>>,
     globals: Query<&GlobalTransform>,
     // one parameter, a system takes sixteen
-    (paths, boxes): (
+    (paths, boxes, beside): (
         Query<(&MgeEntity, &mge_runtime::spline::Path, &GlobalTransform)>,
         Query<(Entity, &GlobalTransform, &bevy::camera::primitives::Aabb)>,
+        Query<(&crate::beside::BesideMap, &mge_runtime::game::MgeIndex)>,
     ),
     mut ray_cast: MeshRayCast,
     mut pressed_at: Local<Option<Vec2>>,
@@ -797,6 +798,16 @@ pub(crate) fn pick(
     });
     // walk up to the document entity the hit mesh belongs to
     let picked = hit.and_then(|(hit, distance)| Some((owner(hit)?, distance)));
+    // a map shown beside: the click opens it with what was hit selected
+    let elsewhere = hit.filter(|_| picked.is_none()).and_then(|(hit, distance)| {
+        let mut up = std::iter::once(hit).chain(parents.iter_ancestors(hit));
+        up.find_map(|entity| {
+            let id = entities.get(entity).ok()?.id;
+            let root = parents.iter_ancestors(entity).find(|root| beside.contains(*root))?;
+            let (map, known) = beside.get(root).ok()?;
+            (known.0.get(&id) == Some(&entity)).then_some((map.0, id, distance))
+        })
+    });
     // lights, cameras and markers have no mesh, their marks are clicked
     let marks = editor.map().def.entities.iter().filter_map(|entity| {
         let (mark, _) = mark_of(entity)?;
@@ -812,6 +823,13 @@ pub(crate) fn pick(
         (!untouchable.contains(&entity.id)).then_some((entity.id, hit.0))
     });
     let mark = marks.chain(lines).min_by(|a, b| a.1.total_cmp(&b.1));
+    if let Some((map, id, distance)) = elsewhere
+        && !adding
+        && mark.is_none_or(|mark| mark.1 > distance)
+    {
+        editor.open_beside(map, id);
+        return;
+    }
     let nearest = match (picked, mark) {
         (Some(picked), Some(mark)) if mark.1 < picked.1 => Some(mark),
         (None, mark) => mark,
