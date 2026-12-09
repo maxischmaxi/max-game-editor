@@ -119,6 +119,21 @@ pub(crate) fn map_name(world: &World, root: Entity) -> Option<String> {
     Some(path.path().to_string_lossy().into_owned())
 }
 
+/// The id of what an instance with the id `outer` spawned from its prefab
+/// as `inner`. The top bit set, the editor counts from 1 and never gets there.
+fn nested(outer: u64, inner: u64) -> u64 {
+    let mut text = [0u8; 16];
+    text[..8].copy_from_slice(&outer.to_le_bytes());
+    text[8..].copy_from_slice(&inner.to_le_bytes());
+    // FNV-1a over both numbers
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash | 1 << 63
+}
+
 /// Names what a map placed, on both sides the same.
 pub(crate) fn name_placed(ready: On<MapReady>, mut commands: Commands) {
     let root = ready.entity;
@@ -129,8 +144,24 @@ pub(crate) fn name_placed(ready: On<MapReady>, mut commands: Commands) {
         let Some(index) = world.get::<MgeIndex>(root) else {
             return;
         };
-        let placed: Vec<(u64, Entity)> =
+        let mut placed: Vec<(u64, Entity)> =
             index.0.iter().map(|(id, entity)| (id.0, *entity)).collect();
+        // what an instance of a prefab spawned is named by the instance and
+        // its id in the prefab, as deep as they go
+        let mut next = 0;
+        while next < placed.len() {
+            let (outer, entity) = placed[next];
+            next += 1;
+            if entity != root
+                && let Some(inner) = world.get::<MgeIndex>(entity)
+            {
+                for (id, child) in &inner.0 {
+                    if *child != entity {
+                        placed.push((nested(outer, id.0), *child));
+                    }
+                }
+            }
+        }
         for (id, entity) in placed {
             if let Ok(mut entity) = world.get_entity_mut(entity) {
                 entity.insert(NetId::placed(&name, id));

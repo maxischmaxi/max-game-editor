@@ -13,6 +13,7 @@ use mge_runtime::prelude::*;
 
 const LAMP: u64 = 2;
 const BOX: u64 = 3;
+const CRATE: u64 = 4;
 
 fn write(root: &Path, file: &str, text: String) {
     let path = root.join(file);
@@ -50,10 +51,15 @@ fn write_world(name: &str) -> PathBuf {
         material: None,
         cast_shadows: true,
     })];
+    let mut instance = EntityDef::new(EntityId(CRATE), "placed crate");
+    instance.components = vec![ComponentDef::PrefabInstance(PrefabInstanceDef {
+        prefab: AssetRef::new("prefabs/crate.prefab.ron"),
+        overrides: Vec::new(),
+    })];
     let map = MapDef {
         kind: MapKind::D3,
         settings: MapSettings::default(),
-        entities: vec![ground, lamp, placed],
+        entities: vec![ground, lamp, placed, instance],
         terrain: None,
         sky: None,
         nav: Default::default(),
@@ -250,4 +256,39 @@ fn two_clients_see_the_map_of_the_server_move() {
         );
         assert!(placed(client, LAMP).is_some());
     }
+}
+
+/// The lid of the crate placed in the map.
+fn lid(app: &App) -> Option<Entity> {
+    let instance = placed(app, CRATE)?;
+    let body = app.world().get::<Children>(instance)?.first().copied()?;
+    let lid = app.world().get::<Children>(body)?.first().copied()?;
+    Some(lid)
+}
+
+#[test]
+fn what_a_placed_prefab_spawned_moves_on_the_clients() {
+    let root = write_world("nested");
+    let mut server = app(&root);
+    server.insert_resource(NetServer::local());
+    server.world_mut().spawn(MapByName("level".into()));
+    let mut one = app(&root);
+    let link = (server.world_mut().resource_mut::<NetServer>()).local_client(1);
+    one.insert_resource(link);
+    run_until(&mut server, &mut [&mut one], |server, clients| {
+        lid(server).is_some() && lid(clients[0]).is_some()
+    });
+    let (theirs, ours) = (lid(&server).unwrap(), lid(&one).unwrap());
+    let id = server.world().get::<NetId>(theirs).copied();
+    assert!(id.is_some(), "the lid has no id");
+    assert_eq!(one.world().get::<NetId>(ours).copied(), id);
+    // and the body has another one
+    let body = server.world().get::<ChildOf>(theirs).unwrap().parent();
+    let other = server.world().get::<NetId>(body).copied();
+    assert!(other.is_some() && other != id, "{other:?} {id:?}");
+
+    server.world_mut().get_mut::<Transform>(theirs).unwrap().translation.y = 7.0;
+    run_until(&mut server, &mut [&mut one], |_, clients| {
+        at(clients[0], ours).y == 7.0
+    });
 }

@@ -240,6 +240,14 @@ pub(crate) fn take(world: &mut World, state: State) {
             waiting.push((value.kind, value.bytes));
             continue;
         };
+        // an older value that waited for the entity must not come after it
+        let mut held = world.resource_mut::<Held>();
+        if let Some(waiting) = held.waiting.get_mut(&value.id) {
+            waiting.retain(|(kind, _)| *kind != value.kind);
+            if waiting.is_empty() {
+                held.waiting.remove(&value.id);
+            }
+        }
         if let Some(apply) = apply_of(world, value.kind) {
             apply(world, entity, &value.bytes);
         }
