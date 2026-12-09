@@ -1078,12 +1078,16 @@ struct Scratch {
 
 fn pose(
     clips: Res<Assets<MgeClip>>,
-    mut animators: Query<(
-        Ref<MgeAnimator>,
-        &mut MgeSkeleton,
-        &mut MgePose,
-        Option<&MgeRig>,
-    )>,
+    // the bones of one that is limp are left to the physics
+    mut animators: Query<
+        (
+            Ref<MgeAnimator>,
+            &mut MgeSkeleton,
+            &mut MgePose,
+            Option<&MgeRig>,
+        ),
+        Without<crate::ragdoll::Limp>,
+    >,
     mut transforms: Query<&mut Transform>,
     mut morphed: Query<&mut MorphWeights>,
     mut retargeted: ResMut<Retargeted>,

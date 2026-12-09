@@ -160,7 +160,7 @@ graphics memory drops through compression.
 - [x] perception (`crates/mge_runtime/src/perception.rs`): a `perception` component sees entities with its tags inside a cone and with nothing in between, hears a `Noise` (shots make one), remembers for a while, and writes who and where into keys of the behavior tree; `Spotted`, `Lost`, `Heard`
 - [x] avoidance and a navmesh that changes (`crates/mge_runtime/src/nav.rs`): agents look `avoidance` seconds ahead and step aside of whom they would run into; a `nav obstacle` is a box that is cut out of the mesh while the game runs, it may move, appear and go, and agents find a new way
 - [x] audio buses, reverb zones, occlusion (`crates/mge_runtime/src/audio/`): a world names buses of its own that play into each other, each with a volume and a slider in the settings of the player; inside a `reverb zone` what has a place echoes; what stands between a placed sound and who listens muffles it (needs the physics)
-- [ ] joints, ragdolls, vehicles
+- [x] joints, ragdolls, vehicles: a `joint` joins two bodies or a body to the world (fixed, hinge, ball, slider, distance; limits, motor, breaking); a `ragdoll` lets the bones of a human model fall and get up again; a `vehicle` drives on wheels that are rays
 - [ ] profiler view in the editor
 
 ### m7 — breadth

@@ -130,6 +130,8 @@ pub enum ComponentDef {
     Joint(crate::JointDef),
     /// Makes the body of the entity drive on wheels.
     Vehicle(crate::VehicleDef),
+    /// Lets the bones of a model fall.
+    Ragdoll(crate::RagdollDef),
 }
 
 /// Reports what enters and leaves the sensor colliders of the entity.

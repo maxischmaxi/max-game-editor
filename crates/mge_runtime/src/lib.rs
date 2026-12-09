@@ -257,6 +257,7 @@ mod dof;
 mod feet;
 pub mod follow;
 pub mod joint;
+pub mod ragdoll;
 pub mod vehicle;
 pub mod nav;
 pub mod behavior;
@@ -391,6 +392,7 @@ pub mod prelude {
     };
     pub use mge_format::{BehaviorDef, BehaviorKind, BehaviorNodeDef, KeyDef, KeyKind, KeyTest, SetValue};
     pub use crate::joint::{Joint, JointBroke, JointDef, JointKind, JointMotorDef, JointTick};
+    pub use crate::ragdoll::{Limp, Ragdoll, RagdollDef, RagdollTick};
     pub use crate::vehicle::{Vehicle, VehicleDef, VehicleIntent, VehicleTick, WheelDef, WheelState};
     pub use crate::perception::{
         Heard, Known, Lost, Noise, Perception, PerceptionTick, ShotLoudness, Spotted,
@@ -681,6 +683,7 @@ impl Plugin for MgePlugin {
         follow::plugin(app);
         joint::plugin(app);
         vehicle::plugin(app);
+        ragdoll::plugin(app);
         origin::plugin(app);
         nav::plugin(app);
         behavior::plugin(app);

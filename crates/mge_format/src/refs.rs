@@ -136,6 +136,7 @@ impl References for ComponentDef {
             | ComponentDef::ReverbZone(_)
             | ComponentDef::Joint(_)
             | ComponentDef::Vehicle(_)
+            | ComponentDef::Ragdoll(_)
             | ComponentDef::NavAgent(_)
             | ComponentDef::Perception(_)
             | ComponentDef::Path(_)

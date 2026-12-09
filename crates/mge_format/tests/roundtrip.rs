@@ -463,6 +463,11 @@ fn navmeshes_round_trip() {
         }],
         ..mge_format::VehicleDef::car(1.8, 2.6, 0.25, 0.35)
     }));
+    blocker.components.push(ComponentDef::Ragdoll(mge_format::RagdollDef {
+        active: true,
+        mass: 80.0,
+        ..Default::default()
+    }));
     blocker.components.push(ComponentDef::ReverbZone(mge_format::ReverbZoneDef {
         room: 0.9,
         ..Default::default()

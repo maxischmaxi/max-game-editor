@@ -384,6 +384,9 @@ impl Spawner<'_, '_> {
                 let vehicle = crate::vehicle::Vehicle::new(def.clone()).with_visuals(visuals);
                 self.commands.entity(entity).insert(vehicle);
             }
+            ComponentDef::Ragdoll(def) => {
+                self.commands.entity(entity).insert(crate::ragdoll::Ragdoll::new(*def));
+            }
             ComponentDef::Joint(def) => {
                 let mut joint = crate::joint::Joint::new(*def);
                 if let Some(other) = def.other.and_then(|other| ids.get(&other).copied()) {
@@ -694,6 +697,18 @@ pub fn patch_entity(commands: &mut EntityCommands, def: &EntityDef) {
             }
             ComponentDef::ReverbZone(def) => {
                 commands.insert(crate::audio::ReverbZone::new(*def));
+            }
+            ComponentDef::Ragdoll(def) => {
+                let def = *def;
+                // what the game switched stays switched
+                commands.queue(move |mut entity: EntityWorldMut| {
+                    match entity.get_mut::<crate::ragdoll::Ragdoll>() {
+                        Some(mut ragdoll) => ragdoll.def = def,
+                        None => {
+                            entity.insert(crate::ragdoll::Ragdoll::new(def));
+                        }
+                    }
+                });
             }
             ComponentDef::Vehicle(def) => {
                 let def = def.clone();

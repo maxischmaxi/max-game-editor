@@ -424,6 +424,7 @@ impl Deps {
             | ComponentDef::ReverbZone(_)
             | ComponentDef::Joint(_)
             | ComponentDef::Vehicle(_)
+            | ComponentDef::Ragdoll(_)
             | ComponentDef::Path(_)
             | ComponentDef::PathFollower(_)
             | ComponentDef::NavAgent(_)

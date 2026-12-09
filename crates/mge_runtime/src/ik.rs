@@ -368,13 +368,16 @@ fn fade(value: &mut f32, on: bool, delta: f32, seconds: f32) -> bool {
 
 fn solve(
     time: Res<Time>,
-    mut animators: Query<(
-        Entity,
-        &mut MgeAnimator,
-        Ref<MgeSkeleton>,
-        &MgePose,
-        Option<&MgeRig>,
-    )>,
+    mut animators: Query<
+        (
+            Entity,
+            &mut MgeAnimator,
+            Ref<MgeSkeleton>,
+            &MgePose,
+            Option<&MgeRig>,
+        ),
+        Without<crate::ragdoll::Limp>,
+    >,
     parents: Query<&ChildOf>,
     mut transforms: Query<&mut Transform>,
     mut scratch: Local<Scratch>,

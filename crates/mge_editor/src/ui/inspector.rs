@@ -882,7 +882,7 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
     ui.menu_button(
         theme::with_icon(theme::icon::PLUS, "Add Component", theme::TEXT),
         |ui| {
-            let options: [(&str, fn() -> ComponentDef); 31] = [
+            let options: [(&str, fn() -> ComponentDef); 32] = [
                 ("sprite animator", || {
                     ComponentDef::SpriteAnimator(mge_format::SpriteAnimatorDef::default())
                 }),
@@ -956,6 +956,7 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                 }),
                 ("joint", || ComponentDef::Joint(mge_format::JointDef::default())),
                 ("vehicle", || ComponentDef::Vehicle(mge_format::VehicleDef::car(1.8, 2.6, 0.25, 0.35))),
+                ("ragdoll", || ComponentDef::Ragdoll(mge_format::RagdollDef::default())),
                 ("character controller", || {
                     ComponentDef::CharacterController(mge_format::CharacterControllerDef::default())
                 }),
@@ -1075,6 +1076,7 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
         ComponentDef::NavObstacle(obstacle) => nav_obstacle_ui(ui, obstacle),
         ComponentDef::Joint(joint) => joint_ui(ui, joint, catalog),
         ComponentDef::Vehicle(vehicle) => vehicle_ui(ui, vehicle, catalog),
+        ComponentDef::Ragdoll(ragdoll) => ragdoll_ui(ui, ragdoll, catalog),
         ComponentDef::Path(path) => path_ui(ui, path, catalog),
         ComponentDef::PathFollower(follower) => path_follower_ui(ui, follower, catalog),
         ComponentDef::Water(water) => super::water::water_ui(ui, water, catalog),
@@ -1340,6 +1342,28 @@ fn optional(ui: &mut egui::Ui, value: &mut Option<f32>, new: f32, field: impl Fn
     if let Some(value) = value {
         field(ui, value);
     }
+}
+
+fn ragdoll_ui(ui: &mut egui::Ui, ragdoll: &mut mge_format::RagdollDef, catalog: &Catalog) {
+    if catalog.model.is_none() {
+        row(ui, "", |ui| {
+            ui.colored_label(theme::WARN, "needs a model with the bones of a human");
+        });
+    }
+    row_hint(ui, "active", "Falls from the start. The game switches it while it runs.", |ui| {
+        theme::switch(ui, &mut ragdoll.active);
+    });
+    row_hint(ui, "mass", "Kilograms of the whole body.", |ui| {
+        drag(ui, &mut ragdoll.mass, 0.5, 0.1);
+    });
+    row_hint(ui, "thickness", "How thick the parts are, 1 for a body of usual build.", |ui| {
+        ui.add(theme::Slider::new(&mut ragdoll.thickness, 0.3..=2.5).fixed_decimals(2));
+    });
+    row_hint(ui, "damping", "How fast the parts come to rest, 0 lets them swing on.", |ui| {
+        drag(ui, &mut ragdoll.damping, 0.01, 0.0);
+    });
+    row(ui, "layers", |ui| bits(ui, &mut ragdoll.layers.memberships));
+    row(ui, "collides with", |ui| bits(ui, &mut ragdoll.layers.filters));
 }
 
 fn vehicle_ui(ui: &mut egui::Ui, vehicle: &mut mge_format::VehicleDef, catalog: &Catalog) {
@@ -2342,6 +2366,7 @@ fn component_name(component: &ComponentDef) -> &str {
         ComponentDef::NavObstacle(_) => "navigation obstacle",
         ComponentDef::Joint(_) => "joint",
         ComponentDef::Vehicle(_) => "vehicle",
+        ComponentDef::Ragdoll(_) => "ragdoll",
         ComponentDef::Path(_) => "path",
         ComponentDef::PathFollower(_) => "path follower",
         ComponentDef::Water(_) => "water",
