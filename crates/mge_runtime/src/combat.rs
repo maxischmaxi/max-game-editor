@@ -19,7 +19,6 @@ use bevy::prelude::*;
 use crate::bones::MgeBoneFollow;
 use crate::cast::{CastFilter, Casts, Hit};
 use crate::controller::CharacterTick;
-use crate::game::GameComponentsExt;
 use serde::{Deserialize, Serialize};
 
 /// What can be hurt. At zero it is dead and takes no more damage.
@@ -327,12 +326,13 @@ pub struct ProjectileHit {
 }
 
 pub(crate) fn plugin(app: &mut App) {
+    use crate::game::register_engine_component as engine;
+    engine::<Health>(app);
+    engine::<HitZones>(app);
+    engine::<Weapon>(app);
+    engine::<Inventory>(app);
+    engine::<Loadout>(app);
     app.add_message::<Damage>()
-        .register_game_component::<Health>()
-        .register_game_component::<HitZones>()
-        .register_game_component::<Weapon>()
-        .register_game_component::<Inventory>()
-        .register_game_component::<Loadout>()
         .add_systems(
             FixedUpdate,
             (

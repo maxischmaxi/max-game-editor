@@ -31,6 +31,7 @@
 //! [`Launch`](crate::launch::Launch).
 
 use std::any::TypeId;
+use std::marker::PhantomData;
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::path::Path;
@@ -68,10 +69,16 @@ impl MgeIndex {
     }
 }
 
-/// The components the game registered, by their short type name.
+/// The components the game registered, by their name: the short type name,
+/// or the whole path when another component has the short one, see
+/// [`GameComponentsExt::register_game_component`].
 #[derive(Resource, Default)]
 pub struct GameComponents {
     by_name: HashMap<String, TypeId>,
+    names: HashMap<TypeId, String>,
+    paths: HashMap<TypeId, String>,
+    /// Registered by the engine, they keep their short names.
+    engine: Vec<TypeId>,
     order: Vec<TypeId>,
     /// Row types of tables with a way to make their default.
     rows: Vec<(TypeId, fn() -> Box<dyn Reflect>)>,
@@ -80,6 +87,38 @@ pub struct GameComponents {
 impl GameComponents {
     pub fn get(&self, name: &str) -> Option<TypeId> {
         self.by_name.get(name).copied()
+    }
+
+    /// The name the editor and the files know a component by.
+    pub fn name_of(&self, type_id: TypeId) -> Option<&str> {
+        self.names.get(&type_id).map(String::as_str)
+    }
+
+    /// Gives `type_id` a name: the short one if it is free, else the whole
+    /// path. The engine keeps its short names, a component of the game that
+    /// had one of them first gets its path instead, so files stay right
+    /// whatever order the plugins come in.
+    fn name(&mut self, type_id: TypeId, short: &str, path: &str, engine: bool) {
+        if self.names.contains_key(&type_id) {
+            return;
+        }
+        let name = match self.by_name.get(short).copied() {
+            None => short.to_owned(),
+            Some(other) if engine && !self.engine.contains(&other) => {
+                let moved = self.paths.get(&other).cloned().unwrap_or_default();
+                self.by_name.insert(moved.clone(), other);
+                self.names.insert(other, moved);
+                short.to_owned()
+            }
+            Some(_) => path.to_owned(),
+        };
+        self.by_name.insert(name.clone(), type_id);
+        self.names.insert(type_id, name);
+        self.paths.insert(type_id, path.to_owned());
+        if engine {
+            self.engine.push(type_id);
+        }
+        self.order.push(type_id);
     }
 
     pub fn len(&self) -> usize {
@@ -95,7 +134,12 @@ pub trait GameComponentsExt {
     /// Lets the editor put `T` on entities. `T` needs
     /// `#[derive(Component, Reflect, Default)]` and `#[reflect(Component, Default)]`.
     ///
-    /// Panics when two components share their short name or the reflect data is missing.
+    /// The editor and the files know it by its short type name, `Health`.
+    /// When another component already has that name it is known by its whole
+    /// path, `my_game::combat::Health`; the components of the engine always
+    /// keep their short names.
+    ///
+    /// Panics when the reflect data is missing.
     fn register_game_component<T>(&mut self) -> &mut Self
     where
         T: Component + Reflect + Default + GetTypeRegistration + Typed;
@@ -107,40 +151,47 @@ pub trait GameComponentsExt {
         T: Reflect + Default + GetTypeRegistration + Typed;
 }
 
+/// A component of the engine for the editor: it keeps its short name even
+/// when the game has a component of that name.
+pub(crate) fn register_engine_component<T>(app: &mut App) -> &mut App
+where
+    T: Component + Reflect + Default + GetTypeRegistration + Typed,
+{
+    register(app, true, PhantomData::<T>)
+}
+
+fn register<T>(app: &mut App, engine: bool, _: PhantomData<T>) -> &mut App
+where
+    T: Component + Reflect + Default + GetTypeRegistration + Typed,
+{
+    app.register_type::<T>();
+    let name = T::short_type_path();
+    {
+        let registry = app.world().resource::<AppTypeRegistry>().read();
+        let registration = registry.get(TypeId::of::<T>()).unwrap();
+        assert!(
+            registration.data::<ReflectDefault>().is_some()
+                && registration.data::<ReflectComponent>().is_some(),
+            "the game component {name} needs #[reflect(Component, Default)]"
+        );
+        assert!(
+            matches!(T::type_info(), TypeInfo::Struct(_)),
+            "the game component {name} has to be a struct with named fields"
+        );
+    }
+    let mut components = app
+        .world_mut()
+        .get_resource_or_insert_with(GameComponents::default);
+    components.name(TypeId::of::<T>(), name, T::type_path(), engine);
+    app
+}
+
 impl GameComponentsExt for App {
     fn register_game_component<T>(&mut self) -> &mut Self
     where
         T: Component + Reflect + Default + GetTypeRegistration + Typed,
     {
-        self.register_type::<T>();
-        let name = T::short_type_path();
-        {
-            let registry = self.world().resource::<AppTypeRegistry>().read();
-            let registration = registry.get(TypeId::of::<T>()).unwrap();
-            assert!(
-                registration.data::<ReflectDefault>().is_some()
-                    && registration.data::<ReflectComponent>().is_some(),
-                "the game component {name} needs #[reflect(Component, Default)]"
-            );
-            assert!(
-                matches!(T::type_info(), TypeInfo::Struct(_)),
-                "the game component {name} has to be a struct with named fields"
-            );
-        }
-        let mut components = self
-            .world_mut()
-            .get_resource_or_insert_with(GameComponents::default);
-        let old = components
-            .by_name
-            .insert(name.to_owned(), TypeId::of::<T>());
-        assert!(
-            old.is_none_or(|old| old == TypeId::of::<T>()),
-            "two game components are called {name}"
-        );
-        if old.is_none() {
-            components.order.push(TypeId::of::<T>());
-        }
-        self
+        register(self, false, PhantomData::<T>)
     }
 
     fn register_table_row<T>(&mut self) -> &mut Self
@@ -521,9 +572,11 @@ pub fn schema(world: &World) -> SchemaDef {
             .data::<ReflectDefault>()
             .map(|default| default.default());
         let default = default.as_ref().map(|value| value.as_partial_reflect());
-        schema
-            .components
-            .push(describe(info, default, &registry, false));
+        let mut described = describe(info, default, &registry, false);
+        if let Some(name) = components.name_of(type_id) {
+            described.name = name.to_owned();
+        }
+        schema.components.push(described);
     }
     for (type_id, make) in &components.rows {
         let Some(TypeInfo::Struct(info)) = registry.get(*type_id).map(|found| found.type_info())
@@ -879,16 +932,53 @@ mod tests {
         assert_eq!(made.tier, Tier::Stone);
     }
 
-    #[test]
-    #[should_panic(expected = "two game components are called Generator")]
-    fn names_are_unique() {
-        mod other {
-            use bevy::prelude::*;
+    mod other {
+        use bevy::prelude::*;
 
-            #[derive(Component, Reflect, Default)]
-            #[reflect(Component, Default)]
-            pub struct Generator;
+        #[derive(Component, Reflect, Default)]
+        #[reflect(Component, Default)]
+        pub struct Generator {
+            pub other: bool,
         }
-        app().register_game_component::<other::Generator>();
+
+        #[derive(Component, Reflect, Default)]
+        #[reflect(Component, Default)]
+        pub struct Health {
+            pub mine: f32,
+        }
+    }
+
+    #[test]
+    fn a_second_component_of_the_same_name_is_known_by_its_path() {
+        let mut app = app();
+        app.register_game_component::<other::Generator>();
+        let components = app.world().resource::<GameComponents>();
+        let path = <other::Generator as TypePath>::type_path();
+        assert_eq!(components.get("Generator"), Some(TypeId::of::<Generator>()));
+        assert_eq!(components.get(path), Some(TypeId::of::<other::Generator>()));
+        let schema = schema(app.world());
+        assert_eq!(schema.component(path).unwrap().fields[0].name, "other");
+        assert!(schema.component("Generator").is_some());
+    }
+
+    #[test]
+    fn the_engine_keeps_its_names_whoever_comes_first() {
+        let path = <other::Health as TypePath>::type_path();
+        for game_first in [false, true] {
+            let mut app = App::new();
+            if game_first {
+                app.register_game_component::<other::Health>();
+            }
+            register_engine_component::<crate::combat::Health>(&mut app);
+            app.register_game_component::<other::Health>();
+            let components = app.world().resource::<GameComponents>();
+            let engine = TypeId::of::<crate::combat::Health>();
+            assert_eq!(components.get("Health"), Some(engine), "{game_first}");
+            assert_eq!(components.get(path), Some(TypeId::of::<other::Health>()));
+            assert_eq!(components.len(), 2);
+            let schema = schema(app.world());
+            assert_eq!(schema.component("Health").unwrap().fields[0].name, "max");
+            assert_eq!(schema.component(path).unwrap().fields[0].name, "mine");
+        }
     }
 }

@@ -232,7 +232,8 @@ pub enum MarkerShape {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GameComponentDef {
-    /// Short type name, matches [`crate::ComponentSchema::name`].
+    /// Short type name, or the whole path when the short one is taken,
+    /// matches [`crate::ComponentSchema::name`].
     pub name: String,
     pub fields: BTreeMap<String, PropertyValue>,
 }
