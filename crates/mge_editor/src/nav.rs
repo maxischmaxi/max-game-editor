@@ -459,6 +459,15 @@ fn draw(
                 continue;
             };
             for component in &entity.components {
+                if let ComponentDef::NavObstacle(obstacle) = component {
+                    // the box and what its margin adds on the ground
+                    let place = global.compute_transform();
+                    gizmos.cube(place * Transform::from_scale(obstacle.size), BLOCK_COLOR);
+                    let around = Vec3::new(obstacle.margin, 0.0, obstacle.margin) * 2.0
+                        / place.scale.abs().max(Vec3::splat(1e-3));
+                    let grown = Transform::from_scale(obstacle.size + around);
+                    gizmos.cube(place * grown, BLOCK_COLOR.with_alpha(0.35));
+                }
                 let ComponentDef::NavModifier(modifier) = component else {
                     continue;
                 };

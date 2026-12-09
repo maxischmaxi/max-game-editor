@@ -341,6 +341,11 @@ impl Spawner<'_, '_> {
             ComponentDef::NavAgent(def) => {
                 self.commands.entity(entity).insert(crate::nav::NavAgent::new(*def));
             }
+            ComponentDef::NavObstacle(def) => {
+                self.commands
+                    .entity(entity)
+                    .insert(crate::nav::NavObstacle::new(*def));
+            }
             // only the bake reads these
             ComponentDef::NavModifier(_) => {}
             ComponentDef::Path(def) => {
@@ -659,12 +664,16 @@ pub fn patch_entity(commands: &mut EntityCommands, def: &EntityDef) {
                             agent.speed = def.speed;
                             agent.stop_distance = def.stop_distance;
                             agent.separation = def.separation;
+                            agent.avoidance = def.avoidance;
                         }
                         None => {
                             entity.insert(crate::nav::NavAgent::new(def));
                         }
                     }
                 });
+            }
+            ComponentDef::NavObstacle(def) => {
+                commands.insert(crate::nav::NavObstacle::new(*def));
             }
             ComponentDef::Perception(def) => {
                 let def = def.clone();
@@ -990,7 +999,11 @@ pub(crate) fn spawn_maps(
             }
             None => {
                 let mut root = spawner.commands.entity(entity);
-                root.remove::<(crate::nav::NavSource, crate::nav::NavMesh)>();
+                root.remove::<(
+                    crate::nav::NavSource,
+                    crate::nav::NavMesh,
+                    crate::nav::NavCuts,
+                )>();
             }
         }
         if let Some(sea) = &map.def.sea {

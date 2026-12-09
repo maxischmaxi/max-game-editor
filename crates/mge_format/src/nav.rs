@@ -162,6 +162,9 @@ pub struct NavAgentDef {
     pub stop_distance: f32,
     /// How far it keeps away from other agents, 0 lets them overlap.
     pub separation: f32,
+    /// Seconds it looks ahead to step out of the way of agents it would
+    /// walk into, 0 for not at all.
+    pub avoidance: f32,
 }
 
 impl Default for NavAgentDef {
@@ -170,6 +173,27 @@ impl Default for NavAgentDef {
             speed: 3.0,
             stop_distance: 0.2,
             separation: 0.6,
+            avoidance: 1.5,
+        }
+    }
+}
+
+/// A box nobody walks through, cut out of the navigation mesh where it
+/// stands while the game runs. It may move, the hole follows.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NavObstacleDef {
+    /// Edge lengths, the entity is in the middle.
+    pub size: Vec3,
+    /// How far around the box nobody walks, the radius of who walks here.
+    pub margin: f32,
+}
+
+impl Default for NavObstacleDef {
+    fn default() -> Self {
+        Self {
+            size: Vec3::ONE,
+            margin: 0.4,
         }
     }
 }

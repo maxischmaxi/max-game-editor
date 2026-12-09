@@ -420,6 +420,7 @@ impl Deps {
             | ComponentDef::ReflectionProbe(_)
             | ComponentDef::SpriteAnimator(_)
             | ComponentDef::NavModifier(_)
+            | ComponentDef::NavObstacle(_)
             | ComponentDef::Path(_)
             | ComponentDef::PathFollower(_)
             | ComponentDef::NavAgent(_)

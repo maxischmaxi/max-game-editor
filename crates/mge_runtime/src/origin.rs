@@ -6,7 +6,7 @@ use bevy::prelude::*;
 
 use crate::components::MapInfo;
 use crate::follow::FollowCamera;
-use crate::nav::{NavAgent, NavMesh};
+use crate::nav::{NavAgent, NavCuts, NavMesh};
 use crate::particles::{EffectState, MgeEffect};
 use crate::stream::StreamAnchor;
 
@@ -80,6 +80,7 @@ fn shift(
     mut bodies: Bodies,
     mut meshes: Query<&mut NavMesh>,
     mut agents: Query<&mut NavAgent>,
+    mut cuts: Query<&mut NavCuts>,
     mut minds: Query<&mut crate::behavior::MgeBehavior>,
     mut senses: Query<&mut crate::perception::Perception>,
     mut follows: Query<&mut FollowCamera>,
@@ -116,6 +117,9 @@ fn shift(
     }
     for mut agent in &mut agents {
         agent.shift(by);
+    }
+    for mut cut in &mut cuts {
+        cut.shift(by);
     }
     for mut mind in &mut minds {
         mind.shift(by);

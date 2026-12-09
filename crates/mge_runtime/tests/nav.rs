@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use mge_format::NO_NEIGHBOUR;
@@ -171,6 +172,111 @@ fn agents_do_not_stack() {
     assert!(a.distance(b) > 0.3, "{a} and {b}");
     assert!(a.distance(goal) < 1.0 && b.distance(goal) < 1.0);
     assert_eq!(arrived.lock().unwrap().len(), 2);
+}
+
+fn obstacle(app: &mut App, at: Vec3, size: Vec3) -> Entity {
+    let obstacle = NavObstacle { size, margin: 0.3 };
+    app.world_mut()
+        .spawn((obstacle, Transform::from_translation(at)))
+        .id()
+}
+
+#[test]
+fn an_agent_walks_around_an_obstacle() {
+    let mut app = app();
+    ground(&mut app, 10, 7, &[]);
+    let (arrived, _) = watch(&mut app);
+    let walker = agent(&mut app, Vec3::new(0.5, 0.0, 3.5));
+    obstacle(&mut app, Vec3::new(5.0, 1.0, 3.5), Vec3::new(1.0, 2.0, 3.0));
+    run(&mut app, 0.1);
+    send(&mut app, walker, Vec3::new(9.5, 0.0, 3.5));
+    let mut widest: f32 = 0.0;
+    for _ in 0..(8.0 / TICK) as usize {
+        app.update();
+        let at = place(&app, walker);
+        let inside = (at.x - 5.0).abs() < 0.7 && (at.z - 3.5).abs() < 1.7;
+        assert!(!inside, "{at} is in the obstacle");
+        widest = widest.max((at.z - 3.5).abs());
+    }
+    assert!(widest > 1.7, "it went {widest} to the side");
+    assert_eq!(*arrived.lock().unwrap(), [walker]);
+}
+
+#[test]
+fn a_door_closes_the_way_and_opens_it_again() {
+    let mut app = app();
+    ground(&mut app, 10, 2, &[]);
+    let (arrived, failed) = watch(&mut app);
+    let walker = agent(&mut app, Vec3::new(0.5, 0.0, 1.0));
+    let goal = Vec3::new(9.5, 0.0, 1.0);
+    send(&mut app, walker, goal);
+    run(&mut app, 0.5);
+    // it shuts in front of the one who is on the way
+    let door = obstacle(&mut app, Vec3::new(6.0, 1.0, 1.0), Vec3::new(0.4, 2.0, 3.0));
+    run(&mut app, 4.0);
+    assert!(place(&app, walker).x < 5.6, "{}", place(&app, walker));
+    assert_eq!(*failed.lock().unwrap(), [walker]);
+    assert!(arrived.lock().unwrap().is_empty());
+
+    app.world_mut().despawn(door);
+    run(&mut app, 0.5);
+    send(&mut app, walker, goal);
+    run(&mut app, 4.0);
+    assert_eq!(*arrived.lock().unwrap(), [walker]);
+}
+
+#[test]
+fn a_moved_obstacle_takes_its_hole_along() {
+    let mut app = app();
+    ground(&mut app, 10, 2, &[]);
+    let door = obstacle(&mut app, Vec3::new(3.0, 1.0, 1.0), Vec3::new(0.4, 2.0, 3.0));
+    run(&mut app, 0.1);
+    let reach = |app: &mut App, from: f32, to: f32| {
+        let (from, to) = (Vec3::new(from, 0.0, 1.0), Vec3::new(to, 0.0, 1.0));
+        app.world_mut()
+            .run_system_once(move |nav: Nav| nav.reachable(from, to))
+            .unwrap()
+    };
+    assert!(!reach(&mut app, 0.5, 5.0));
+    assert!(reach(&mut app, 5.0, 9.5));
+    app.world_mut()
+        .get_mut::<Transform>(door)
+        .unwrap()
+        .translation
+        .x = 7.0;
+    run(&mut app, 0.5);
+    assert!(reach(&mut app, 0.5, 5.0));
+    assert!(!reach(&mut app, 5.0, 9.5));
+}
+
+#[test]
+fn agents_that_meet_pass_each_other() {
+    let near = |avoidance: f32| {
+        let mut app = app();
+        ground(&mut app, 12, 6, &[]);
+        let (arrived, _) = watch(&mut app);
+        let (left, right) = (Vec3::new(0.5, 0.0, 3.0), Vec3::new(11.5, 0.0, 3.0));
+        let first = agent(&mut app, left);
+        let second = agent(&mut app, right);
+        for walker in [first, second] {
+            let mut agent = app.world_mut().get_mut::<NavAgent>(walker).unwrap();
+            agent.avoidance = avoidance;
+            agent.separation = 0.8;
+        }
+        send(&mut app, first, right);
+        send(&mut app, second, left);
+        let mut nearest = f32::INFINITY;
+        for _ in 0..(8.0 / TICK) as usize {
+            app.update();
+            nearest = nearest.min(place(&app, first).distance(place(&app, second)));
+        }
+        (nearest, arrived.lock().unwrap().len())
+    };
+    let (blind, _) = near(0.0);
+    let (looking, arrived) = near(1.5);
+    assert_eq!(arrived, 2);
+    assert!(looking > 0.6, "they came as close as {looking}");
+    assert!(looking > blind + 0.2, "{looking} against {blind}");
 }
 
 #[test]

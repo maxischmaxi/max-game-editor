@@ -123,13 +123,17 @@ impl Perception {
 }
 
 #[cfg(feature = "avian3d")]
-type Eyes<'w, 's> = crate::cast::Casts<'w, 's>;
+type Eyes<'w, 's> = Option<crate::cast::Casts<'w, 's>>;
 #[cfg(not(feature = "avian3d"))]
 type Eyes<'w, 's> = Query<'w, 's, (), With<Perception>>;
 
 /// Whether nothing stands between `from` and `to`. Without physics nothing ever does.
 #[cfg(feature = "avian3d")]
 fn clear(eyes: &Eyes, me: Entity, target: Entity, from: Vec3, to: Vec3) -> bool {
+    // a game may leave the physics out, then nothing is in the way
+    let Some(eyes) = eyes else {
+        return true;
+    };
     let Ok(direction) = Dir3::new(to - from) else {
         return true;
     };

@@ -878,7 +878,7 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
     ui.menu_button(
         theme::with_icon(theme::icon::PLUS, "Add Component", theme::TEXT),
         |ui| {
-            let options: [(&str, fn() -> ComponentDef); 27] = [
+            let options: [(&str, fn() -> ComponentDef); 28] = [
                 ("sprite animator", || {
                     ComponentDef::SpriteAnimator(mge_format::SpriteAnimatorDef::default())
                 }),
@@ -961,6 +961,9 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                 }),
                 ("navigation modifier", || {
                     ComponentDef::NavModifier(mge_format::NavModifierDef::default())
+                }),
+                ("navigation obstacle", || {
+                    ComponentDef::NavObstacle(mge_format::NavObstacleDef::default())
                 }),
                 ("path", || ComponentDef::Path(mge_format::PathDef::default())),
                 ("path follower", || {
@@ -1060,6 +1063,7 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
         ComponentDef::NavAgent(agent) => nav_agent_ui(ui, agent, catalog),
         ComponentDef::Perception(perception) => perception_ui(ui, perception),
         ComponentDef::NavModifier(modifier) => nav_modifier_ui(ui, modifier, catalog),
+        ComponentDef::NavObstacle(obstacle) => nav_obstacle_ui(ui, obstacle),
         ComponentDef::Path(path) => path_ui(ui, path, catalog),
         ComponentDef::PathFollower(follower) => path_follower_ui(ui, follower, catalog),
         ComponentDef::Water(water) => super::water::water_ui(ui, water, catalog),
@@ -1278,6 +1282,20 @@ fn nav_agent_ui(ui: &mut egui::Ui, agent: &mut mge_format::NavAgentDef, catalog:
     });
     row_hint(ui, "separation", "How far it keeps away from other agents, 0 for not at all.", |ui| {
         drag(ui, &mut agent.separation, 0.01, 0.0);
+    });
+    let hint = "Seconds it looks ahead to step out of the way of other agents, 0 for not at all.";
+    row_hint(ui, "avoidance", hint, |ui| {
+        drag(ui, &mut agent.avoidance, 0.05, 0.0);
+    });
+}
+
+fn nav_obstacle_ui(ui: &mut egui::Ui, obstacle: &mut mge_format::NavObstacleDef) {
+    row_hint(ui, "size", "The box nobody walks through while the game runs. It may move.", |ui| {
+        vec3(ui, &mut obstacle.size, 0.05);
+        obstacle.size = obstacle.size.max(Vec3::splat(0.01));
+    });
+    row_hint(ui, "margin", "How far around the box nobody walks, about as wide as an agent.", |ui| {
+        drag(ui, &mut obstacle.margin, 0.01, 0.0);
     });
 }
 
@@ -2095,6 +2113,7 @@ fn component_name(component: &ComponentDef) -> &str {
         ComponentDef::NavAgent(_) => "navigation agent",
         ComponentDef::Perception(_) => "perception",
         ComponentDef::NavModifier(_) => "navigation modifier",
+        ComponentDef::NavObstacle(_) => "navigation obstacle",
         ComponentDef::Path(_) => "path",
         ComponentDef::PathFollower(_) => "path follower",
         ComponentDef::Water(_) => "water",

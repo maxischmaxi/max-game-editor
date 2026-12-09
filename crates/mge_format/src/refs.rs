@@ -132,6 +132,7 @@ impl References for ComponentDef {
             | ComponentDef::CharacterController(_)
             | ComponentDef::FollowCamera(_)
             | ComponentDef::NavModifier(_)
+            | ComponentDef::NavObstacle(_)
             | ComponentDef::NavAgent(_)
             | ComponentDef::Perception(_)
             | ComponentDef::Path(_)

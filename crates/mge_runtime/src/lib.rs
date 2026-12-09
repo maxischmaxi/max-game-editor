@@ -381,7 +381,7 @@ pub mod prelude {
     pub use crate::water::{Sea, WantsDepthPrepass, Water, Waters};
     pub use mge_format::{DecalBlend, DecalDef, SeaDef, WaterDef, WaterLook, WaterShape};
     pub use crate::nav::{
-        Arrived, Nav, NavAgent, NavAgentDef, NavMesh, NavMeshDef, NavPath, NavTick, PathFailed,
+        Arrived, Nav, NavAgent, NavAgentDef, NavMesh, NavMeshDef, NavObstacle, NavObstacleDef, NavPath, NavTick, PathFailed,
     };
     pub use crate::behavior::{
         BehaviorAction, BehaviorActionStopped, BehaviorActions, BehaviorActionsExt,

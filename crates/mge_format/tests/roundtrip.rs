@@ -440,6 +440,7 @@ fn navmeshes_round_trip() {
         ..Default::default()
     }));
     blocker.components.push(ComponentDef::NavAgent(NavAgentDef::default()));
+    blocker.components.push(ComponentDef::NavObstacle(mge_format::NavObstacleDef::default()));
     blocker.components.push(ComponentDef::Perception(mge_format::PerceptionDef {
         tags: vec!["player".to_owned(), "prey".to_owned()],
         target_key: "enemy".to_owned(),
