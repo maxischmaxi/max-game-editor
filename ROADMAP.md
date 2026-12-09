@@ -174,7 +174,7 @@ graphics memory drops through compression.
 
 ## Beside the milestones: commands and agents
 
-- [x] every action of the editor as a named operation (`crates/mge_editor/src/ops`), 81 of them
+- [x] every action of the editor as a named operation (`crates/mge_editor/src/ops`), 90 of them
 - [x] `mge_editor <group> <command>` runs one on a project without a window
 - [x] `mge_editor mcp` serves them as tools of the model context protocol, with resources and prompts
 - [x] an open editor takes commands and agents in when Settings > Agents allows it
