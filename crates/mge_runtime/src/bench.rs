@@ -225,6 +225,10 @@ pub fn graphics_toggles(config: &BenchConfig, settings: &mut GraphicsSettings) {
                     _ => AmbientOcclusion::Off,
                 }
             }
+            "no_sky_light" => settings.effects.environment_light = false,
+            "no_auto_exposure" => settings.effects.auto_exposure = false,
+            "no_volumetric_fog" => settings.effects.volumetric_fog = false,
+            "no_probes" => settings.effects.reflection_probes = false,
             _ => {}
         }
     }

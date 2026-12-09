@@ -130,6 +130,7 @@ simulated ping without visible rubberbanding.
   - the fog is one box that follows the camera, as dense everywhere; no height falloff and no local volumes
 - [x] the light of the sky from all around: its colors are blurred into two small cubes on the cpu (`sky/light.rs`, `SkyLight`) and light the cameras in place of the flat ambient light, as bright as that was; a switch per sky (`lighting.sky_light`), per camera (`SkyCamera.light`) and in the graphics settings
   - stars, clouds and bodies are not in it, and nothing of the map is: a room is lit by the sky as the open is
+  - it costs a quarter of a millisecond a frame in 4k (the test map 3.24 ms with it, 2.98 without, which is what it took before m5) and is off on the low preset; the bench has `no_sky_light`, `no_auto_exposure` and `no_volumetric_fog` to measure the parts
 - [x] reflection probes: the component `ReflectionProbe` (size, falloff, intensity, resolution) is a box in which surfaces mirror and are lit by what is seen from its middle, for rooms and for what mirrors
   - the runtime takes the picture itself with six cameras once the map is loaded, and anew when the probe, the time of day or a model near it changes (`probe.rs`); it is blurred on the cpu (`cubemap.rs`), so nothing is baked into files and a picture always fits its map
   - the cameras draw directly: culled on the gpu the tiles of a terrain went missing from the pictures

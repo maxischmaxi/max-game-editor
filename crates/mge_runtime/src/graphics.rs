@@ -471,6 +471,7 @@ impl GraphicsSettings {
                     auto_exposure: false,
                     volumetric_fog: false,
                     reflection_probes: false,
+                    environment_light: false,
                     ..high.effects
                 },
                 ..high

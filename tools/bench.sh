@@ -146,7 +146,7 @@ if wanted map; then
     done
     # what a single part costs
     for toggle in clock_paused no_sky no_shadows no_bloom no_hdr no_fog no_lod aa=off aa=fxaa \
-        msaa_2 indirect occlusion no_render_diag; do
+        msaa_2 indirect occlusion no_sky_light no_auto_exposure no_volumetric_fog no_render_diag; do
         example map map/day+$toggle map_1 $BIG "${VIEW[@]}" "${DAY[@]}" --toggles $toggle
     done
     example map map/night+no_sky map_1 $BIG "${VIEW[@]}" --hour 0 --toggles no_sky
