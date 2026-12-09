@@ -631,3 +631,28 @@ fn damage_is_left_to_somebody_else() {
     steps(&mut app, 4);
     assert_eq!(health(&app, target), 50.0);
 }
+
+#[test]
+fn a_slow_projectile_forgets_where_its_target_was() {
+    let mut app = app();
+    // the shooter saw it 50 m closer, a long time ago for a slow projectile
+    let target = dummy(&mut app, Vec3::new(60.0, 1.0, 0.0), 50.0);
+    let gun = weapon(
+        &mut app,
+        Weapon {
+            speed: 10.0,
+            gravity: 0.0,
+            ..single()
+        },
+    );
+    let was = Rewind {
+        offsets: vec![(target, Vec3::new(-50.0, 0.0, 0.0))],
+    };
+    app.world_mut().entity_mut(gun).insert(was);
+    steps(&mut app, 4);
+    pull(&mut app, gun, true);
+    // where it was is reached after a second, the rewind faded before
+    steps(&mut app, 128);
+    assert_eq!(health(&app, target), 50.0);
+    assert!(app.world().resource::<Seen>().landed.is_empty());
+}

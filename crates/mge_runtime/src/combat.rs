@@ -113,15 +113,32 @@ pub struct Died {
 /// Where targets were when the shot was aimed, for a shot that is decided
 /// later: a server puts it on the shooter, or on the weapon, with what the
 /// client saw. A target in it is hit where it was. A projectile takes it
-/// along when it is fired and keeps the same offsets while it flies: who
-/// aimed at a target that runs is hit like it saw it, a moment late.
+/// along when it is fired, the offsets shrink while it flies and are gone
+/// after [`REWIND_FADES`]: from then on it hits the targets where they are,
+/// a slow one cannot hit somewhere a target left long ago.
 #[derive(Component, Debug, Clone, PartialEq, Default)]
 pub struct Rewind {
     /// A target and where it was, as the way from where it is now.
     pub offsets: Vec<(Entity, Vec3)>,
 }
 
+/// Seconds a projectile still looks at the targets where they were aimed at.
+pub const REWIND_FADES: f32 = 0.5;
+
+/// How long a projectile with a [`Rewind`] flew.
+#[derive(Component, Debug, Clone, Copy, Default)]
+struct Rewound(f32);
+
 impl Rewind {
+    /// The offsets made smaller by `share`, 1 keeps them.
+    fn scaled(&self, share: f32) -> Self {
+        Self {
+            offsets: (self.offsets.iter())
+                .map(|(target, offset)| (*target, *offset * share))
+                .collect(),
+        }
+    }
+
     fn of(&self, target: Entity) -> Option<Vec3> {
         let found = self.offsets.iter().find(|(entity, _)| *entity == target);
         found.map(|(_, offset)| *offset)
@@ -613,7 +630,7 @@ fn fire(
                 };
                 let mut flying = commands.spawn((projectile, Transform::from_translation(origin)));
                 if let Some(rewind) = rewind.filter(|rewind| !rewind.offsets.is_empty()) {
-                    flying.insert(rewind.clone());
+                    flying.insert((rewind.clone(), Rewound(0.0)));
                 }
                 fired.projectile = Some(flying.id());
             } else {
@@ -643,12 +660,27 @@ fn fly(
     casts: Casts,
     targets: Targets,
     sensors: Query<(), With<avian3d::prelude::Sensor>>,
-    mut projectiles: Query<(Entity, &mut Projectile, &mut Transform, Option<&Rewind>)>,
+    mut projectiles: Query<(
+        Entity,
+        &mut Projectile,
+        &mut Transform,
+        Option<(&Rewind, &mut Rewound)>,
+    )>,
     mut damage: MessageWriter<Damage>,
     mut commands: Commands,
 ) {
     let dt = time.delta_secs();
     for (entity, mut projectile, mut transform, rewind) in &mut projectiles {
+        let rewind = rewind.and_then(|(rewind, mut flown)| {
+            flown.0 += dt;
+            let share = 1.0 - flown.0 / REWIND_FADES;
+            if share <= 0.0 {
+                commands.entity(entity).remove::<(Rewind, Rewound)>();
+                return None;
+            }
+            Some(rewind.scaled(share))
+        });
+        let rewind = rewind.as_ref();
         let pull = projectile.gravity;
         projectile.velocity += pull * dt;
         let step = projectile.velocity * dt;
