@@ -495,3 +495,38 @@ fn a_small_correction_is_worked_off_over_a_few_frames() {
     let (ours, theirs) = (place(&one, here), place(&server, there));
     assert!(ours.distance(theirs) < 0.01, "{ours} and {theirs}");
 }
+
+#[test]
+fn a_projectile_hits_what_the_shooter_saw() {
+    let mut server = server();
+    let mut one = client(&mut server, 1, 200);
+    let shooter = character(&mut server, Some(1), Vec3::ZERO);
+    run(&mut server, &mut [&mut one], 1);
+    let target = character(&mut server, None, Vec3::new(12.0, 0.0, -30.0));
+    walk(&mut server, target, Vec3::Z);
+    run(&mut server, &mut [&mut one], 120);
+    let (here, seen) = (spawned(&one, 1), spawned(&one, 2));
+    for (app, entity) in [(&mut server, shooter), (&mut one, here)] {
+        let mut weapon = app.world_mut().get_mut::<Weapon>(entity).unwrap();
+        weapon.speed = 400.0;
+        weapon.gravity = 0.0;
+    }
+
+    for _ in 0..20 {
+        let origin = place(&one, here) + Vec3::Y;
+        let aim = place(&one, seen) + Vec3::Y * 0.9 - origin;
+        let mut intent = one.world_mut().get_mut::<WeaponIntent>(here).unwrap();
+        *intent = WeaponIntent {
+            fire: true,
+            reload: false,
+            origin,
+            direction: aim.normalize(),
+        };
+        run(&mut server, &mut [&mut one], 1);
+    }
+    one.world_mut().get_mut::<WeaponIntent>(here).unwrap().fire = false;
+    run(&mut server, &mut [&mut one], 60);
+    let health = |app: &App, entity| *app.world().get::<Health>(entity).unwrap();
+    assert!(health(&server, target).current < 100.0, "the projectiles missed");
+    assert_eq!(health(&server, shooter).current, 100.0);
+}

@@ -112,8 +112,9 @@ pub struct Died {
 
 /// Where targets were when the shot was aimed, for a shot that is decided
 /// later: a server puts it on the shooter, or on the weapon, with what the
-/// client saw. A target in it is hit where it was. Only shots that hit at
-/// once look at it.
+/// client saw. A target in it is hit where it was. A projectile takes it
+/// along when it is fired and keeps the same offsets while it flies: who
+/// aimed at a target that runs is hit like it saw it, a moment late.
 #[derive(Component, Debug, Clone, PartialEq, Default)]
 pub struct Rewind {
     /// A target and where it was, as the way from where it is now.
@@ -610,7 +611,10 @@ fn fire(
                     reach,
                     layers: weapon.layers,
                 };
-                let flying = commands.spawn((projectile, Transform::from_translation(origin)));
+                let mut flying = commands.spawn((projectile, Transform::from_translation(origin)));
+                if let Some(rewind) = rewind.filter(|rewind| !rewind.offsets.is_empty()) {
+                    flying.insert(rewind.clone());
+                }
                 fired.projectile = Some(flying.id());
             } else {
                 let ray = (origin, direction, reach);
@@ -639,12 +643,12 @@ fn fly(
     casts: Casts,
     targets: Targets,
     sensors: Query<(), With<avian3d::prelude::Sensor>>,
-    mut projectiles: Query<(Entity, &mut Projectile, &mut Transform)>,
+    mut projectiles: Query<(Entity, &mut Projectile, &mut Transform, Option<&Rewind>)>,
     mut damage: MessageWriter<Damage>,
     mut commands: Commands,
 ) {
     let dt = time.delta_secs();
-    for (entity, mut projectile, mut transform) in &mut projectiles {
+    for (entity, mut projectile, mut transform, rewind) in &mut projectiles {
         let pull = projectile.gravity;
         projectile.velocity += pull * dt;
         let step = projectile.velocity * dt;
@@ -660,7 +664,7 @@ fn fly(
             ray,
             projectile.layers,
             projectile.owner,
-            None,
+            rewind,
         ) {
             if let Some((target, factor)) = target {
                 damage.write(Damage {
