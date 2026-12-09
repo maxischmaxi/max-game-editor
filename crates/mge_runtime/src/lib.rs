@@ -374,7 +374,7 @@ pub mod prelude {
     pub use crate::look::{LookSettings, LookSystems, MapLookCamera, NoMapLook};
     pub use crate::probe::{ProbeCamera, ProbeSystems, ReflectionProbe, ReflectionProbeSettings};
     pub use mge_format::ReflectionProbeDef;
-    pub use crate::origin::{OriginShifted, WorldOrigin};
+    pub use crate::origin::{OriginHeld, OriginShifted, WorldOrigin};
     pub use crate::stream::StreamAnchor;
     pub use crate::spline::{
         Path, PathAlign, PathCurve, PathDef, PathEnd, PathEnded, PathFollower, PathFollowerDef,

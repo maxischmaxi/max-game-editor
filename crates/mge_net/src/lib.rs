@@ -130,6 +130,8 @@ impl Plugin for NetPlugin {
         let server = resource_exists::<NetServer>;
         let client = resource_exists::<NetClient>;
         app.insert_resource(self.config.clone())
+            // places go over the wire as the scene has them, so it stays put
+            .init_resource::<mge_runtime::origin::OriginHeld>()
             .init_resource::<NetEntities>()
             .init_resource::<NetStatus>()
             .init_resource::<NetTick>()

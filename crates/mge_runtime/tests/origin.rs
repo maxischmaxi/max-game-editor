@@ -146,3 +146,14 @@ fn a_map_without_a_distance_stays() {
     assert_eq!(app.world().resource::<WorldOrigin>().offset(), DVec3::ZERO);
     assert!((place(&app, hero).x - 900.0).abs() < SKIN);
 }
+
+#[test]
+fn a_held_origin_stays_on_a_map_with_a_distance() {
+    let mut app = app(100.0);
+    app.insert_resource(OriginHeld);
+    let hero = hero(&mut app, Vec3::new(130.0, 0.2, 10.0));
+    run(&mut app, 1.0);
+    assert!(app.world().resource::<Shifts>().0.is_empty());
+    assert_eq!(app.world().resource::<WorldOrigin>().offset(), DVec3::ZERO);
+    assert!((place(&app, hero).x - 130.0).abs() < SKIN);
+}

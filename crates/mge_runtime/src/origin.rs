@@ -38,6 +38,13 @@ impl WorldOrigin {
     }
 }
 
+/// While this is there the origin stays where it is, whatever the settings
+/// of the maps say. Several apps that share places, like the server and the
+/// clients of `mge_net`, put it in: each of them would shift on its own and
+/// a place one of them sends would be wrong for the others.
+#[derive(Resource, Debug, Default, Clone, Copy)]
+pub struct OriginHeld;
+
 /// Everything was moved: `by` was taken from the place of every entity
 /// without a parent. For what keeps places of the scene on its own.
 #[derive(Event, Debug, Clone, Copy)]
@@ -73,6 +80,7 @@ fn shift_bodies(_: &mut Bodies, _: Vec3) {}
 
 #[allow(clippy::too_many_arguments)]
 fn shift(
+    held: Option<Res<OriginHeld>>,
     maps: Query<&MapInfo>,
     mut origin: ResMut<WorldOrigin>,
     mut roots: Query<&mut Transform, Without<ChildOf>>,
@@ -88,6 +96,9 @@ fn shift(
     effect_files: Option<Res<Assets<MgeEffect>>>,
     mut commands: Commands,
 ) {
+    if held.is_some() {
+        return;
+    }
     let distance = (maps.iter())
         .map(|map| map.settings.origin_distance)
         .fold(0.0, f32::max);
