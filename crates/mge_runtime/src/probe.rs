@@ -15,7 +15,7 @@ use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::gpu_readback::{ReadbackComplete, ReadbackOnce};
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
-use bevy::render::view::Tonemapping;
+use bevy::render::view::{NoIndirectDrawing, Tonemapping};
 use bevy::world_serialization::WorldInstanceReady;
 use mge_format::ReflectionProbeDef;
 
@@ -395,6 +395,10 @@ fn cameras(
                 (
                     NoMapLook,
                     NoGraphicsSettings,
+                    // six views for a moment are not worth the passes that
+                    // build draw calls, and culled on the gpu the tiles of
+                    // a terrain went missing from the pictures
+                    NoIndirectDrawing,
                     SkyCamera {
                         fog: false,
                         hdr: false,

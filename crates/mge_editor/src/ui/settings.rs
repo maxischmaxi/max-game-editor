@@ -577,6 +577,14 @@ const ENTRIES: &[Entry] = &[
     ),
     graphics!(
         "Effects",
+        effects.reflection_probes,
+        "Reflection probes",
+        "The probes of a map take pictures of what is around them, which is mirrored and lights in their boxes.",
+        "reflection probe environment map mirror cube room",
+        |ui, s| toggle(ui, &mut s.graphics.effects.reflection_probes)
+    ),
+    graphics!(
+        "Effects",
         effects.fog,
         "Fog",
         "Fog and haze of the sky.",

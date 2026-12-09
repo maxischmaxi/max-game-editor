@@ -260,6 +260,8 @@ pub struct EffectSettings {
     /// Whether the sky lights and is mirrored from all around instead of
     /// one ambient color.
     pub environment_light: bool,
+    /// Whether the reflection probes of a map take their pictures and light.
+    pub reflection_probes: bool,
 }
 
 impl Default for EffectSettings {
@@ -277,6 +279,7 @@ impl Default for EffectSettings {
             color_grading: true,
             volumetric_fog: true,
             environment_light: true,
+            reflection_probes: true,
         }
     }
 }
@@ -368,6 +371,8 @@ pub struct Capabilities {
     pub auto_exposure: bool,
     /// Fog that lights shine through in shafts.
     pub volumetric_fog: bool,
+    /// Probes that light with a picture of what is around them.
+    pub reflection_probes: bool,
     /// [`ShadowFiltering::Temporal`].
     pub shadows_filtering_high: bool,
     /// Cascades a directional light can have.
@@ -386,6 +391,7 @@ impl Capabilities {
         taa: true,
         auto_exposure: true,
         volumetric_fog: true,
+        reflection_probes: true,
         shadows_filtering_high: true,
         shadow_cascades: 4,
         local_shadows: None,
@@ -401,6 +407,7 @@ impl Capabilities {
         taa: false,
         auto_exposure: false,
         volumetric_fog: false,
+        reflection_probes: false,
         shadows_filtering_high: false,
         shadow_cascades: 1,
         local_shadows: Some(1),
@@ -460,6 +467,7 @@ impl GraphicsSettings {
                     water_depth: false,
                     auto_exposure: false,
                     volumetric_fog: false,
+                    reflection_probes: false,
                     ..high.effects
                 },
                 ..high
@@ -503,6 +511,7 @@ impl GraphicsSettings {
                     water_depth: false,
                     auto_exposure: false,
                     volumetric_fog: false,
+                    reflection_probes: false,
                     ..high.effects
                 },
                 ..high
@@ -584,6 +593,7 @@ impl GraphicsSettings {
         effects.water_depth &= can.depth_reads;
         effects.auto_exposure &= can.auto_exposure;
         effects.volumetric_fog &= can.volumetric_fog;
+        effects.reflection_probes &= can.reflection_probes;
         self
     }
 
@@ -751,6 +761,7 @@ fn resources(
     mut dof: Option<ResMut<DofSettings>>,
     mut sky: Option<ResMut<SkyConfig>>,
     mut look: Option<ResMut<LookSettings>>,
+    mut probes: Option<ResMut<crate::probe::ReflectionProbeSettings>>,
 ) {
     if !settings.is_changed() {
         return;
@@ -791,6 +802,11 @@ fn resources(
             look.auto_exposure = effects.auto_exposure;
             look.grading = effects.color_grading;
             look.volumetric_fog = effects.volumetric_fog;
+        }
+        if let Some(probes) = &mut probes
+            && probes.enabled != effects.reflection_probes
+        {
+            probes.enabled = effects.reflection_probes;
         }
         if let Some(dof) = &mut dof {
             dof.enabled = effects.depth_of_field != DepthOfFieldQuality::Off;
