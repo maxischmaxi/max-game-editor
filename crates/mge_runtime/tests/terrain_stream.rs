@@ -74,6 +74,10 @@ fn write_world(name: &str, load_distance: f32) -> PathBuf {
 #[derive(Resource, Default)]
 struct Ready(u32);
 
+/// The tiles that stood when the map said it has ground, none before.
+#[derive(Resource, Default)]
+struct Grounded(Option<Vec<i32>>);
+
 struct Game {
     app: App,
     map: Entity,
@@ -97,7 +101,16 @@ impl Game {
         .init_asset::<Mesh>()
         .init_asset::<StandardMaterial>()
         .init_resource::<Ready>()
-        .add_observer(|_: On<MapReady>, mut ready: ResMut<Ready>| ready.0 += 1);
+        .init_resource::<Grounded>()
+        .add_observer(|_: On<MapReady>, mut ready: ResMut<Ready>| ready.0 += 1)
+        .add_observer(
+            |grounded: On<MapGrounded>, tiles: Query<&TerrainTiles>, mut seen: ResMut<Grounded>| {
+                let tiles = tiles.get(grounded.entity).unwrap();
+                let mut columns: Vec<i32> = tiles.iter().map(|(coord, _)| coord.x).collect();
+                columns.sort();
+                seen.0 = Some(columns);
+            },
+        );
         let world = app.world().resource::<AssetServer>().load("test.world.ron");
         app.insert_resource(ActiveWorld(world));
         let anchor = app
@@ -204,4 +217,26 @@ fn nobody_to_load_for_loads_nothing() {
     game.settle();
     // what is there stays
     assert_eq!(game.tiles(), vec![0, 1]);
+}
+
+#[test]
+fn the_map_has_ground_once_the_tiles_around_the_anchor_stand() {
+    let mut game = Game::new("grounded", 20.0, 8.0);
+    game.wait("ground", |game| game.app.world().resource::<Grounded>().0.is_some());
+    let seen = game.app.world_mut().resource_mut::<Grounded>().0.take();
+    assert_eq!(seen, Some(vec![0, 1]));
+    // the ground stands where the tiles are, colliders follow with physics
+    assert_eq!(game.tiles(), vec![0, 1]);
+    // once a map: walking on brings no second one
+    game.walk_to(88.0);
+    game.settle();
+    assert_eq!(game.app.world().resource::<Grounded>().0, None);
+}
+
+#[test]
+fn a_map_without_a_load_distance_has_ground_with_all_its_tiles() {
+    let mut game = Game::new("grounded_whole", 0.0, 8.0);
+    game.wait("ground", |game| game.app.world().resource::<Grounded>().0.is_some());
+    let seen = game.app.world().resource::<Grounded>().0.clone().unwrap();
+    assert_eq!(seen, (0..TILES as i32).collect::<Vec<_>>());
 }

@@ -20,7 +20,7 @@ use super::field::march;
 use super::material::TerrainLook;
 use super::mesh::{TileLayout, build_tile_mesh};
 use crate::assets::{Deps, MgeMaterial, MgePrefab, MgeTerrainTile};
-use crate::components::PrefabRoot;
+use crate::components::{MapGrounded, MapReady, PrefabRoot};
 use crate::lod::{
     Generated, LodMeshCache, LodSettings, MgeLod, MgeLodMeshes, ModelLod, NEVER, Shown, Stale,
     generated, largest_scale, level_data, level_mesh, plan, quantize,
@@ -359,7 +359,60 @@ pub(crate) fn plugin(app: &mut App) {
                     .run_if(any_with_component::<TerrainScatter>),
             ),
         )
-        .add_observer(despawn_tiles);
+        .add_observer(despawn_tiles)
+        .add_observer(await_ground)
+        .add_systems(
+            PostUpdate,
+            ground_maps
+                .after(sync_terrain)
+                .run_if(any_with_component::<Ungrounded>),
+        );
+}
+
+/// A map that was spawned and has no ground yet, with how many frames in a
+/// row it looked complete.
+#[derive(Component, Debug, Default)]
+struct Ungrounded(u8);
+
+fn await_ground(ready: On<MapReady>, mut commands: Commands) {
+    if let Ok(mut root) = commands.get_entity(ready.entity) {
+        root.insert(Ungrounded::default());
+    }
+}
+
+/// Tells [`MapGrounded`] once the tiles around the eyes stand. A second
+/// frame lets the colliders asked for in the first one be built.
+fn ground_maps(
+    anchors: Query<&GlobalTransform, With<StreamAnchor>>,
+    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    mut maps: Query<(
+        Entity,
+        &mut Ungrounded,
+        Option<(&MgeTerrain, &TerrainTiles, &GlobalTransform)>,
+    )>,
+    mut commands: Commands,
+) {
+    let eyes = eyes(&anchors, &cameras);
+    for (root, mut ungrounded, terrain) in &mut maps {
+        let stands = match terrain {
+            Some((terrain, state, place)) if terrain.streams() && !eyes.is_empty() => {
+                let near = near_tiles(terrain, place, &eyes);
+                (terrain.paths.keys())
+                    .filter(|coord| near(**coord) <= terrain.def.load_distance)
+                    .all(|coord| state.tiles.contains_key(coord) || state.unfit.contains(coord))
+            }
+            _ => true,
+        };
+        if !stands {
+            ungrounded.0 = 0;
+            continue;
+        }
+        ungrounded.0 += 1;
+        if ungrounded.0 >= 2 {
+            commands.entity(root).remove::<Ungrounded>();
+            commands.trigger(MapGrounded { entity: root });
+        }
+    }
 }
 
 /// Objects a frame may spawn, so walking into a dense area does not stall.
@@ -1655,17 +1708,45 @@ fn tile_distance(layout: TileLayout, coord: IVec2, point: Vec3) -> f32 {
 }
 
 /// Loads the tiles near a camera and lets go of the far ones.
+/// Where tiles are loaded for: the stream anchors, else the cameras, as the
+/// scenery of a map does.
+fn eyes(
+    anchors: &Query<&GlobalTransform, With<StreamAnchor>>,
+    cameras: &Query<&GlobalTransform, With<Camera3d>>,
+) -> Vec<Vec3> {
+    let mut eyes: Vec<Vec3> = anchors.iter().map(GlobalTransform::translation).collect();
+    if eyes.is_empty() {
+        eyes.extend(cameras.iter().map(GlobalTransform::translation));
+    }
+    eyes
+}
+
+/// How far a tile of a terrain is from the nearest of the eyes.
+fn near_tiles(
+    terrain: &MgeTerrain,
+    place: &GlobalTransform,
+    eyes: &[Vec3],
+) -> impl Fn(IVec2) -> f32 + use<> {
+    let layout = terrain.layout();
+    let inverse = place.affine().inverse();
+    let points: Vec<Vec3> = (eyes.iter())
+        .map(|eye| inverse.transform_point3(*eye))
+        .collect();
+    move |coord| {
+        let distances = points
+            .iter()
+            .map(|point| tile_distance(layout, coord, *point));
+        distances.fold(f32::INFINITY, f32::min)
+    }
+}
+
 pub(crate) fn stream_tiles(
     server: Res<AssetServer>,
     anchors: Query<&GlobalTransform, With<StreamAnchor>>,
     cameras: Query<&GlobalTransform, With<Camera3d>>,
     mut terrains: Query<(&mut MgeTerrain, &mut TerrainTiles, &GlobalTransform)>,
 ) {
-    // as the scenery of a map: anchors come before the cameras
-    let mut eyes: Vec<Vec3> = anchors.iter().map(GlobalTransform::translation).collect();
-    if eyes.is_empty() {
-        eyes.extend(cameras.iter().map(GlobalTransform::translation));
-    }
+    let eyes = eyes(&anchors, &cameras);
     // nobody to load for, a server marks its players as anchors
     if eyes.is_empty() {
         return;
@@ -1674,20 +1755,10 @@ pub(crate) fn stream_tiles(
         if !terrain.streams() {
             continue;
         }
-        let layout = terrain.layout();
         let reach = terrain.def.load_distance;
         // a tile at the edge must not come and go with every step
-        let keep = reach + layout.tile_size * 0.5;
-        let inverse = place.affine().inverse();
-        let points: Vec<Vec3> = (eyes.iter())
-            .map(|eye| inverse.transform_point3(*eye))
-            .collect();
-        let nearest = |coord: IVec2| {
-            let distances = points
-                .iter()
-                .map(|point| tile_distance(layout, coord, *point));
-            distances.fold(f32::INFINITY, f32::min)
-        };
+        let keep = reach + terrain.layout().tile_size * 0.5;
+        let nearest = near_tiles(&terrain, place, &eyes);
         let wanted: Vec<IVec2> = (terrain.paths.keys())
             .filter(|coord| !terrain.tiles.contains_key(*coord) && nearest(**coord) <= reach)
             .copied()

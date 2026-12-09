@@ -71,6 +71,15 @@ pub struct MapReady {
     pub entity: Entity,
 }
 
+/// Triggered on a map root after [`MapReady`] once there is ground to stand
+/// on: a terrain with a load distance has the tiles around its stream anchors
+/// or cameras, built and with their colliders asked for. Right after
+/// [`MapReady`] for any other map, and for one where nobody is to load for.
+#[derive(EntityEvent, Debug, Clone, Copy)]
+pub struct MapGrounded {
+    pub entity: Entity,
+}
+
 /// Entities of a spawned map that are spawned again from its document, the others stay.
 ///
 /// Their children and whatever refers to them go with them. Ids the document no longer

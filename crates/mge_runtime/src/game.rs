@@ -153,6 +153,7 @@ pub trait GameComponentsExt {
 
 /// A component of the engine for the editor: it keeps its short name even
 /// when the game has a component of that name.
+#[cfg_attr(not(feature = "avian3d"), allow(dead_code))]
 pub(crate) fn register_engine_component<T>(app: &mut App) -> &mut App
 where
     T: Component + Reflect + Default + GetTypeRegistration + Typed,
@@ -961,6 +962,7 @@ mod tests {
         assert!(schema.component("Generator").is_some());
     }
 
+    #[cfg(feature = "avian3d")]
     #[test]
     fn the_engine_keeps_its_names_whoever_comes_first() {
         let path = <other::Health as TypePath>::type_path();

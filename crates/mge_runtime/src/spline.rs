@@ -436,6 +436,7 @@ fn follow(
     mut commands: Commands,
 ) {
     for (entity, mut follower, mut transform, parent) in &mut followers {
+        #[cfg(feature = "avian3d")]
         let jumped = !follower.placed;
         let Ok((path, place)) = paths.get(follower.path) else {
             continue;

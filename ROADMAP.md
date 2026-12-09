@@ -96,7 +96,8 @@ Game:
 Engine:
 
 - [x] terrain streaming: a terrain with a load distance keeps only the tiles near its stream anchors or cameras; `open_l` holds about 550 MB less and its worst frame while loading went from about 200 ms to about 80 ms
-- [ ] open: with a load distance the map is ready before its ground is, the frames over 16.7 ms that are left all lie in the first second of the load
+- [x] a map with a load distance tells `MapGrounded` once the terrain tiles around its anchors or cameras stand and their colliders were asked for, `MapReady` still comes when its entities are there; any other map tells it right after (`the_map_has_ground_once_the_tiles_around_the_anchor_stand`)
+- [ ] open: the frames over 16.7 ms that are left while a terrain with a load distance loads all lie in the first second
 - [x] entity cells: the scenery of a map with streaming settings is partitioned into squares that spawn and despawn by distance with a margin; colliders come and go with their entities and with the terrain tiles
 - [ ] open: the nav mesh of a map stays one asset that is loaded as a whole
 - [x] origin shifting: a map with an origin distance moves the whole scene back by a multiple of 64 when its stream anchor or camera is farther out; physics, nav meshes and agents, follow cameras and particles move along, `WorldOrigin` tells where the scene is and `OriginShifted` when it moved
