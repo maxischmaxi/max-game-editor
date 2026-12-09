@@ -676,8 +676,10 @@ fn look(editor: &mut Editor, item: &Item) -> Look {
             let Some(material) = editor.project.materials.get(item.index) else {
                 return Look::Icon(icon::PALETTE);
             };
-            if matches!(material.def, MaterialDef::Custom(_)) {
-                return Look::Icon(icon::CODE);
+            match material.def {
+                MaterialDef::Custom(_) => return Look::Icon(icon::CODE),
+                MaterialDef::Graph(_) => return Look::Icon(icon::GRAPH),
+                MaterialDef::Standard(_) => {}
             }
             let base = material.def.base();
             let [red, green, blue, _] = base.base_color.0;

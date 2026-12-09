@@ -167,10 +167,7 @@ fn bake_image(source: image::DynamicImage, kind: Kind, compress: bool) -> Option
 }
 
 fn texture_slots(def: &mut MaterialDef) -> [(&mut Option<AssetRef>, Kind); 7] {
-    let def = match def {
-        MaterialDef::Standard(standard) => standard,
-        MaterialDef::Custom(custom) => &mut custom.base,
-    };
+    let def = def.base_mut();
     [
         (&mut def.base_color_texture, Kind::Color),
         (&mut def.emissive_texture, Kind::Color),

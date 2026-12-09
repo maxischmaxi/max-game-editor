@@ -166,7 +166,8 @@ graphics memory drops through compression.
 ### m7 — breadth
 
 - [ ] gpu particles, trails, sub emitters
-- [ ] material node graph; the inspector of engine components driven by reflection
+- [x] material node graph: a material of the kind `graph` is made of nodes (inputs of the mesh, values, parameters, textures, math, fresnel, noise) linked in the panel `Material graph`; the graph becomes the fragment shader of the material when it loads
+- [x] the inspector of engine components driven by reflection: the fields of reflection probes, perception, depth of field, navigation agents and obstacles and reverb zones are shown from their types, the doc comment is the hint and attributes (`mge_format::inspect`) pick the widget; components with variants or pictures in the viewport keep their own panels
 - [ ] 2d: follow and pixel perfect camera, tilemap rectangle, fill and autotiling
 - [ ] reimport and import settings per asset, undo panel, project switch without restart
 - [ ] macOS packaging, a documentation site, an interface for mods and plugins

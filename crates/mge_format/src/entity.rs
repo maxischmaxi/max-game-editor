@@ -442,7 +442,7 @@ pub enum CameraDef {
     Orthographic { height: f32 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, bevy_reflect::Reflect)]
 pub enum DofMode {
     /// Cheap separable blur.
     #[default]
@@ -452,19 +452,25 @@ pub enum DofMode {
 }
 
 /// Depth of field of a perspective camera.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, bevy_reflect::Reflect)]
 #[serde(default)]
 pub struct DepthOfFieldDef {
+    /// Gaussian is a cheap blur, bokeh has hexagonal highlights and costs more.
     pub mode: DofMode,
     /// Distance that is in focus.
+    #[reflect(@crate::inspect::Min(0.01), @crate::inspect::Speed(0.05), @crate::inspect::Label("focus distance"))]
     pub focal_distance: f32,
-    /// Smaller values blur more.
+    /// F-stops, smaller values blur more.
+    #[reflect(@crate::inspect::Min(0.01), @crate::inspect::Label("aperture"))]
     pub aperture_f_stops: f32,
-    /// Sensor height in meters, larger sensors blur more.
+    /// Larger sensors blur more.
+    #[reflect(@crate::inspect::Min(0.0001), @crate::inspect::Unit { scale: 1000.0, suffix: " mm" }, @crate::inspect::Speed(0.1))]
     pub sensor_height: f32,
     /// Largest blur in pixels.
+    #[reflect(@crate::inspect::Min(0.0), @crate::inspect::Speed(0.5))]
     pub max_blur: f32,
     /// Everything further away is blurred as if it were this far, 0 is unlimited.
+    #[reflect(@crate::inspect::Min(0.0), @crate::inspect::Speed(0.5))]
     pub max_depth: f32,
 }
 

@@ -11,7 +11,7 @@ use bevy::world_serialization::WorldAsset;
 use mge_format::{
     AlphaModeDef, AssetRef, BlendDef, ColliderAssetDef, ColliderShape, ComponentDef, Document,
     EntityDef, FormatError, MapDef, MaterialDef, MeshShape, OverridePatch, PrefabDef, Rgba, RigDef,
-    StandardMaterialDef, TerrainDef, TerrainTile, WorldDef,
+    GraphMaterialDef, StandardMaterialDef, TerrainDef, TerrainTile, WorldDef,
 };
 use thiserror::Error;
 
@@ -25,6 +25,8 @@ use crate::sky::MapSkyShader;
 /// Label of the `StandardMaterial` sub-asset inside a material document.
 pub const STANDARD_MATERIAL_LABEL: &str = "standard";
 pub const SHADER_MATERIAL_LABEL: &str = "shader";
+/// Label of the shader a material graph is turned into.
+pub const GRAPH_SHADER_LABEL: &str = "graph_shader";
 /// Built-in shader of standard materials with variation, triplanar mapping or detail.
 const SURFACE_SHADER: &str = "embedded://mge_runtime/surface.wesl";
 
@@ -473,6 +475,8 @@ pub enum MgeLoadError {
     Animator(String),
     #[error("behavior tree can not be run: {0}")]
     Behavior(String),
+    #[error("material graph can not be drawn: {0}")]
+    Graph(String),
 }
 
 pub(crate) async fn read_document<D: Document>(reader: &mut dyn Reader) -> Result<D, MgeLoadError> {
@@ -689,7 +693,7 @@ impl AssetLoader for MgeMaterialLoader {
                     })
                 })?)
             }
-            MaterialDef::Standard(_) => None,
+            MaterialDef::Standard(_) | MaterialDef::Graph(_) => None,
             MaterialDef::Custom(custom) => {
                 Some(ctx.labeled_asset_scope(SHADER_MATERIAL_LABEL, |ctx| {
                     let shader = ctx.load(resolve(&root, &custom.shader));
@@ -709,6 +713,10 @@ impl AssetLoader for MgeMaterialLoader {
                 })?)
             }
         };
+        let custom = match (&def, custom) {
+            (MaterialDef::Graph(graph), _) => Some(graph_material(graph, &base, &root, ctx, &mut textures)?),
+            (_, custom) => custom,
+        };
         textures.sort_by_key(|texture| texture.id());
         textures.dedup();
         Ok(MgeMaterial {
@@ -722,6 +730,31 @@ impl AssetLoader for MgeMaterialLoader {
     fn extensions(&self) -> &[&str] {
         &["mat.ron", "mat.bin"]
     }
+}
+
+/// The shader of a node graph is made here and lives in the material.
+fn graph_material(
+    graph: &GraphMaterialDef,
+    base: &StandardMaterialDef,
+    root: &AssetPath<'static>,
+    ctx: &mut LoadContext<'_>,
+    textures: &mut Vec<Handle<Image>>,
+) -> Result<Handle<MgeShaderMaterial>, MgeLoadError> {
+    let compiled = graph.compile().map_err(|error| MgeLoadError::Graph(error.to_string()))?;
+    let path = format!("{}.wesl", ctx.path());
+    let shader = ctx.add_labeled_asset(
+        GRAPH_SHADER_LABEL.to_string(),
+        Shader::from_wesl(compiled.source, path),
+    );
+    ctx.labeled_asset_scope(SHADER_MATERIAL_LABEL, |ctx| {
+        let slots: Vec<Handle<Image>> = (compiled.textures.iter())
+            .map(|texture| ctx.load(resolve(root, texture)))
+            .collect();
+        Ok::<_, MgeLoadError>(MgeShaderMaterial {
+            base: standard_material(base, root, ctx, textures),
+            extension: MgeShaderExt::new(shader, compiled.params, slots),
+        })
+    })
 }
 
 /// Parameters `surface.wesl` reads, see its header.

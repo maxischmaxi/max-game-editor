@@ -3,7 +3,7 @@
 use bevy::math::Vec4;
 use bevy_egui::egui::{self, DragValue};
 use mge_format::{
-    AlphaModeDef, AssetRef, BlendDef, CustomMaterialDef, MAX_SHADER_PARAMS, MAX_SHADER_TEXTURES,
+    AlphaModeDef, AssetRef, BlendDef, CustomMaterialDef, GraphMaterialDef, MAX_SHADER_PARAMS, MAX_SHADER_TEXTURES,
     MaterialDef, ShaderParam, ShaderTexture, StandardMaterialDef,
 };
 
@@ -63,40 +63,61 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, index: usize) {
         return;
     }
 
+    let current = match after {
+        MaterialDef::Standard(_) => "standard",
+        MaterialDef::Custom(_) => "shader",
+        MaterialDef::Graph(_) => "graph",
+    };
+    let base = after.base().clone();
     // a shader material needs a shader to point at
-    if let Some(shader) = catalog.shaders.first() {
-        let current = match after {
-            MaterialDef::Standard(_) => "standard",
-            MaterialDef::Custom(_) => "shader",
-        };
-        let base = after.base().clone();
-        grid(ui, "kind", |ui| {
-            row(ui, "kind", |ui| {
-                choice(ui, current, &mut after, || {
-                    vec![
-                        ("standard", MaterialDef::Standard(base.clone())),
-                        (
-                            "shader",
-                            MaterialDef::Custom(CustomMaterialDef {
-                                shader: AssetRef::new(*shader),
-                                base: base.clone(),
-                                params: Vec::new(),
-                                textures: Vec::new(),
-                            }),
-                        ),
-                    ]
-                });
+    let shader = catalog.shaders.first().copied();
+    grid(ui, "kind", |ui| {
+        row(ui, "kind", |ui| {
+            choice(ui, current, &mut after, || {
+                let mut kinds = vec![("standard", MaterialDef::Standard(base.clone()))];
+                if let Some(shader) = shader {
+                    kinds.push((
+                        "shader",
+                        MaterialDef::Custom(CustomMaterialDef {
+                            shader: AssetRef::new(shader),
+                            base: base.clone(),
+                            params: Vec::new(),
+                            textures: Vec::new(),
+                        }),
+                    ));
+                }
+                kinds.push(("graph", MaterialDef::Graph(graph_from(&base))));
+                kinds
             });
         });
-    }
+    });
 
     match &mut after {
         MaterialDef::Standard(standard) => standard_ui(ui, standard, &catalog, true),
         MaterialDef::Custom(custom) => custom_ui(ui, custom, &catalog),
+        MaterialDef::Graph(graph) => {
+            if let Err(error) = graph.compile() {
+                ui.colored_label(theme::WARN, format!("The graph can not be drawn: {error}"));
+            }
+            theme::section(ui, "Node");
+            super::material_graph::node_ui(ui, editor.material_graph.picked, graph, &catalog);
+            ui.weak("The nodes are edited in the Material graph panel next to the assets");
+            theme::section(ui, "Standard inputs");
+            ui.weak("What the output takes where no link comes in");
+            standard_ui(ui, &mut graph.base, &catalog, false);
+        }
     }
 
     if after != before {
         editor.set_material(index, after);
+    }
+}
+
+/// A graph that starts with the color and textures of the material.
+fn graph_from(base: &StandardMaterialDef) -> GraphMaterialDef {
+    GraphMaterialDef {
+        base: base.clone(),
+        ..GraphMaterialDef::default()
     }
 }
 

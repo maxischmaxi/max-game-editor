@@ -195,17 +195,24 @@ impl Default for AudioSourceDef {
 }
 
 /// A box in which sounds with a place reverberate, for who listens inside of it.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, bevy_reflect::Reflect)]
 #[serde(default)]
 pub struct ReverbZoneDef {
+    /// Inside this box the sounds of the map reverberate. Flat sounds like
+    /// music and the ui never do.
+    #[reflect(@crate::inspect::Min(0.01), @crate::inspect::Speed(0.05))]
     pub size: bevy_math::Vec3,
-    /// Metres from its walls inwards over which the reverb comes in.
+    /// Metres around the box over which the reverb fades in.
+    #[reflect(@crate::inspect::Min(0.0), @crate::inspect::Speed(0.05))]
     pub fade: f32,
-    /// How large the room sounds, 0 to 1.
+    /// How large it sounds: a cupboard at 0, a cathedral at 1.
+    #[reflect(@crate::inspect::Slider(0.0, 1.0))]
     pub room: f32,
-    /// How much of the highs the walls swallow, 0 to 1.
+    /// How fast the heights of the reverb die, stone at 0, curtains at 1.
+    #[reflect(@crate::inspect::Slider(0.0, 1.0))]
     pub damping: f32,
     /// How loud the reverb is next to the sound itself.
+    #[reflect(@crate::inspect::Slider(0.0, 2.0))]
     pub level: f32,
 }
 

@@ -48,6 +48,18 @@ pub struct Palette {
     pub image_size: UVec2,
 }
 
+/// How the graph of the selected material is looked at.
+#[derive(Default)]
+pub struct MaterialGraphView {
+    /// How far the graph is moved in its panel.
+    pub pan: bevy::math::Vec2,
+    pub picked: Option<u32>,
+    /// A node being dragged and how far, written to the file when let go.
+    pub moving: Option<(u32, bevy::math::Vec2)>,
+    /// An output a link is being drawn from.
+    pub linking: Option<(u32, u8)>,
+}
+
 #[derive(Resource)]
 pub struct Editor {
     pub project: Project,
@@ -111,6 +123,7 @@ pub struct Editor {
     pub anim: AnimState,
     pub data: crate::table_edit::DataState,
     pub behavior: crate::behavior_graph::BehaviorState,
+    pub material_graph: MaterialGraphView,
     pub ui_edit: crate::ui_edit::UiEdit,
     pub vfx: crate::vfx_edit::VfxEdit,
     pub sheet: crate::sheet_edit::SheetEdit,
@@ -613,6 +626,7 @@ impl Editor {
             anim: AnimState::default(),
             data: Default::default(),
             behavior: Default::default(),
+            material_graph: Default::default(),
             ui_edit: Default::default(),
             vfx: Default::default(),
             sheet: Default::default(),

@@ -8,12 +8,12 @@ use bevy::math::{EulerRot, Quat, UVec2, Vec2, Vec3};
 use bevy_egui::egui::{self, DragValue};
 use mge_format::{
     AssetRef, BodyKind, CameraDef, ColliderAssetDef, ColliderDef, ColliderShape, ComponentDef,
-    DepthOfFieldDef, DofMode, EMPTY_TILE, EntityDef, EntityId, LightDef, LightKind, LodAssetDef, LodDef, LookDef, MapKind,
+    DepthOfFieldDef, EMPTY_TILE, EntityDef, EntityId, LightDef, LightKind, LodAssetDef, LodDef, LookDef, MapKind,
     InteractCursor, InteractShape, InteractableDef, MarkerDef, MarkerShape, MassDef, MeshDef, MeshShape, ModelDef, OverridePatch, PrefabInstanceDef, PrefabOverride, TriggerDef,
     PropertyValue, Rgba, RigidBodyDef, SchemaDef, SpriteDef, TilemapLayerDef, TransformDef,
 };
 
-use super::{fields, material};
+use super::{fields, material, reflect::reflect_ui};
 use crate::{
     project::{MapDoc, Project},
     state::Editor,
@@ -1070,10 +1070,19 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
     grid(ui, "component", |ui| match component {
         ComponentDef::CharacterController(_) => {}
         ComponentDef::FollowCamera(camera) => follow_camera_ui(ui, camera, catalog),
-        ComponentDef::NavAgent(agent) => nav_agent_ui(ui, agent, catalog),
-        ComponentDef::Perception(perception) => perception_ui(ui, perception),
+        ComponentDef::NavAgent(agent) => {
+            // a character controller walks at its own speed
+            if catalog.walks {
+                row(ui, "", |ui| {
+                    ui.weak("walks at the speed of its character controller");
+                });
+            }
+            let hide: &[&str] = if catalog.walks { &["speed"] } else { &[] };
+            reflect_ui(ui, agent, hide);
+        }
+        ComponentDef::Perception(perception) => reflect_ui(ui, perception, &[]),
         ComponentDef::NavModifier(modifier) => nav_modifier_ui(ui, modifier, catalog),
-        ComponentDef::NavObstacle(obstacle) => nav_obstacle_ui(ui, obstacle),
+        ComponentDef::NavObstacle(obstacle) => reflect_ui(ui, obstacle, &[]),
         ComponentDef::Joint(joint) => joint_ui(ui, joint, catalog),
         ComponentDef::Vehicle(vehicle) => vehicle_ui(ui, vehicle, catalog),
         ComponentDef::Ragdoll(ragdoll) => ragdoll_ui(ui, ragdoll, catalog),
@@ -1081,7 +1090,7 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
         ComponentDef::PathFollower(follower) => path_follower_ui(ui, follower, catalog),
         ComponentDef::Water(water) => super::water::water_ui(ui, water, catalog),
         ComponentDef::Decal(decal) => super::decal::decal_ui(ui, decal, catalog),
-        ComponentDef::ReflectionProbe(probe) => super::probe::probe_ui(ui, probe),
+        ComponentDef::ReflectionProbe(probe) => reflect_ui(ui, probe, &[]),
         ComponentDef::SpriteAnimator(animator) => sprite_animator_ui(ui, animator, catalog),
         ComponentDef::Mesh(mesh) => mesh_ui(ui, mesh, catalog),
         ComponentDef::Model(model) => model_ui(ui, model, catalog),
@@ -1099,9 +1108,9 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
         ComponentDef::Sprite(sprite) => sprite_ui(ui, sprite, catalog),
         ComponentDef::TilemapLayer(layer) => tilemap_ui(ui, layer, catalog),
         ComponentDef::Lod(lod) => lod_ui(ui, lod, catalog),
-        ComponentDef::DepthOfField(dof) => dof_ui(ui, dof),
+        ComponentDef::DepthOfField(dof) => reflect_ui(ui, dof, &[]),
         ComponentDef::AudioSource(source) => audio_source_ui(ui, source, catalog),
-        ComponentDef::ReverbZone(zone) => reverb_zone_ui(ui, zone),
+        ComponentDef::ReverbZone(zone) => reflect_ui(ui, zone, &[]),
         ComponentDef::ParticleEmitter(emitter) => particle_emitter_ui(ui, emitter, catalog),
         ComponentDef::AudioListener => {
             ui.weak("Sounds are heard from here. Without one the camera hears.");
@@ -1280,56 +1289,6 @@ fn character_controller_ui(
         });
         row(ui, "layers", |ui| bits(ui, &mut controller.layers.memberships));
         row(ui, "collides with", |ui| bits(ui, &mut controller.layers.filters));
-    });
-}
-
-fn nav_agent_ui(ui: &mut egui::Ui, agent: &mut mge_format::NavAgentDef, catalog: &Catalog) {
-    if catalog.walks {
-        row(ui, "", |ui| {
-            ui.weak("walks at the speed of its character controller");
-        });
-    } else {
-        row_hint(ui, "speed", "Metres a second.", |ui| drag(ui, &mut agent.speed, 0.05, 0.0));
-    }
-    row_hint(ui, "stop distance", "How close to the goal counts as there.", |ui| {
-        drag(ui, &mut agent.stop_distance, 0.01, 0.0);
-    });
-    row_hint(ui, "separation", "How far it keeps away from other agents, 0 for not at all.", |ui| {
-        drag(ui, &mut agent.separation, 0.01, 0.0);
-    });
-    let hint = "Seconds it looks ahead to step out of the way of other agents, 0 for not at all.";
-    row_hint(ui, "avoidance", hint, |ui| {
-        drag(ui, &mut agent.avoidance, 0.05, 0.0);
-    });
-}
-
-fn reverb_zone_ui(ui: &mut egui::Ui, zone: &mut mge_format::ReverbZoneDef) {
-    let hint = "Inside this box the sounds of the map reverberate. Flat sounds like music and the ui never do.";
-    row_hint(ui, "size", hint, |ui| {
-        vec3(ui, &mut zone.size, 0.05);
-        zone.size = zone.size.max(Vec3::splat(0.01));
-    });
-    row_hint(ui, "fade", "Metres around the box over which the reverb fades in.", |ui| {
-        drag(ui, &mut zone.fade, 0.05, 0.0);
-    });
-    row_hint(ui, "room", "How large it sounds: a cupboard at 0, a cathedral at 1.", |ui| {
-        fill(ui, theme::Slider::new(&mut zone.room, 0.0..=1.0).fixed_decimals(2));
-    });
-    row_hint(ui, "damping", "How fast the heights of the reverb die, stone at 0, curtains at 1.", |ui| {
-        fill(ui, theme::Slider::new(&mut zone.damping, 0.0..=1.0).fixed_decimals(2));
-    });
-    row_hint(ui, "level", "How loud the reverb is next to the sound itself.", |ui| {
-        fill(ui, theme::Slider::new(&mut zone.level, 0.0..=2.0).fixed_decimals(2));
-    });
-}
-
-fn nav_obstacle_ui(ui: &mut egui::Ui, obstacle: &mut mge_format::NavObstacleDef) {
-    row_hint(ui, "size", "The box nobody walks through while the game runs. It may move.", |ui| {
-        vec3(ui, &mut obstacle.size, 0.05);
-        obstacle.size = obstacle.size.max(Vec3::splat(0.01));
-    });
-    row_hint(ui, "margin", "How far around the box nobody walks, about as wide as an agent.", |ui| {
-        drag(ui, &mut obstacle.margin, 0.01, 0.0);
     });
 }
 
@@ -1539,49 +1498,6 @@ fn joint_ui(ui: &mut egui::Ui, joint: &mut mge_format::JointDef, catalog: &Catal
             ui.colored_label(theme::WARN, "needs a rigid body on this entity");
         });
     }
-}
-
-fn perception_ui(ui: &mut egui::Ui, perception: &mut mge_format::PerceptionDef) {
-    row_hint(ui, "looks for", "Tags of the entities it notices, with commas between them.", |ui| {
-        let mut text = perception.tags.join(", ");
-        if fill(ui, egui::TextEdit::singleline(&mut text)).changed() {
-            // the comma that was just typed stays until something follows it
-            let ends_open = text.trim_end().ends_with(',');
-            perception.tags = (text.split(','))
-                .map(|tag| tag.trim().to_owned())
-                .filter(|tag| !tag.is_empty())
-                .collect();
-            if ends_open {
-                perception.tags.push(String::new());
-            }
-        }
-    });
-    row_hint(ui, "sight", "Metres it sees, 0 makes it blind.", |ui| {
-        drag(ui, &mut perception.sight, 0.1, 0.0);
-    });
-    row_hint(ui, "angle", "Degrees of the cone it sees in, 360 sees all around.", |ui| {
-        ui.add(egui::Slider::new(&mut perception.angle, 0.0..=360.0).suffix("°"));
-    });
-    row_hint(ui, "near", "Closer than this it notices what is behind it too.", |ui| {
-        drag(ui, &mut perception.near, 0.05, 0.0);
-    });
-    row_hint(ui, "eye height", "How high its eyes are above its origin.", |ui| {
-        drag(ui, &mut perception.eye, 0.01, 0.0);
-    });
-    row_hint(ui, "hearing", "Times how far a noise carries, 0 makes it deaf.", |ui| {
-        drag(ui, &mut perception.hearing, 0.01, 0.0);
-    });
-    row_hint(ui, "memory", "Seconds it still knows of what it no longer sees.", |ui| {
-        drag(ui, &mut perception.memory, 0.05, 0.0);
-    });
-    let hint = "Key of its behavior tree that gets who it sees, an entity. Empty for none.";
-    row_hint(ui, "target key", hint, |ui| {
-        fill(ui, egui::TextEdit::singleline(&mut perception.target_key));
-    });
-    let hint = "Key of its behavior tree that gets where it last saw or heard something, a point.";
-    row_hint(ui, "place key", hint, |ui| {
-        fill(ui, egui::TextEdit::singleline(&mut perception.place_key));
-    });
 }
 
 fn nav_modifier_ui(ui: &mut egui::Ui, modifier: &mut mge_format::NavModifierDef, catalog: &Catalog) {
@@ -2740,35 +2656,6 @@ fn prefab_lod_ui(
             .wish
             .set(Some(Wish::LodSetup(prefab.clone(), wanted)));
     }
-}
-
-fn dof_ui(ui: &mut egui::Ui, dof: &mut DepthOfFieldDef) {
-    let current = match dof.mode {
-        DofMode::Gaussian => "gaussian",
-        DofMode::Bokeh => "bokeh",
-    };
-    row(ui, "mode", |ui| {
-        choice(ui, current, &mut dof.mode, || {
-            vec![("gaussian", DofMode::Gaussian), ("bokeh", DofMode::Bokeh)]
-        });
-    });
-    row(ui, "focus distance", |ui| {
-        drag(ui, &mut dof.focal_distance, 0.05, 0.01)
-    });
-    row(ui, "aperture", |ui| {
-        drag(ui, &mut dof.aperture_f_stops, 0.01, 0.01);
-    });
-    row(ui, "sensor height", |ui| {
-        let mut millimeters = dof.sensor_height * 1000.0;
-        drag(ui, &mut millimeters, 0.1, 0.1);
-        dof.sensor_height = millimeters / 1000.0;
-    });
-    row(ui, "max blur", |ui| {
-        drag(ui, &mut dof.max_blur, 0.5, 0.0);
-    });
-    row(ui, "max depth", |ui| {
-        drag(ui, &mut dof.max_depth, 0.5, 0.0);
-    });
 }
 
 fn light_ui(ui: &mut egui::Ui, light: &mut LightDef) {

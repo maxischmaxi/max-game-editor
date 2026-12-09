@@ -22,9 +22,10 @@ mod lod;
 mod data;
 mod decal;
 mod material;
+mod material_graph;
+mod reflect;
 mod nav;
 mod numbers;
-mod probe;
 pub mod settings;
 mod sky;
 mod terraform;
@@ -103,6 +104,7 @@ pub enum Tab {
     AiTrees,
     AiGraph,
     AiNode,
+    MaterialGraph,
 }
 
 /// One layout of panels for every workspace.
@@ -127,7 +129,7 @@ impl Default for Dock {
         let [center, _] =
             surface.split_right(NodeIndex::root(), 0.78, vec![Tab::Inspector, Tab::Sky]);
         let [center, _] = surface.split_left(center, 0.2, vec![Tab::Hierarchy]);
-        surface.split_below(center, 0.78, vec![Tab::Assets]);
+        surface.split_below(center, 0.78, vec![Tab::Assets, Tab::MaterialGraph]);
 
         let mut terraform = DockState::new(vec![Tab::Viewport]);
         let surface = terraform.main_surface_mut();
@@ -489,6 +491,7 @@ impl TabViewer for Tabs<'_> {
             Tab::AiTrees => "Trees",
             Tab::AiGraph => "Behavior",
             Tab::AiNode => "Node",
+            Tab::MaterialGraph => "Material graph",
             Tab::DataTables => "Tables",
             Tab::DataGrid => "Rows",
             Tab::DataCurve => "Curve",
@@ -566,6 +569,7 @@ impl TabViewer for Tabs<'_> {
             Tab::AiTrees => behavior_graph::trees(ui, self.editor),
             Tab::AiGraph => behavior_graph::graph(ui, self.editor),
             Tab::AiNode => behavior_graph::node(ui, self.editor),
+            Tab::MaterialGraph => material_graph::graph(ui, self.editor),
             Tab::DataTables => data::tables(ui, self.editor),
             Tab::DataGrid => data::grid(ui, self.editor),
             Tab::DataCurve => data::curve(ui, self.editor),
@@ -615,6 +619,7 @@ impl TabViewer for Tabs<'_> {
                 | Tab::AnimTimeline
                 | Tab::AnimGraph
                 | Tab::AiGraph
+                | Tab::MaterialGraph
                 | Tab::DataGrid
                 | Tab::DataCurve
                 | Tab::UiNodes

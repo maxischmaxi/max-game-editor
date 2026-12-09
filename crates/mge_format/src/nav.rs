@@ -152,18 +152,22 @@ impl Default for NavModifierDef {
 }
 
 /// Makes the entity walk the navigation mesh to where the game sends it.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, bevy_reflect::Reflect)]
 #[serde(default)]
 pub struct NavAgentDef {
     /// Metres a second. A character controller on the entity walks at
     /// its own speed instead.
+    #[reflect(@crate::inspect::Min(0.0), @crate::inspect::Speed(0.05))]
     pub speed: f32,
     /// How close to the goal counts as there.
+    #[reflect(@crate::inspect::Min(0.0))]
     pub stop_distance: f32,
     /// How far it keeps away from other agents, 0 lets them overlap.
+    #[reflect(@crate::inspect::Min(0.0))]
     pub separation: f32,
     /// Seconds it looks ahead to step out of the way of agents it would
     /// walk into, 0 for not at all.
+    #[reflect(@crate::inspect::Min(0.0), @crate::inspect::Speed(0.05))]
     pub avoidance: f32,
 }
 
@@ -180,12 +184,15 @@ impl Default for NavAgentDef {
 
 /// A box nobody walks through, cut out of the navigation mesh where it
 /// stands while the game runs. It may move, the hole follows.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, bevy_reflect::Reflect)]
 #[serde(default)]
 pub struct NavObstacleDef {
-    /// Edge lengths, the entity is in the middle.
+    /// The box nobody walks through while the game runs, the entity is in
+    /// the middle. It may move.
+    #[reflect(@crate::inspect::Min(0.01), @crate::inspect::Speed(0.05))]
     pub size: Vec3,
-    /// How far around the box nobody walks, the radius of who walks here.
+    /// How far around the box nobody walks, about as wide as an agent.
+    #[reflect(@crate::inspect::Min(0.0))]
     pub margin: f32,
 }
 

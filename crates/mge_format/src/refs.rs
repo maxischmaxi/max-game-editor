@@ -293,6 +293,17 @@ impl References for MaterialDef {
                     visit(&mut texture.texture);
                 }
             }
+            MaterialDef::Graph(graph) => {
+                graph.base.visit_refs(visit);
+                for node in &mut graph.nodes {
+                    if let crate::MaterialNodeKind::Texture {
+                        texture: Some(texture),
+                    } = &mut node.kind
+                    {
+                        visit(texture);
+                    }
+                }
+            }
         }
     }
 }

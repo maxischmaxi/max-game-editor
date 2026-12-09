@@ -1,7 +1,7 @@
 use bevy_math::{Affine2, Vec2, Vec4};
 use serde::{Deserialize, Serialize};
 
-use crate::{AssetRef, Document, DocumentKind, Rgba};
+use crate::{AssetRef, Document, DocumentKind, GraphMaterialDef, Rgba};
 
 /// Number of vec4 parameters a custom shader can read.
 pub const MAX_SHADER_PARAMS: usize = 16;
@@ -229,6 +229,8 @@ pub struct CustomMaterialDef {
 pub enum MaterialDef {
     Standard(StandardMaterialDef),
     Custom(CustomMaterialDef),
+    /// Made of nodes in the editor, see [`GraphMaterialDef`].
+    Graph(GraphMaterialDef),
 }
 
 impl Default for MaterialDef {
@@ -243,6 +245,17 @@ impl MaterialDef {
         match self {
             Self::Standard(base) => base,
             Self::Custom(custom) => &custom.base,
+            Self::Graph(graph) => &graph.base,
+        }
+    }
+}
+
+impl MaterialDef {
+    pub fn base_mut(&mut self) -> &mut StandardMaterialDef {
+        match self {
+            Self::Standard(base) => base,
+            Self::Custom(custom) => &mut custom.base,
+            Self::Graph(graph) => &mut graph.base,
         }
     }
 }
