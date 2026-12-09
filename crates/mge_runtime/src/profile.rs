@@ -292,9 +292,22 @@ fn write(file: &std::path::Path, snapshot: &ProfileSnapshot) {
     }
 }
 
+/// Bytes a snapshot is read from at most, a real one has a few kilobytes.
+const MOST: u64 = 1 << 20;
+
 /// Reads what a game wrote with `MGE_PROFILE`.
 pub fn read(file: &std::path::Path) -> Option<ProfileSnapshot> {
-    ron::from_str(&std::fs::read_to_string(file).ok()?).ok()
+    use std::io::Read;
+    let mut text = String::new();
+    (std::fs::File::open(file).ok()?.take(MOST))
+        .read_to_string(&mut text)
+        .ok()?;
+    let mut snapshot: ProfileSnapshot = ron::from_str(&text).ok()?;
+    let len = snapshot.frames.len();
+    snapshot.frames.drain(..len.saturating_sub(FRAMES));
+    snapshot.sections.truncate(64);
+    snapshot.passes.truncate(64);
+    Some(snapshot)
 }
 
 pub(crate) fn plugin(app: &mut App, file: Option<PathBuf>) {

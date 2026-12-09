@@ -959,9 +959,17 @@ fn refresh(mut editor: ResMut<Editor>, mut output: ResMut<Output>, mut stage: Re
 }
 
 /// What the game is told about the project: the folder, its world and the map that is open.
-/// Where a game started from the editor writes its frame times.
+/// Where a game started from the editor writes its frame times: a folder of
+/// the user alone, not the shared temporary one where others could put a file
+/// or a link in its place.
 pub fn game_profile() -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("mge-profile-{}.ron", std::process::id()))
+    let folder = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| std::path::PathBuf::from(dir).join("mge_editor"))
+        .or_else(|| crate::recent::Recent::file().and_then(|file| file.parent().map(Into::into)))
+        .unwrap_or_else(std::env::temp_dir);
+    let _ = std::fs::create_dir_all(&folder);
+    folder.join(format!("profile-{}.ron", std::process::id()))
 }
 
 fn play_env(editor: &Editor) -> [(&'static str, String); 4] {
