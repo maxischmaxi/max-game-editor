@@ -4,12 +4,13 @@
 use std::collections::BTreeMap;
 
 use bevy::prelude::*;
-use mge_format::{MapDef, MapKind, MapSettings};
-use mge_runtime::{MapRoot, MgeMap, MgeSystems, assets::Deps, stream::StreamPlan};
+use mge_format::{MapKind, MapSettings};
+use mge_runtime::{MapRoot, MgeMap, MgeSystems, MgeTerrainTile, assets::Deps, stream::StreamPlan};
 
 use crate::{
     camera::{OrbitCamera, ViewportCamera},
     preview::project_root,
+    project::MapDoc,
     state::Editor,
 };
 
@@ -23,7 +24,7 @@ const RING: usize = 96;
 struct Shown {
     root: Entity,
     handle: Handle<MgeMap>,
-    state: (u64, MapSettings),
+    state: (u64, usize, MapSettings),
 }
 
 /// On the root of a map shown beside: its place in the project.
@@ -52,10 +53,16 @@ fn on_top(mut store: ResMut<GizmoConfigStore>) {
     config.line.width = 2.0;
 }
 
-/// The map as it is shown next to another: as it was saved, without what
-/// there is only one of in a scene.
-fn shown_map(def: &MapDef, settings: MapSettings, server: &AssetServer) -> MgeMap {
-    let mut def = def.clone();
+/// The map as it is shown next to another: as it is in the editor, without
+/// what there is only one of in a scene. Terrain that was changed and not
+/// saved yet comes from the editor, the rest from the files.
+fn shown_map(
+    document: &MapDoc,
+    settings: MapSettings,
+    server: &AssetServer,
+    tiles: &mut Assets<MgeTerrainTile>,
+) -> MgeMap {
+    let mut def = document.def.clone();
     // the open map decides light, gravity and sky
     def.settings = settings;
     def.sky = None;
@@ -66,6 +73,11 @@ fn shown_map(def: &MapDef, settings: MapSettings, server: &AssetServer) -> MgeMa
     let mut deps = Deps::collect(&def.entities, &root, &mut &*server);
     if let Some(terrain) = &def.terrain {
         deps.add_terrain(terrain, &root, &mut &*server);
+        if !document.dirty_tiles.is_empty() && !document.field.is_empty() {
+            deps.tiles = (document.field.tiles())
+                .map(|(coord, tile)| (coord, tiles.add(MgeTerrainTile { tile: tile.clone() })))
+                .collect();
+        }
     }
     if let Some(sea) = &def.sea {
         deps.add_water(&sea.look, &root, &mut &*server);
@@ -84,6 +96,7 @@ fn sync(
     server: Res<AssetServer>,
     mut beside: ResMut<Beside>,
     mut maps: ResMut<Assets<MgeMap>>,
+    mut tiles: ResMut<Assets<MgeTerrainTile>>,
     mut commands: Commands,
 ) {
     let wanted = editor.maps_beside();
@@ -108,18 +121,19 @@ fn sync(
     };
     for index in wanted {
         let document = &editor.project.maps[index];
-        let state = (document.revision(), settings);
+        // only the open map is edited: what it left unsaved stays as it is
+        let state = (document.revision(), document.dirty_tiles.len(), settings);
         match beside.0.get_mut(&index) {
             Some(shown) if shown.state == state => {}
             Some(shown) => {
                 // replacing the asset makes the runtime respawn the map
                 if let Some(mut map) = maps.get_mut(&shown.handle) {
-                    *map = shown_map(&document.def, settings, &server);
+                    *map = shown_map(document, settings, &server, &mut tiles);
                 }
                 shown.state = state;
             }
             None => {
-                let handle = maps.add(shown_map(&document.def, settings, &server));
+                let handle = maps.add(shown_map(document, settings, &server, &mut tiles));
                 let root = commands.spawn((MapRoot(handle.clone()), BesideMap(index))).id();
                 beside.0.insert(
                     index,
