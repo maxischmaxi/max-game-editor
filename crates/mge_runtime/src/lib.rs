@@ -281,6 +281,7 @@ pub mod mipmaps;
 pub mod paths;
 pub mod spline;
 pub mod water;
+pub mod wind;
 #[cfg(feature = "avian2d")]
 mod physics2d;
 #[cfg(feature = "avian3d")]
@@ -629,6 +630,7 @@ impl Plugin for MgePlugin {
         terrain::sync::plugin(app);
         sky::plugin(app, self.sky.clone());
         look::plugin(app);
+        wind::plugin(app);
         probe::plugin(app, rendered);
         graphics::plugin(app, self.graphics.clone(), self.graphics_config.clone());
         if rendered {

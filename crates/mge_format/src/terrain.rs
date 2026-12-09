@@ -92,6 +92,9 @@ pub struct ScatterKindDef {
     pub cull_distance: f32,
     /// Detail levels of the model, see [`crate::LodAssetDef`].
     pub lod: Option<AssetRef>,
+    /// How much the wind of the map moves the objects, 0 leaves them stiff.
+    /// Their foot stays where it is, the top moves most.
+    pub sway: f32,
 }
 
 impl Default for ScatterKindDef {
@@ -105,6 +108,7 @@ impl Default for ScatterKindDef {
             align_to_normal: 0.0,
             cull_distance: 150.0,
             lod: None,
+            sway: 0.0,
         }
     }
 }

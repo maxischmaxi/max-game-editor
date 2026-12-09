@@ -27,6 +27,7 @@ use crate::lod::{
 };
 use crate::spawn::transform_of;
 use crate::stream::StreamAnchor;
+use crate::wind::{self, WindMaterial, Winds};
 use mge_format::LodSource;
 
 /// Detail levels of a tile, each one halves the resolution.
@@ -149,6 +150,7 @@ struct ScatterLook {
     lod: Option<Handle<MgeLod>>,
     align_to_normal: f32,
     cull_distance: f32,
+    sway: f32,
 }
 
 #[derive(Debug)]
@@ -204,6 +206,11 @@ pub struct TerrainScatter {
     pub cull_distance: f32,
     /// Furthest an object can be from the holder.
     reach: f32,
+    /// How much the wind moves the objects, zero leaves them stiff.
+    sway: f32,
+    /// Where the objects of every group stand and end along their up axis,
+    /// none for a group that is not known. Found once the source is flattened.
+    stands: Option<Vec<Option<(f32, f32)>>>,
     source: ScatterSource,
     /// Where every object stands, local to the holder.
     objects: Vec<Transform>,
@@ -272,6 +279,8 @@ impl TerrainScatter {
             kind,
             cull_distance: look.cull_distance,
             reach,
+            sway: if look.sway.is_finite() { look.sway.max(0.0) } else { 0.0 },
+            stands: None,
             source: look.source.clone(),
             objects,
             live: Vec::new(),
@@ -378,6 +387,8 @@ struct Streaming {
     plans: Plans,
     /// Readable vertices of the meshes that were merged, none if they cannot be.
     data: HashMap<AssetId<Mesh>, Option<Mesh>>,
+    /// Lowest and highest corner of the meshes whose objects sway.
+    bounds: HashMap<AssetId<Mesh>, Option<(Vec3, Vec3)>>,
     /// Where the cameras were when the holders were looked at last.
     cameras: Vec<Vec3>,
     /// A holder still waits for its source, its place or the budget.
@@ -390,6 +401,7 @@ fn stream_scatter(
     cameras: Query<&GlobalTransform, With<Camera3d>>,
     mut holders: Query<(Entity, &mut TerrainScatter, Ref<GlobalTransform>)>,
     mut sources: FlatSources,
+    mut winds: Winds,
     settings: Res<LodSettings>,
     mut lod_changes: MessageReader<AssetEvent<MgeLod>>,
     mut mesh_changes: MessageReader<AssetEvent<MgeLodMeshes>>,
@@ -425,6 +437,7 @@ fn stream_scatter(
     if sources.changed() || reloaded {
         state.known.clear();
         state.data.clear();
+        state.bounds.clear();
     }
     if reloaded || retuned || sources.changed() {
         state.plans.clear();
@@ -447,6 +460,7 @@ fn stream_scatter(
         if reloaded && (scatter.lod.is_some() || leveled) {
             scatter.clear(&mut commands);
             scatter.flat = None;
+            scatter.stands = None;
             scatter.unmergeable = false;
         }
         // what is drawn depends on how far away the cameras are
@@ -488,8 +502,16 @@ fn stream_scatter(
         }
         let size = largest_scale(&transform) * tuning.bias;
         let (small, large) = scatter.sizes();
+        if scatter.sway > 0.0
+            && scatter.stands.is_none()
+            && let Some(Flat::Groups(groups)) = &scatter.flat
+        {
+            scatter.stands = Some(sources.stands(groups, &mut state.bounds));
+        }
         let TerrainScatter {
             reach,
+            sway,
+            stands,
             source,
             objects,
             live,
@@ -556,6 +578,8 @@ fn stream_scatter(
             // objects that never get simpler are merged from a fixed distance on
             let beyond = (by_distance && nearest - *reach - slack > tuning.merge_distance)
                 || (seen && groups.iter().any(|group| group.lod.is_some()));
+            // what sways is drawn object by object, one mesh of all stands still
+            let calm = *sway <= 0.0 || nearest - *reach - slack > wind::WIND_REACH;
             spawned.resize_with(groups.len(), Spawned::default);
             for (group, spawned) in groups.iter().zip(spawned.iter_mut()) {
                 let lod = group
@@ -607,7 +631,7 @@ fn stream_scatter(
                     }
                 }
                 (spawned.band, spawned.keep, spawned.far, spawned.ranged) =
-                    (band, keep, far, ranged);
+                    (band, keep, far && calm, ranged);
             }
             *band_at = Some((nearest, furthest));
             *done = false;
@@ -662,13 +686,16 @@ fn stream_scatter(
 
         let count = objects.len();
         let (mut ready, mut tuned) = (true, true);
-        for (group, spawned) in groups.iter().zip(spawned.iter_mut()) {
+        for (index, (group, spawned)) in groups.iter().zip(spawned.iter_mut()).enumerate() {
             let lod = group
                 .lod
                 .as_ref()
                 .filter(|_| spawned.ranged)
                 .and_then(|lod| lod.def(&sources.lods));
             let scale = size * group.scale;
+            let stand = (stands.as_ref())
+                .and_then(|stands| *stands.get(index)?)
+                .filter(|_| *sway > 0.0);
             spawned.crowds.resize(group.levels.len(), None);
             let covered = !merged.is_empty()
                 || spawned
@@ -701,6 +728,16 @@ fn stream_scatter(
                 let from = crowd.spawned;
                 let fresh = (count - from).min(budget);
                 budget -= fresh;
+                // the materials of the parts as they sway
+                let windy: Vec<Option<Handle<WindMaterial>>> = match stand.filter(|_| fresh > 0) {
+                    Some((foot, top)) => parts
+                        .iter()
+                        .map(|(_, material, local)| {
+                            winds.material(material, wind::plane(local, foot, top), *sway)
+                        })
+                        .collect(),
+                    None => Vec::new(),
+                };
                 for object in &objects[from..from + fresh] {
                     let range = range_of(
                         &mut state.plans,
@@ -709,13 +746,16 @@ fn stream_scatter(
                         scale * object.scale.max_element(),
                         level,
                     );
-                    for (mesh, material, local) in parts {
+                    for (part, (mesh, material, local)) in parts.iter().enumerate() {
                         let mut piece = commands.spawn((
                             Mesh3d(mesh.clone()),
-                            MeshMaterial3d(material.clone()),
                             *object * *local,
                             ChildOf(crowd.entity),
                         ));
+                        match windy.get(part).cloned().flatten() {
+                            Some(windy) => piece.insert(MeshMaterial3d(windy)),
+                            None => piece.insert(MeshMaterial3d(material.clone())),
+                        };
                         if let Some(range) = range.clone() {
                             piece.insert(range);
                         }
@@ -1254,6 +1294,51 @@ impl FlatSources<'_> {
             }
         }
         Some((!models.is_empty()).then_some(models))
+    }
+
+    /// From where to where the objects of every group reach along their up
+    /// axis, by their finest meshes. None for a group with a mesh that
+    /// cannot be measured, it stays stiff.
+    fn stands(
+        &self,
+        groups: &[FlatGroup],
+        bounds: &mut HashMap<AssetId<Mesh>, Option<(Vec3, Vec3)>>,
+    ) -> Vec<Option<(f32, f32)>> {
+        use bevy::camera::primitives::MeshAabb;
+        let Some(meshes) = &self.meshes else {
+            return vec![None; groups.len()];
+        };
+        groups
+            .iter()
+            .map(|group| {
+                let (mut foot, mut top) = (f32::MAX, f32::MIN);
+                for (mesh, _, local) in group.levels.first()? {
+                    let id = mesh.id();
+                    let (low, high) = (*bounds.entry(id).or_insert_with(|| {
+                        let aabb = match meshes.get(id).and_then(|mesh| mesh.get_aabb()) {
+                            Some(aabb) => aabb,
+                            None => level_data(&self.cache, meshes, &self.lod_meshes, &self.server, id)?
+                                .get_aabb()?,
+                        };
+                        Some((Vec3::from(aabb.min()), Vec3::from(aabb.max())))
+                    }))?;
+                    for corner in 0..8 {
+                        let pick = |bit: u32, low: f32, high: f32| match corner >> bit & 1 {
+                            0 => low,
+                            _ => high,
+                        };
+                        let corner = Vec3::new(
+                            pick(0, low.x, high.x),
+                            pick(1, low.y, high.y),
+                            pick(2, low.z, high.z),
+                        );
+                        let height = local.transform_point(corner).y;
+                        (foot, top) = (foot.min(height), top.max(height));
+                    }
+                }
+                (top - foot > 1.0e-4).then_some((foot, top))
+            })
+            .collect()
     }
 
     /// One mesh per material that holds every object at its coarsest level,
@@ -1873,6 +1958,7 @@ pub(crate) fn sync_terrain(
                 lod: lod.clone(),
                 align_to_normal: kind.align_to_normal,
                 cull_distance: kind.cull_distance,
+                sway: kind.sway,
             })
             .collect();
         let rebuild = state.kinds != kinds;

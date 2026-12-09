@@ -145,7 +145,11 @@ simulated ping without visible rubberbanding.
   - the test map: 1673 mb of graphics memory before, 1353 mb after, loaded in 304 ms instead of 451
   - left as they are: pictures whose edges are no multiple of four, those with 16 bits, those a model uses as color and as data at once, and models of text (`.gltf`)
   - the terrain mixes the textures of its layers itself at load, those stay rgba; no ktx2, the own format carries its levels and falls back
-- [ ] wind, grass and vegetation shaders for scatter
+- [x] wind for scatter: a map has a wind (heading, strength, gusts, under "Wind" in its settings), a kind of scatter a `sway`; what has one bends from its foot to its top in the vertex shader (`wind.rs`, `wind.wesl`), its shadow with it. Grass is a kind with a high sway
+  - only up to 90 m from the camera, fading out from 54 m; nearer than that what sways is not merged into one mesh, so a windy kind costs its draw calls there
+  - a kind that is spawned as a whole scene (animated, with lights) stays stiff, so do merged and impostor levels
+  - seen in a window of the bench on the stress world: the trees move between two pictures, boulders and ground do not. The editor shows it only while something moves, its clock rests otherwise
+  - open: no grass that grows by itself on a layer, a kind has to be scattered; not measured with the bench suite yet
 
 Accepted when the bench suite shows no regression against the baseline and
 graphics memory drops through compression.

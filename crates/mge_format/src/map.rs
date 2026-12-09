@@ -30,6 +30,31 @@ pub struct MapSettings {
     /// What the cameras showing the map do to the picture.
     #[serde(default)]
     pub look: LookDef,
+    /// Moves the scattered objects that sway.
+    #[serde(default)]
+    pub wind: WindDef,
+}
+
+/// The wind of a map.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindDef {
+    /// Where it blows to, in degrees around the up axis: 0 is along -z, 90 along -x.
+    pub heading: f32,
+    /// 0 is calm, 1 a fresh breeze, more a storm.
+    pub strength: f32,
+    /// How much it comes and goes, 0 blows evenly.
+    pub gusts: f32,
+}
+
+impl Default for WindDef {
+    fn default() -> Self {
+        Self {
+            heading: 0.0,
+            strength: 1.0,
+            gusts: 0.5,
+        }
+    }
 }
 
 /// What a map asks of the cameras showing it, beyond what its sky asks.
@@ -167,6 +192,7 @@ impl Default for MapSettings {
             streaming: None,
             origin_distance: 0.0,
             look: LookDef::default(),
+            wind: WindDef::default(),
         }
     }
 }

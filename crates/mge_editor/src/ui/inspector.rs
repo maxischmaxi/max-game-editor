@@ -536,6 +536,7 @@ fn map_settings(ui: &mut egui::Ui, editor: &mut Editor) {
     });
     if editor.map().def.kind == MapKind::D3 {
         look(ui, &mut after.look);
+        wind(ui, &mut after.wind);
     }
     if after != before {
         editor.set_settings(after);
@@ -545,6 +546,38 @@ fn map_settings(ui: &mut egui::Ui, editor: &mut Editor) {
         super::water::sea(ui, editor);
         super::nav::settings(ui, editor);
     }
+}
+
+/// The wind that moves what is scattered over the terrain.
+fn wind(ui: &mut egui::Ui, wind: &mut mge_format::WindDef) {
+    ui.heading("Wind");
+    grid(ui, "wind", |ui| {
+        row_hint(
+            ui,
+            "heading",
+            "Where the wind blows to, in degrees: 0 is north, 90 west.",
+            |ui| {
+                fill(
+                    ui,
+                    DragValue::new(&mut wind.heading)
+                        .speed(1.0)
+                        .range(-360.0..=360.0)
+                        .suffix("°"),
+                );
+            },
+        );
+        row_hint(
+            ui,
+            "strength",
+            "0 is calm, 1 a fresh breeze. Moves the scattered objects that have a sway.",
+            |ui| {
+                ui.add(theme::Slider::new(&mut wind.strength, 0.0..=4.0));
+            },
+        );
+        row_hint(ui, "gusts", "How much the wind comes and goes.", |ui| {
+            ui.add(theme::Slider::new(&mut wind.gusts, 0.0..=2.0));
+        });
+    });
 }
 
 /// What the map asks of the cameras showing it.

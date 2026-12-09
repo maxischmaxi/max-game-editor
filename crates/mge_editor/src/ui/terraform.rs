@@ -556,6 +556,13 @@ fn kind_ui(
             ui.add(theme::Slider::new(&mut kind.align_to_normal, 0.0..=1.0))
                 .on_hover_text("0 stands upright, 1 leans with the ground");
         });
+        row(ui, "sway", |ui| {
+            ui.add(theme::Slider::new(&mut kind.sway, 0.0..=3.0))
+                .on_hover_text(
+                    "How much the wind of the map moves it: 0 is stiff, 1 a tree, more is grass. \
+                     Only what is near sways.",
+                );
+        });
         row(ui, "visible up to", |ui| {
             fill(
                 ui,
