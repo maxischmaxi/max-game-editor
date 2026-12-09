@@ -469,3 +469,29 @@ fn the_magazine_is_counted_like_the_server_counts_it() {
     let stats = stats(&one);
     assert!((1..=2).contains(&stats.rounds), "{stats:?}");
 }
+
+#[test]
+fn a_small_correction_is_worked_off_over_a_few_frames() {
+    let mut server = server();
+    let mut one = client(&mut server, 1, 100);
+    let there = character(&mut server, Some(1), Vec3::ZERO);
+    run(&mut server, &mut [&mut one], 90);
+    let here = spawned(&one, 1);
+
+    // the server moves it a little, a slip the client could not know of
+    let to = place(&server, there) + Vec3::Z * 0.6;
+    CharacterController::teleport(&mut server.world_mut().commands(), there, to);
+    server.world_mut().flush();
+    let mut widest = 0.0_f32;
+    let mut last = place(&one, here);
+    for _ in 0..60 {
+        run(&mut server, &mut [&mut one], 1);
+        let now = place(&one, here);
+        widest = widest.max(now.distance(last));
+        last = now;
+    }
+    assert_eq!(stats(&one).corrections, 1, "{:?}", stats(&one));
+    assert!(widest < 0.2, "it jumped {widest} in a frame");
+    let (ours, theirs) = (place(&one, here), place(&server, there));
+    assert!(ours.distance(theirs) < 0.01, "{ours} and {theirs}");
+}

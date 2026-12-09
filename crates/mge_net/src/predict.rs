@@ -24,6 +24,7 @@ use std::collections::VecDeque;
 
 use bevy::prelude::*;
 use mge_runtime::combat::{DamageElsewhere, Loadout, Rewind, WeaponIntent, WeaponState};
+use avian3d::interpolation::{NoTranslationEasing, TransformEasingSystems};
 use avian3d::prelude::{AngularVelocity, LinearVelocity};
 use mge_runtime::controller::{
     Carry, CharacterController, CharacterSim, CharacterSnapshot, CharacterState, CharacterTick,
@@ -51,6 +52,11 @@ const CREDIT: u32 = 8;
 const TOLERANCE: f32 = 0.02;
 /// Steps a client remembers, 4 seconds.
 const TRAIL: usize = 256;
+/// Seconds in which most of a correction is worked off on the screen.
+const EASE: f32 = 0.1;
+/// A correction further than this is shown at once, it is no slip then.
+const SNAP: f32 = 2.0;
+
 /// How far from its body a client may say it shoots from.
 const ARM: f32 = 4.0;
 /// Seconds a client may say it saw the others ago: enough for a slow
@@ -251,6 +257,16 @@ pub struct Prediction {
     pub rounds: u32,
 }
 
+/// Where the own character is shown: between its last two steps, and off by
+/// what a correction moved it, which melts away.
+#[derive(Component, Debug, Default)]
+pub(crate) struct Shown {
+    from: Vec3,
+    to: Vec3,
+    off: Vec3,
+    ready: bool,
+}
+
 /// What a client did since the server last answered.
 #[derive(Component, Debug, Default)]
 pub(crate) struct Trail {
@@ -409,6 +425,14 @@ pub(crate) fn plugin(app: &mut App) {
                 .before(CharacterTick),
         )
         .add_systems(
+            RunFixedMainLoop,
+            (
+                unshow.in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
+                show.in_set(TransformEasingSystems::Ease),
+            )
+                .run_if(client),
+        )
+        .add_systems(
             FixedPostUpdate,
             (
                 count_rounds.run_if(server),
@@ -503,6 +527,28 @@ fn correct_rounds(
             later.rounds = None;
         }
         stats.rounds += 1;
+    }
+}
+
+/// Client: the own character between its last two steps, the rest of a
+/// correction on top. After the fixed steps of a frame, like the easing of
+/// the physics.
+fn show(time: Res<Time<Fixed>>, mut own: Query<(&Shown, &mut Transform), With<Predicted>>) {
+    let between = time.overstep_fraction();
+    for (shown, mut transform) in &mut own {
+        if shown.ready {
+            transform.translation = shown.from.lerp(shown.to, between) + shown.off;
+        }
+    }
+}
+
+/// Client: the fixed steps start from where the character is, not from where
+/// it was shown.
+fn unshow(mut own: Query<(&Shown, &mut Transform), With<Predicted>>) {
+    for (shown, mut transform) in &mut own {
+        if shown.ready && transform.translation != shown.to {
+            transform.translation = shown.to;
+        }
     }
 }
 
@@ -756,7 +802,7 @@ fn adopt(
     led: Query<(Entity, &NetOwner), (With<Led>, Changed<NetOwner>)>,
     mut commands: Commands,
 ) {
-    let own = || (Puppet, Predicted, Trail::default());
+    let own = || (Puppet, Predicted, Trail::default(), Shown::default(), NoTranslationEasing);
     for (entity, owner) in &fresh {
         if owner.is_some_and(|owner| owner.0 == client.id()) {
             commands.entity(entity).insert(own());
@@ -796,6 +842,7 @@ type Own<'a> = (
     &'a mut MoveIntent,
     Option<&'a WeaponIntent>,
     &'a CharacterController,
+    &'a mut Shown,
 );
 
 /// The client steps its own character and puts right what the server saw
@@ -819,10 +866,15 @@ fn predict(
     let others: Vec<(Vec3, CharacterControllerDef)> = (shown.iter())
         .filter_map(|(other, controller)| Some((sim.snapshot(other)?.position, controller.def)))
         .collect();
-    for (entity, sync, mut trail, mut walk, weapon, controller) in &mut own {
-        if sim.snapshot(entity).is_none() {
+    for (entity, sync, mut trail, mut walk, weapon, controller, mut shown) in &mut own {
+        let Some(start) = sim.snapshot(entity) else {
             continue;
+        };
+        if !shown.ready {
+            shown.ready = true;
+            shown.to = start.position;
         }
+        shown.off *= (-dt / EASE).exp();
         let me = controller.def;
         if trail.seen != Some(*sync) {
             trail.seen = Some(*sync);
@@ -843,6 +895,7 @@ fn predict(
             let known = known.map(|step| step.after);
             let error = known.map_or(f32::INFINITY, |after| after.distance(&said));
             if error > TOLERANCE {
+                let wrong = sim.snapshot(entity).map(|now| now.position);
                 sim.restore(entity, &said);
                 for step in &mut trail.steps {
                     if step.number > sync.input {
@@ -862,6 +915,14 @@ fn predict(
                     }
                     step.after = sim.snapshot(entity).unwrap_or(step.after);
                 }
+                // the screen goes there over a few frames
+                let right = sim.snapshot(entity).map(|now| now.position);
+                if let (Some(wrong), Some(right)) = (wrong, right) {
+                    shown.off += wrong - right;
+                    if shown.off.length() > SNAP {
+                        shown.off = Vec3::ZERO;
+                    }
+                }
                 // before the first answer there is nothing to be wrong about
                 if known.is_some() {
                     stats.corrections += 1;
@@ -878,6 +939,7 @@ fn predict(
         if walk.jump {
             walk.jump = false;
         }
+        let before_step = sim.snapshot(entity).map_or(start.position, |now| now.position);
         // the floor it stood on, from where it was shown to where it is now
         let last = trail.steps.back().and_then(|step| step.floor);
         let carried = last.and_then(|(floor, from)| {
@@ -898,6 +960,8 @@ fn predict(
         let Some(after) = sim.snapshot(entity) else {
             continue;
         };
+        shown.from = before_step;
+        shown.to = after.position;
         trail.steps.push_back(Step {
             number,
             input,
