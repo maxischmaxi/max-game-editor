@@ -260,7 +260,7 @@ fn join(world: &mut World, server: &mut NetServer, client: u64) {
     for (id, prefab) in spawned {
         send(Down::Spawn { id, prefab });
     }
-    for state in sent.since(0, usize::MAX) {
+    for state in sent.joining(usize::MAX) {
         send(Down::State(state));
     }
     server.peers.insert(

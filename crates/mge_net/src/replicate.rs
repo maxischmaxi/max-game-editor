@@ -32,6 +32,9 @@ pub(crate) struct Sent {
     pub values: HashMap<(NetId, u16), (u32, Vec<u8>)>,
     /// Components that were taken off an entity that is still there.
     pub removed: Vec<(NetId, u16)>,
+    /// What the values of placed entities were when their map was spawned:
+    /// a client that spawns the same map has them already.
+    pub placed: HashMap<(NetId, u16), Vec<u8>>,
 }
 
 /// What a client holds of the state of the server.
@@ -128,7 +131,15 @@ where
         apply,
         remove,
     });
-    app.add_systems(
+    app.add_observer(
+        move |add: On<Add<NetId>>, placed: Query<(&NetId, &C)>, mut sent: ResMut<Sent>| {
+            // what the map gave it the moment it was named, a client has that too
+            if let Ok((id @ NetId::Placed { .. }, value)) = placed.get(add.entity) {
+                sent.placed.insert((*id, kind), encode(value));
+            }
+        },
+    )
+    .add_systems(
         PostUpdate,
         collect::<C>(kind)
             .in_set(NetSet::Collect)
@@ -189,10 +200,22 @@ where
 impl Sent {
     /// Everything that changed after a tick, in messages that fit a packet each.
     pub fn since(&self, after: u32, size: usize) -> Vec<State> {
+        self.parts(size, |_, tick, _| tick > after)
+    }
+
+    /// What a client that joins needs: all but the values of placed entities
+    /// that are still as their map gave them.
+    pub fn joining(&self, size: usize) -> Vec<State> {
+        self.parts(size, |key, _, value| {
+            self.placed.get(key).is_none_or(|placed| placed != value)
+        })
+    }
+
+    fn parts(&self, size: usize, wanted: impl Fn(&(NetId, u16), u32, &[u8]) -> bool) -> Vec<State> {
         let mut parts: Vec<Vec<Value>> = vec![Vec::new()];
         let mut bytes = 0;
         for ((id, kind), (tick, value)) in &self.values {
-            if *tick <= after {
+            if !wanted(&(*id, *kind), *tick, value) {
                 continue;
             }
             // the id and the lengths come on top
@@ -281,5 +304,35 @@ pub(crate) fn settle(world: &mut World) {
                 apply(world, entity, &bytes);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod join_tests {
+    use super::*;
+
+    #[test]
+    fn a_join_leaves_out_what_the_map_gives_anyway() {
+        let lamp = NetId::placed("level", 1);
+        let crate_ = NetId::placed("level", 2);
+        let made = NetId::Spawned(1);
+        let mut sent = Sent {
+            tick: 9,
+            ..default()
+        };
+        for (id, value) in [(lamp, 1u8), (crate_, 2), (made, 3)] {
+            sent.values.insert((id, 0), (1, vec![value]));
+        }
+        sent.placed.insert((lamp, 0), vec![1]);
+        sent.placed.insert((crate_, 0), vec![7]);
+        let values: Vec<NetId> = (sent.joining(usize::MAX).into_iter())
+            .flat_map(|state| state.values)
+            .map(|value| value.id)
+            .collect();
+        // the lamp is as the map put it, the crate moved, the rest is new
+        assert!(!values.contains(&lamp), "{values:?}");
+        assert!(values.contains(&crate_) && values.contains(&made), "{values:?}");
+        // after a join everything that changed still goes out
+        assert_eq!(sent.since(0, usize::MAX)[0].values.len(), 3);
     }
 }
