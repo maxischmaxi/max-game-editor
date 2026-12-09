@@ -13,14 +13,21 @@
 //! the others and is then pushed out of them where its owner saw them. The
 //! server does the same with the places it had at that moment, so the
 //! prediction holds when players walk into each other.
+//!
+//! Who stands on something that moves and has a [`NetId`] is predicted where
+//! it stands on it: the client sees the floor a little in the past, so it
+//! carries its player along with the floor it shows, and the server says
+//! where on the floor the player is. Both agree as long as the floor keeps
+//! its speed.
 
 use std::collections::VecDeque;
 
 use bevy::prelude::*;
 use mge_runtime::combat::{DamageElsewhere, Rewind, WeaponIntent};
+use avian3d::prelude::{AngularVelocity, LinearVelocity};
 use mge_runtime::controller::{
-    CharacterController, CharacterSim, CharacterSnapshot, CharacterState, CharacterTick, Led,
-    MoveIntent, Puppet, has_physics,
+    Carry, CharacterController, CharacterSim, CharacterSnapshot, CharacterState, CharacterTick,
+    Led, MoveIntent, Puppet, has_physics,
 };
 use mge_runtime::format::CharacterControllerDef;
 use serde::{Deserialize, Serialize};
@@ -28,7 +35,8 @@ use serde::{Deserialize, Serialize};
 use crate::messages::{Delivery, FromClient, NetMessageExt, ToServer};
 use crate::replicate::ReplicateExt;
 use crate::{
-    Clock, HOST, NetClient, NetConfig, NetOwner, NetServer, NetSet, NetTick, NetView, Predicted,
+    Clock, HOST, NetClient, NetConfig, NetEntities, NetId, NetOwner, NetServer, NetSet, NetTick,
+    NetView, Predicted,
 };
 
 /// Inputs sent again with every new one, a lost packet costs nothing then.
@@ -62,6 +70,67 @@ pub struct CharacterSync {
     /// The number of the last input that is in the state, 0 for none.
     pub input: u32,
     pub state: CharacterSnapshot,
+    /// What it stands on when that has a [`NetId`], and where on it.
+    pub ground: Option<Footing>,
+}
+
+/// Where on a floor of the network a character stands.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Footing {
+    pub floor: NetId,
+    /// The feet, in the space of the floor.
+    pub at: Vec3,
+    /// The turn about up against the floor's.
+    pub yaw: f32,
+}
+
+/// Where a floor is and how it is turned.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Pose {
+    at: Vec3,
+    turn: Quat,
+}
+
+impl Pose {
+    fn inside(&self, world: Vec3) -> Vec3 {
+        self.turn.inverse() * (world - self.at)
+    }
+
+    fn outside(&self, local: Vec3) -> Vec3 {
+        self.at + self.turn * local
+    }
+
+    fn yaw(&self) -> f32 {
+        self.turn.to_euler(EulerRot::YXZ).0
+    }
+
+    /// Where the snapshot is on this floor.
+    fn footing(&self, floor: NetId, state: &CharacterSnapshot) -> Footing {
+        Footing {
+            floor,
+            at: self.inside(state.position),
+            yaw: state.yaw - self.yaw(),
+        }
+    }
+
+    /// The snapshot put where the footing says on this floor.
+    fn place(&self, footing: &Footing, mut state: CharacterSnapshot) -> CharacterSnapshot {
+        state.position = self.outside(footing.at);
+        state.yaw = footing.yaw + self.yaw();
+        state
+    }
+
+    /// What going from `self` to `now` does to feet at `feet` in `dt`.
+    fn carry(&self, now: &Pose, feet: Vec3, dt: f32) -> Carry {
+        let moved = now.outside(self.inside(feet));
+        let turned = (now.yaw() - self.yaw() + std::f32::consts::PI)
+            .rem_euclid(std::f32::consts::TAU)
+            - std::f32::consts::PI;
+        Carry {
+            velocity: (moved - feet) / dt,
+            turn: turned / dt,
+        }
+    }
 }
 
 /// One fixed step of what a player wants.
@@ -166,6 +235,10 @@ struct Step {
     number: u32,
     input: CharacterInput,
     after: CharacterSnapshot,
+    /// The floor of the network it stood on after the step, where it was shown.
+    floor: Option<(Entity, Pose)>,
+    /// How the floor it stood on moved in the step, from where to where.
+    carried: Option<(Pose, Pose)>,
     /// Where the others were shown in this step.
     others: Vec<(Vec3, CharacterControllerDef)>,
 }
@@ -196,6 +269,13 @@ pub fn apart(
     Some(away * (least - distance))
 }
 
+/// The floor of the network under a character and where the physics has it.
+fn floor_of(sim: &CharacterSim, ids: &Query<&NetId>, entity: Entity) -> Option<(Entity, Pose)> {
+    let floor = sim.ground(entity).filter(|floor| ids.contains(*floor))?;
+    let (at, turn) = sim.pose(floor)?;
+    Some((floor, Pose { at, turn }))
+}
+
 /// One step of a character among others, which it goes through and is then
 /// pushed out of.
 fn step_among(
@@ -208,7 +288,27 @@ fn step_among(
     ignore: &[Entity],
     others: &[(Vec3, CharacterControllerDef)],
 ) {
-    sim.step_among(entity, intent, dt, quiet, ignore);
+    step_on(sim, entity, me, intent, dt, quiet, ignore, others, None);
+}
+
+/// [`step_among`] where what the floor does to the feet is given.
+#[allow(clippy::too_many_arguments)]
+fn step_on(
+    sim: &mut CharacterSim,
+    entity: Entity,
+    me: &CharacterControllerDef,
+    intent: MoveIntent,
+    dt: f32,
+    quiet: bool,
+    ignore: &[Entity],
+    others: &[(Vec3, CharacterControllerDef)],
+    carried: Option<(Pose, Pose)>,
+) {
+    let carry = carried.and_then(|(from, to)| {
+        let feet = sim.snapshot(entity)?.position;
+        Some(from.carry(&to, feet, dt))
+    });
+    sim.step_carried(entity, intent, dt, quiet, ignore, carry);
     for (there, other) in others {
         let Some(at) = sim.snapshot(entity).map(|now| now.position) else {
             return;
@@ -350,6 +450,8 @@ fn drive(
     past: Res<Past>,
     mut sim: CharacterSim,
     mut characters: Query<Driven, With<NetCharacter>>,
+    ids: Query<&NetId>,
+    speeds: Query<(&LinearVelocity, &AngularVelocity)>,
 ) {
     let dt = time.delta_secs();
     let mut shooters = Vec::new();
@@ -458,9 +560,20 @@ fn drive(
                 }
             }
         }
+        let state = sim.snapshot(entity).unwrap_or(before);
+        // on a floor where it is after the physics moved the floor too
+        let ground = floor_of(&sim, &ids, entity).and_then(|(floor, pose)| {
+            let (linear, angular) = speeds.get(floor).ok()?;
+            let next = Pose {
+                at: pose.at + linear.0 * dt,
+                turn: Quat::from_scaled_axis(angular.0 * dt) * pose.turn,
+            };
+            Some(next.footing(*ids.get(floor).ok()?, &state))
+        });
         let next = CharacterSync {
             input: inbox.applied,
-            state: sim.snapshot(entity).unwrap_or(before),
+            state,
+            ground,
         };
         if *sync != next {
             *sync = next;
@@ -568,6 +681,8 @@ fn predict(
     mut sim: CharacterSim,
     mut own: Query<Own, With<Predicted>>,
     shown: Query<(Entity, &CharacterController), (With<CharacterSync>, Without<Predicted>)>,
+    ids: Query<&NetId>,
+    entities: Res<NetEntities>,
     mut stats: ResMut<Prediction>,
     mut out: MessageWriter<ToServer<InputPacket>>,
 ) {
@@ -590,15 +705,35 @@ fn predict(
                 trail.steps.pop_front();
             }
             let known = (trail.steps.front()).filter(|step| step.number == sync.input);
+            // on the same floor the server is believed where on it, the floor
+            // is where it was shown then
+            let said = match (sync.ground, known.and_then(|step| step.floor)) {
+                (Some(footing), Some((floor, pose)))
+                    if entities.get(footing.floor) == Some(floor) =>
+                {
+                    pose.place(&footing, sync.state)
+                }
+                _ => sync.state,
+            };
             let known = known.map(|step| step.after);
-            let error = known.map_or(f32::INFINITY, |after| after.distance(&sync.state));
+            let error = known.map_or(f32::INFINITY, |after| after.distance(&said));
             if error > TOLERANCE {
-                sim.restore(entity, &sync.state);
+                sim.restore(entity, &said);
                 for step in &mut trail.steps {
                     if step.number > sync.input {
                         let intent = step.input.walk();
                         let around = &step.others;
-                        step_among(&mut sim, entity, &me, intent, dt, true, &colliders, around);
+                        step_on(
+                            &mut sim,
+                            entity,
+                            &me,
+                            intent,
+                            dt,
+                            true,
+                            &colliders,
+                            around,
+                            step.carried,
+                        );
                     }
                     step.after = sim.snapshot(entity).unwrap_or(step.after);
                 }
@@ -618,7 +753,13 @@ fn predict(
         if walk.jump {
             walk.jump = false;
         }
-        step_among(
+        // the floor it stood on, from where it was shown to where it is now
+        let last = trail.steps.back().and_then(|step| step.floor);
+        let carried = last.and_then(|(floor, from)| {
+            let now = floor_of(&sim, &ids, entity).filter(|(now, _)| *now == floor)?;
+            Some((from, now.1))
+        });
+        step_on(
             &mut sim,
             entity,
             &me,
@@ -627,6 +768,7 @@ fn predict(
             false,
             &colliders,
             &others,
+            carried,
         );
         let Some(after) = sim.snapshot(entity) else {
             continue;
@@ -635,6 +777,8 @@ fn predict(
             number,
             input,
             after,
+            floor: floor_of(&sim, &ids, entity),
+            carried,
             others: others.clone(),
         });
         if trail.steps.len() > TRAIL {

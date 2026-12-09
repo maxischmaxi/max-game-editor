@@ -9,7 +9,7 @@ default = ["udp"]
 # sockets; without it only links inside one process exist, as on a page
 udp = ["dep:renet_netcode"]
 # characters a client moves ahead of the server, see the `predict` module
-avian3d = ["mge_runtime/avian3d"]
+avian3d = ["mge_runtime/avian3d", "dep:avian3d"]
 
 [dependencies]
 mge_format.workspace = true
@@ -22,6 +22,7 @@ bevy = { workspace = true, features = ["std", "bevy_log", "serialize"] }
 # channels, resending and splitting of large messages
 renet = "2.0.1"
 renet_netcode = { version = "2.0.1", optional = true }
+avian3d = { workspace = true, optional = true }
 
 [dev-dependencies]
 avian3d.workspace = true

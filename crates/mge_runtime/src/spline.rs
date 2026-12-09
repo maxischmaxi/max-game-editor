@@ -12,8 +12,10 @@
 //! }
 //! ```
 //!
-//! A follower sets its transform every frame. That suits a kinematic
-//! body, a dynamic one fights it.
+//! A follower sets its transform every frame, a dynamic body fights that.
+//! A kinematic body without a parent is given velocities instead, which
+//! bring it where the path is a frame later: the physics moves it, and what
+//! stands on it is carried along.
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -430,9 +432,11 @@ fn follow(
     paths: Query<(&Path, &GlobalTransform)>,
     parents: Query<&GlobalTransform>,
     mut followers: Query<(Entity, &mut PathFollower, &mut Transform, Option<&ChildOf>)>,
+    #[cfg(feature = "avian3d")] mut driven: Query<Driven>,
     mut commands: Commands,
 ) {
     for (entity, mut follower, mut transform, parent) in &mut followers {
+        let jumped = !follower.placed;
         let Ok((path, place)) = paths.get(follower.path) else {
             continue;
         };
@@ -507,6 +511,15 @@ fn follow(
             }
             None => (world, turned),
         };
+        #[cfg(feature = "avian3d")]
+        if parent.is_none()
+            && running.0
+            && !jumped
+            && let Ok(body) = driven.get_mut(entity)
+            && drive(body, translation, rotation, time.delta_secs())
+        {
+            continue;
+        }
         if transform.translation != translation {
             transform.translation = translation;
         }
@@ -516,6 +529,51 @@ fn follow(
             transform.rotation = rotation;
         }
     }
+}
+
+#[cfg(feature = "avian3d")]
+type Driven<'a> = (
+    &'a avian3d::prelude::RigidBody,
+    &'a avian3d::prelude::Position,
+    &'a avian3d::prelude::Rotation,
+    &'a mut avian3d::prelude::LinearVelocity,
+    &'a mut avian3d::prelude::AngularVelocity,
+);
+
+/// Gives a kinematic body the velocities that bring it to a pose in `dt`.
+/// False for any other body, its transform is set then.
+#[cfg(feature = "avian3d")]
+fn drive(
+    (body, place, turn, mut linear, mut angular): (
+        &avian3d::prelude::RigidBody,
+        &avian3d::prelude::Position,
+        &avian3d::prelude::Rotation,
+        Mut<avian3d::prelude::LinearVelocity>,
+        Mut<avian3d::prelude::AngularVelocity>,
+    ),
+    to: Vec3,
+    rotation: Option<Quat>,
+    dt: f32,
+) -> bool {
+    if !body.is_kinematic() || dt <= 0.0 {
+        return false;
+    }
+    let speed = (to - place.0) / dt;
+    if linear.0 != speed {
+        linear.0 = speed;
+    }
+    let spin = rotation.map_or(Vec3::ZERO, |rotation| {
+        let mut change = rotation * turn.0.inverse();
+        // the short way round
+        if change.w < 0.0 {
+            change = -change;
+        }
+        change.to_scaled_axis() / dt
+    });
+    if angular.0 != spin {
+        angular.0 = spin;
+    }
+    true
 }
 
 #[cfg(test)]

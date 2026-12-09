@@ -22,6 +22,11 @@ fn body() -> impl Bundle {
     )
 }
 
+/// A floor that moves, on the server and on a client.
+fn platform() -> impl Bundle {
+    (RigidBody::Kinematic, Collider::cuboid(6.0, 1.0, 6.0))
+}
+
 fn app() -> App {
     let mut app = App::new();
     app.add_plugins((
@@ -50,10 +55,17 @@ fn app() -> App {
     .replicate::<Health>()
     // what a prefab does in a game: a client builds the body itself
     .add_observer(
-        |add: On<Add<NetSpawn>>, server: Option<Res<NetServer>>, mut commands: Commands| {
-            if server.is_none() {
-                commands.entity(add.entity).insert(body());
+        |add: On<Add<NetSpawn>>,
+         spawns: Query<&NetSpawn>,
+         server: Option<Res<NetServer>>,
+         mut commands: Commands| {
+            if server.is_some() {
+                return;
             }
+            match spawns.get(add.entity).map(|spawn| spawn.prefab.as_str()) {
+                Ok("platform") => commands.entity(add.entity).insert(platform()),
+                _ => commands.entity(add.entity).insert(body()),
+            };
         },
     );
     app.world_mut().spawn((
@@ -368,4 +380,45 @@ fn who_is_deep_inside_another_comes_out_no_faster_than_it_runs() {
     assert!(widest <= most + 1e-3, "a step of {widest}, at most {most}");
     let apart = place(&server, a).distance(place(&server, b));
     assert!(apart > def.radius * 2.0 - 0.05, "still inside: {apart}");
+}
+
+#[test]
+fn a_platform_carries_who_stands_on_it_without_corrections() {
+    let mut server = server();
+    let mut one = client(&mut server, 1, 150);
+    let floor = server
+        .world_mut()
+        .spawn((
+            NetSpawn::new("platform"),
+            platform(),
+            Transform::from_xyz(0.0, 2.0, 0.0),
+        ))
+        .id();
+    let there = character(&mut server, Some(1), Vec3::new(1.0, 2.6, 0.0));
+    run(&mut server, &mut [&mut one], 90);
+    let mut predicted = one.world_mut().query_filtered::<Entity, With<Predicted>>();
+    let here = predicted.single(one.world()).expect("the own character");
+
+    // it moves, then turns back, and the player walks on it
+    let speed = Vec3::new(2.0, 0.0, 1.0);
+    for (velocity, frames, direction) in [
+        (speed, 120, Vec3::ZERO),
+        (speed, 20, Vec3::Z),
+        (-speed, 25, Vec3::NEG_X),
+        (-speed, 60, Vec3::ZERO),
+        (Vec3::ZERO, 90, Vec3::ZERO),
+    ] {
+        server
+            .world_mut()
+            .entity_mut(floor)
+            .insert(LinearVelocity(velocity));
+        walk(&mut one, here, direction);
+        run(&mut server, &mut [&mut one], frames);
+    }
+    let (ours, theirs) = (place(&one, here), place(&server, there));
+    let on = place(&server, floor);
+    assert!(theirs.y > on.y + 0.4, "it fell off: {theirs}, the floor at {on}");
+    assert!(ours.distance(theirs) < 0.01, "{ours} and {theirs}");
+    let stats = stats(&one);
+    assert!(stats.corrections <= 2, "{stats:?}");
 }

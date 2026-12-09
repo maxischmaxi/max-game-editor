@@ -573,3 +573,40 @@ fn a_puppet_moves_only_when_stepped_and_a_replay_ends_where_the_steps_did() {
     }
     assert_eq!(place(&app, body), end.position);
 }
+
+#[test]
+fn it_rides_a_platform_that_follows_a_path() {
+    let mut app = app();
+    app.insert_resource(PathsRunning(false));
+    let def = PathDef {
+        points: vec![Vec3::new(0.0, -0.5, 0.0), Vec3::new(8.0, -0.5, 0.0)],
+        curve: PathCurve::Straight,
+        ..default()
+    };
+    let path = app.world_mut().spawn((Path::new(def), Transform::IDENTITY)).id();
+    let follow = PathFollowerDef {
+        speed: 2.0,
+        ..default()
+    };
+    let platform = app
+        .world_mut()
+        .spawn((
+            RigidBody::Kinematic,
+            Collider::cuboid(6.0, 1.0, 6.0),
+            Transform::from_xyz(0.0, -0.5, 0.0),
+            PathFollower::new(path, follow),
+        ))
+        .id();
+    let hero = character(&mut app, Vec3::new(1.0, 0.2, 0.0));
+    run(&mut app, 0.5);
+    app.insert_resource(PathsRunning(true));
+    run(&mut app, 2.0);
+    let ground = app.world().get::<Transform>(platform).unwrap().translation;
+    assert!(ground.x > 3.0, "the platform is at {ground}");
+    let at = place(&app, hero);
+    assert!(
+        (at.x - ground.x - 1.0).abs() < 0.15,
+        "it is at {at}, the platform at {ground}"
+    );
+    assert!(state(&app, hero).grounded);
+}

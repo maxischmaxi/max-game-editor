@@ -168,6 +168,14 @@ impl CharacterSnapshot {
     }
 }
 
+/// What the ground does to the feet standing on it in a step: metres a
+/// second and the turn about up in radians a second.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Carry {
+    pub velocity: Vec3,
+    pub turn: f32,
+}
+
 /// Throws the body: the velocity is added once, then this is removed.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct Fling(pub Vec3);
@@ -501,6 +509,7 @@ mod physics {
                 &'static AngularVelocity,
             ),
         >,
+        poses: Query<'w, 's, (&'static Position, &'static Rotation)>,
         pushes: ResMut<'w, Pushes>,
         commands: Commands<'w, 's>,
     }
@@ -632,12 +641,41 @@ mod physics {
             quiet: bool,
             ignore: &[Entity],
         ) -> bool {
+            self.step_carried(entity, intent, dt, quiet, ignore, None)
+        }
+
+        /// The body the feet stand on, none in the air.
+        pub fn ground(&self, entity: Entity) -> Option<Entity> {
+            let (_, state, ..) = self.bodies.get(entity).ok()?;
+            let ground = state.ground_entity.filter(|_| state.grounded)?;
+            Some(self.holders.get(ground).map_or(ground, |holder| holder.body))
+        }
+
+        /// Where the physics has a body and how it is turned.
+        pub fn pose(&self, body: Entity) -> Option<(Vec3, Quat)> {
+            let (place, rotation) = self.poses.get(body).ok()?;
+            Some((place.0, rotation.0))
+        }
+
+        /// [`step_among`](Self::step_among) where what the ground does to
+        /// the feet is given, not read from its velocities: for who sees the
+        /// ground somewhere else than the physics does, see `mge_net`.
+        pub fn step_carried(
+            &mut self,
+            entity: Entity,
+            intent: MoveIntent,
+            dt: f32,
+            quiet: bool,
+            ignore: &[Entity],
+            carry: Option<Carry>,
+        ) -> bool {
             let Self {
                 gravity,
                 slide,
                 bodies,
                 holders,
                 platforms,
+                poses: _,
                 pushes,
                 commands,
             } = self;
@@ -669,7 +707,10 @@ mod physics {
 
             // what the ground under the feet does
             let mut carried = Vec3::ZERO;
-            if grounded && let Some(ground) = state.ground_entity {
+            if grounded && let Some(carry) = carry {
+                carried = carry.velocity;
+                motion.yaw += carry.turn * dt;
+            } else if grounded && let Some(ground) = state.ground_entity {
                 let ground = holders.get(ground).map_or(ground, |holder| holder.body);
                 if let Ok((place, linear, angular)) = platforms.get(ground) {
                     let feet = transform.translation;
