@@ -427,7 +427,7 @@ impl Drawing<'_, '_> {
                 && let (Some(buffers), Some(materials)) =
                     (self.buffers.as_mut(), self.buffer_materials.as_mut())
             {
-                let on_gpu = def.simulation == Simulation::Gpu && self.compute.0;
+                let on_gpu = def.simulation == Simulation::Gpu && self.compute.0 && def.limit() > 0;
                 // as large as the emitter can get, so it is never moved
                 let quads = match on_gpu {
                     true => def.limit(),

@@ -91,7 +91,7 @@ pub(crate) fn particle_buffer(
     limit: usize,
     buffers: &mut Assets<ShaderBuffer>,
 ) -> Handle<ShaderBuffer> {
-    let mut buffer = ShaderBuffer::with_size(limit as u64 * PARTICLE_SIZE, default());
+    let mut buffer = ShaderBuffer::with_size(limit.max(1) as u64 * PARTICLE_SIZE, default());
     buffer.label = "gpu particles".into();
     buffers.add(buffer)
 }

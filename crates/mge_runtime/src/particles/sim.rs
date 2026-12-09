@@ -258,6 +258,8 @@ impl EmitterState {
                 (back * (at - origin.translation), back * push)
             }
         };
+        // never more than there is room for, a huge count is no long loop
+        let count = count.min(def.cpu_limit().saturating_sub(self.particles.len()));
         for _ in 0..count {
             // the shape starts them around the place, not around the emitter
             let start = match def.space {
@@ -442,6 +444,17 @@ mod tests {
             speed: FloatRange::fixed(0.0),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_huge_count_fills_only_the_room_there_is() {
+        let def = EmitterDef {
+            max_particles: 50,
+            ..steady()
+        };
+        let mut state = EmitterState::new(1);
+        state.emit_at(&def, &Origin::default(), Vec3::ZERO, Vec3::ZERO, usize::MAX);
+        assert_eq!(state.particles.len(), 50);
     }
 
     fn run(state: &mut EmitterState, def: &EmitterDef, seconds: f32, steps: usize) {
