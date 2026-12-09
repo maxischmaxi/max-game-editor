@@ -71,6 +71,8 @@ pub struct TerrainLook {
     /// Textures of every layer the arrays were built from.
     sources: Option<Vec<LayerImages>>,
     task: Option<(Vec<LayerImages>, Task<Arrays>)>,
+    /// The images being taken over a few frames, before the task starts.
+    gather: Option<Gather>,
     /// Metallic of every layer's texture, while the arrays are packed.
     packed: Option<Vec<f32>>,
     /// Layers whose metallic was zero when the arrays were built.
@@ -101,7 +103,17 @@ struct Pixels {
     height: u32,
 }
 
-impl Pixels {
+/// The bytes of the first level of an image as they are, made [`Pixels`]
+/// away from the frame.
+struct Raw {
+    data: Vec<u8>,
+    width: u32,
+    height: u32,
+    /// Bytes a channel has.
+    wide: usize,
+}
+
+impl Raw {
     fn of(image: &Image) -> Option<Self> {
         let descriptor = &image.texture_descriptor;
         // bytes a channel has, sixteen bits are what many normal maps come with
@@ -116,16 +128,98 @@ impl Pixels {
         if size.depth_or_array_layers != 1 || len == 0 || data.len() < len {
             return None;
         }
-        let data = match wide {
-            1 => data[..len].to_vec(),
-            // the high byte of every channel
-            _ => data[..len].chunks_exact(2).map(|channel| channel[1]).collect(),
-        };
         Some(Self {
-            data,
+            data: data[..len].to_vec(),
             width: size.width,
             height: size.height,
+            wide,
         })
+    }
+
+    fn pixels(self) -> Pixels {
+        let data = match self.wide {
+            1 => self.data,
+            // the high byte of every channel
+            _ => self.data.chunks_exact(2).map(|channel| channel[1]).collect(),
+        };
+        Pixels {
+            data,
+            width: self.width,
+            height: self.height,
+        }
+    }
+}
+
+impl Pixels {
+    #[cfg(test)]
+    fn of(image: &Image) -> Option<Self> {
+        Raw::of(image).map(Raw::pixels)
+    }
+}
+
+/// Milliseconds a frame may spend copying the images of a terrain.
+const GATHER_BUDGET_MS: f32 = 3.0;
+
+/// The images of the layers, copied a few a frame: a terrain with many big
+/// textures would otherwise stop one frame for all of them.
+struct Gather {
+    ids: Vec<LayerImages>,
+    handles: Vec<[Option<Handle<Image>>; 4]>,
+    inert: Vec<bool>,
+    done: Vec<RawLayer>,
+    /// The image of the layer at `done.len()` copied next.
+    part: usize,
+    current: [Option<Raw>; 4],
+}
+
+impl Gather {
+    /// Copies images until the budget is spent, true when all are there.
+    fn step(&mut self, images: &Assets<Image>) -> bool {
+        let start = std::time::Instant::now();
+        while self.done.len() < self.handles.len() {
+            let layer = self.done.len();
+            let handle = &self.handles[layer][self.part];
+            self.current[self.part] =
+                (handle.as_ref()).and_then(|handle| Raw::of(images.get(handle)?));
+            self.part += 1;
+            if self.part == 4 {
+                let [color, normal, metallic_roughness, occlusion] =
+                    std::mem::take(&mut self.current);
+                self.done.push(RawLayer {
+                    color,
+                    normal,
+                    metallic_roughness,
+                    occlusion,
+                    inert: self.inert[layer],
+                });
+                self.part = 0;
+            }
+            if start.elapsed().as_secs_f32() * 1000.0 > GATHER_BUDGET_MS {
+                break;
+            }
+        }
+        self.done.len() == self.handles.len()
+    }
+}
+
+/// What a layer is made of, as it is taken from the images.
+struct RawLayer {
+    color: Option<Raw>,
+    normal: Option<Raw>,
+    metallic_roughness: Option<Raw>,
+    occlusion: Option<Raw>,
+    inert: bool,
+}
+
+impl RawLayer {
+    fn source(self) -> LayerSource {
+        LayerSource {
+            color: self.color.map(Raw::pixels),
+            normal: self.normal.map(Raw::pixels),
+            metallic_roughness: self.metallic_roughness.map(Raw::pixels),
+            occlusion: self.occlusion.map(Raw::pixels),
+            inert: self.inert,
+        }
     }
 }
 
@@ -300,14 +394,14 @@ fn array_image(data: Vec<u8>, size: u32, layers: u32, format: TextureFormat) -> 
         TextureFormat::Rgba8UnormSrgb => crate::anisotropy(),
         _ => crate::data_anisotropy(),
     };
-    let mut image = Image::new_fill(
+    // the data is there already, filling it first would be a second copy
+    let mut image = Image::new_uninit(
         Extent3d {
             width: size,
             height: size,
             depth_or_array_layers: layers,
         },
         TextureDimension::D2,
-        &[0; 4],
         format,
         RenderAssetUsages::RENDER_WORLD,
     );
@@ -429,7 +523,7 @@ fn sync_look(
         if terrain.is_changed() || look.material.is_none() || changed.iter().any(uses) {
             look.stale = true;
         }
-        if look.stale && look.task.is_none() {
+        if look.stale && look.task.is_none() && look.gather.is_none() {
             let (params, handles) = describe(&terrain, &materials, &standards, &customs);
             let loading = |id: AssetId<Image>| {
                 images.get(id).is_none()
@@ -469,22 +563,6 @@ fn sync_look(
                         }
                     }
                     _ => {
-                        let pixels = |handle: &Option<Handle<Image>>| {
-                            Pixels::of(images.get(handle.as_ref()?)?)
-                        };
-                        let sources: Vec<LayerSource> = handles
-                            .iter()
-                            .zip(&inert)
-                            .map(
-                                |([color, normal, metallic_roughness, occlusion], inert)| LayerSource {
-                                    color: pixels(color),
-                                    normal: pixels(normal),
-                                    metallic_roughness: pixels(metallic_roughness),
-                                    occlusion: pixels(occlusion),
-                                    inert: *inert,
-                                },
-                            )
-                            .collect();
                         if look.material.is_none() {
                             // something to draw with until the textures are packed
                             look.material = Some(looks.add(MgeTerrainMaterial {
@@ -502,12 +580,27 @@ fn sync_look(
                             // the arrays in use stay as they are until the new ones are built
                             material.extension.params = with_packed(params, look.packed.as_ref());
                         }
-                        let task =
-                            AsyncComputeTaskPool::get().spawn(async move { build_arrays(sources) });
-                        look.task = Some((ids, task));
+                        look.gather = Some(Gather {
+                            ids,
+                            handles,
+                            inert: inert.clone(),
+                            done: Vec::new(),
+                            part: 0,
+                            current: default(),
+                        });
                         look.inert = inert;
                     }
                 }
+            }
+        }
+        if let Some(gather) = look.gather.as_mut() {
+            let _span = info_span!("terrain_look_gather").entered();
+            if gather.step(&images) {
+                let Gather { ids, done, .. } = look.gather.take().unwrap();
+                let task = AsyncComputeTaskPool::get().spawn(async move {
+                    build_arrays(done.into_iter().map(RawLayer::source).collect())
+                });
+                look.task = Some((ids, task));
             }
         }
         let done = look
@@ -515,6 +608,7 @@ fn sync_look(
             .as_mut()
             .and_then(|(_, task)| block_on(future::poll_once(task)));
         if let Some(arrays) = done {
+            let _span = info_span!("terrain_look_arrays").entered();
             let (ids, _) = look.task.take().unwrap();
             look.sources = Some(ids);
             let Arrays {

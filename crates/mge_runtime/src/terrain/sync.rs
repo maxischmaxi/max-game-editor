@@ -1783,6 +1783,9 @@ pub(crate) fn stream_tiles(
     }
 }
 
+/// Tiles whose meshes are taken from the threads in one frame.
+const TILES_PER_FRAME: usize = 6;
+
 pub(crate) fn sync_terrain(
     mut commands: Commands,
     mut events: MessageReader<AssetEvent<MgeTerrainTile>>,
@@ -1807,10 +1810,17 @@ pub(crate) fn sync_terrain(
         if state.is_building() {
             let state = &mut *state;
             let (building, tiles) = (&mut state.building, &state.tiles);
-                building.retain(|coord, task| {
+            // every new mesh is copied for the gpu in the frame it comes,
+            // a few tiles a frame keep that short
+            let mut taken = 0;
+            building.retain(|coord, task| {
+                if taken >= TILES_PER_FRAME {
+                    return true;
+                }
                 let Some(built) = block_on(future::poll_once(task)) else {
                     return true;
                 };
+                taken += 1;
                 // a tile that is gone or has other levels by now gets new meshes anyway
                 if let Some(tile) = tiles.get(coord)
                     && tile.meshes.len() == built.len()

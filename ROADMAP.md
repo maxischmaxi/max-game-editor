@@ -97,7 +97,8 @@ Engine:
 
 - [x] terrain streaming: a terrain with a load distance keeps only the tiles near its stream anchors or cameras; `open_l` holds about 550 MB less and its worst frame while loading went from about 200 ms to about 80 ms
 - [x] a map with a load distance tells `MapGrounded` once the terrain tiles around its anchors or cameras stand and their colliders were asked for, `MapReady` still comes when its entities are there; any other map tells it right after (`the_map_has_ground_once_the_tiles_around_the_anchor_stand`)
-- [ ] open: the frames over 16.7 ms that are left while a terrain with a load distance loads all lie in the first second
+- [x] the first second of a streaming terrain, measured with tracy on `open_l`: the textures of the layers are copied a few milliseconds a frame (`GATHER_BUDGET_MS`), the narrowing of 16 bit ones went to the thread, the finished tiles are taken six a frame (`TILES_PER_FRAME`). Worst frame of the load 95.6 to 61.2 ms with tracy, 7 to 5 frames over 16.7 ms; without tracy 51 to 55 ms, 4 to 5 slow frames
+- [ ] open: what is left of those frames is bevy's: building the pipelines in the first 0.1 s, uploading the images and placing the meshes on the gpu (`extract_render_asset<GpuImage>`, `allocate_and_free_meshes`, up to 25 ms each)
 - [x] entity cells: the scenery of a map with streaming settings is partitioned into squares that spawn and despawn by distance with a margin; colliders come and go with their entities and with the terrain tiles
 - [ ] open: the nav mesh of a map stays one asset that is loaded as a whole
 - [x] origin shifting: a map with an origin distance moves the whole scene back by a multiple of 64 when its stream anchor or camera is farther out; physics, nav meshes and agents, follow cameras and particles move along, `WorldOrigin` tells where the scene is and `OriginShifted` when it moved
