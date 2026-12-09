@@ -81,6 +81,7 @@ fn shift(
     mut meshes: Query<&mut NavMesh>,
     mut agents: Query<&mut NavAgent>,
     mut minds: Query<&mut crate::behavior::MgeBehavior>,
+    mut senses: Query<&mut crate::perception::Perception>,
     mut follows: Query<&mut FollowCamera>,
     mut effects: Query<&mut EffectState>,
     effect_files: Option<Res<Assets<MgeEffect>>>,
@@ -118,6 +119,9 @@ fn shift(
     }
     for mut mind in &mut minds {
         mind.shift(by);
+    }
+    for mut perception in &mut senses {
+        perception.shift(by);
     }
     for mut follow in &mut follows {
         follow.shift(by);

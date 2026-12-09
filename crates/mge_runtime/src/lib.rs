@@ -258,6 +258,7 @@ mod feet;
 pub mod follow;
 pub mod nav;
 pub mod behavior;
+pub mod perception;
 pub mod game;
 pub mod input;
 pub mod interact;
@@ -387,6 +388,10 @@ pub mod prelude {
         BehaviorStatus, BehaviorTick, BoardValue, MgeBehavior, MgeBehaviorAsset,
     };
     pub use mge_format::{BehaviorDef, BehaviorKind, BehaviorNodeDef, KeyDef, KeyKind, KeyTest, SetValue};
+    pub use crate::perception::{
+        Heard, Known, Lost, Noise, Perception, PerceptionTick, ShotLoudness, Spotted,
+    };
+    pub use mge_format::PerceptionDef;
     pub use crate::follow::{
         CameraInput, FollowCamera, FollowCameraDef, FollowMode, FollowPaused, camera_relative,
     };
@@ -673,6 +678,7 @@ impl Plugin for MgePlugin {
         origin::plugin(app);
         nav::plugin(app);
         behavior::plugin(app);
+        perception::plugin(app);
         spline::plugin(app);
         water::plugin(app);
         decal::plugin(app);

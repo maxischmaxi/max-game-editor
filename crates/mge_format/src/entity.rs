@@ -102,6 +102,8 @@ pub enum ComponentDef {
     NavModifier(crate::NavModifierDef),
     /// Makes the entity walk the navigation mesh.
     NavAgent(crate::NavAgentDef),
+    /// Lets the entity see and hear others.
+    Perception(crate::PerceptionDef),
     /// A curve through points other entities move along.
     Path(crate::PathDef),
     /// Moves the entity along a path.

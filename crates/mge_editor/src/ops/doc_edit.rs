@@ -675,6 +675,16 @@ mod tests {
         assert_eq!(name, "assets/ai/guard.behavior.ron");
         let listed = run(&mut editor, "doc_list", json!({"kind": "behavior"})).unwrap();
         assert!(listed.structured["behavior"].as_array().unwrap().contains(&name));
+        // a name is a name, not a way out of the project
+        for name in ["../out", "a/b", ".hidden", "a b"] {
+            let made = run(
+                &mut editor,
+                "doc_create",
+                json!({"kind": "behavior", "name": name}),
+            );
+            assert!(made.is_err(), "{name}");
+        }
+        assert!(!root.parent().unwrap().join("out.behavior.ron").exists());
 
         let tree = json!({
             "keys": [{"name": "post", "kind": {"Point": [1.0, 0.0, 2.0]}}],

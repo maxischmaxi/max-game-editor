@@ -157,7 +157,8 @@ graphics memory drops through compression.
 ### m6 — ai, audio, physics gameplay
 
 - [x] behavior trees with a blackboard (`crates/mge_runtime/src/behavior.rs`): a `behavior` component points at a `.behavior.ron` file and can start with its own values; rows, parallels, repeat, cooldown, time limit, checks on keys, wait, move to, pick a place, face, set, shoot, and actions the game answers (`BehaviorAction`, `finish`); the workspace "AI" draws the tree, `doc create|update|open --kind behavior` writes one from outside
-- [ ] perception (sight, hearing), avoidance, dynamic navmesh
+- [x] perception (`crates/mge_runtime/src/perception.rs`): a `perception` component sees entities with its tags inside a cone and with nothing in between, hears a `Noise` (shots make one), remembers for a while, and writes who and where into keys of the behavior tree; `Spotted`, `Lost`, `Heard`
+- [ ] avoidance, dynamic navmesh
 - [ ] freely defined audio buses, reverb zones, occlusion
 - [ ] joints, ragdolls, vehicles
 - [ ] profiler view in the editor

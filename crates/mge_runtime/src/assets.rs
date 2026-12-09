@@ -423,6 +423,7 @@ impl Deps {
             | ComponentDef::Path(_)
             | ComponentDef::PathFollower(_)
             | ComponentDef::NavAgent(_)
+            | ComponentDef::Perception(_)
             | ComponentDef::CharacterController(_)
             | ComponentDef::FollowCamera(_)
             | ComponentDef::Light(_)

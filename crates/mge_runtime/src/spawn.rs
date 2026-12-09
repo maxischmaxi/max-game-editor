@@ -334,6 +334,10 @@ impl Spawner<'_, '_> {
                     .entity(entity)
                     .insert(crate::controller::CharacterController::new(*def));
             }
+            ComponentDef::Perception(def) => {
+                (self.commands.entity(entity))
+                    .insert(crate::perception::Perception::new(def.clone()));
+            }
             ComponentDef::NavAgent(def) => {
                 self.commands.entity(entity).insert(crate::nav::NavAgent::new(*def));
             }
@@ -658,6 +662,18 @@ pub fn patch_entity(commands: &mut EntityCommands, def: &EntityDef) {
                         }
                         None => {
                             entity.insert(crate::nav::NavAgent::new(def));
+                        }
+                    }
+                });
+            }
+            ComponentDef::Perception(def) => {
+                let def = def.clone();
+                // what it knows of stays
+                commands.queue(move |mut entity: EntityWorldMut| {
+                    match entity.get_mut::<crate::perception::Perception>() {
+                        Some(mut perception) => perception.def = def,
+                        None => {
+                            entity.insert(crate::perception::Perception::new(def));
                         }
                     }
                 });

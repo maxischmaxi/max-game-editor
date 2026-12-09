@@ -878,7 +878,7 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
     ui.menu_button(
         theme::with_icon(theme::icon::PLUS, "Add Component", theme::TEXT),
         |ui| {
-            let options: [(&str, fn() -> ComponentDef); 26] = [
+            let options: [(&str, fn() -> ComponentDef); 27] = [
                 ("sprite animator", || {
                     ComponentDef::SpriteAnimator(mge_format::SpriteAnimatorDef::default())
                 }),
@@ -955,6 +955,9 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                 }),
                 ("navigation agent", || {
                     ComponentDef::NavAgent(mge_format::NavAgentDef::default())
+                }),
+                ("perception", || {
+                    ComponentDef::Perception(mge_format::PerceptionDef::default())
                 }),
                 ("navigation modifier", || {
                     ComponentDef::NavModifier(mge_format::NavModifierDef::default())
@@ -1055,6 +1058,7 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
         ComponentDef::CharacterController(_) => {}
         ComponentDef::FollowCamera(camera) => follow_camera_ui(ui, camera, catalog),
         ComponentDef::NavAgent(agent) => nav_agent_ui(ui, agent, catalog),
+        ComponentDef::Perception(perception) => perception_ui(ui, perception),
         ComponentDef::NavModifier(modifier) => nav_modifier_ui(ui, modifier, catalog),
         ComponentDef::Path(path) => path_ui(ui, path, catalog),
         ComponentDef::PathFollower(follower) => path_follower_ui(ui, follower, catalog),
@@ -1274,6 +1278,49 @@ fn nav_agent_ui(ui: &mut egui::Ui, agent: &mut mge_format::NavAgentDef, catalog:
     });
     row_hint(ui, "separation", "How far it keeps away from other agents, 0 for not at all.", |ui| {
         drag(ui, &mut agent.separation, 0.01, 0.0);
+    });
+}
+
+fn perception_ui(ui: &mut egui::Ui, perception: &mut mge_format::PerceptionDef) {
+    row_hint(ui, "looks for", "Tags of the entities it notices, with commas between them.", |ui| {
+        let mut text = perception.tags.join(", ");
+        if fill(ui, egui::TextEdit::singleline(&mut text)).changed() {
+            // the comma that was just typed stays until something follows it
+            let ends_open = text.trim_end().ends_with(',');
+            perception.tags = (text.split(','))
+                .map(|tag| tag.trim().to_owned())
+                .filter(|tag| !tag.is_empty())
+                .collect();
+            if ends_open {
+                perception.tags.push(String::new());
+            }
+        }
+    });
+    row_hint(ui, "sight", "Metres it sees, 0 makes it blind.", |ui| {
+        drag(ui, &mut perception.sight, 0.1, 0.0);
+    });
+    row_hint(ui, "angle", "Degrees of the cone it sees in, 360 sees all around.", |ui| {
+        ui.add(egui::Slider::new(&mut perception.angle, 0.0..=360.0).suffix("°"));
+    });
+    row_hint(ui, "near", "Closer than this it notices what is behind it too.", |ui| {
+        drag(ui, &mut perception.near, 0.05, 0.0);
+    });
+    row_hint(ui, "eye height", "How high its eyes are above its origin.", |ui| {
+        drag(ui, &mut perception.eye, 0.01, 0.0);
+    });
+    row_hint(ui, "hearing", "Times how far a noise carries, 0 makes it deaf.", |ui| {
+        drag(ui, &mut perception.hearing, 0.01, 0.0);
+    });
+    row_hint(ui, "memory", "Seconds it still knows of what it no longer sees.", |ui| {
+        drag(ui, &mut perception.memory, 0.05, 0.0);
+    });
+    let hint = "Key of its behavior tree that gets who it sees, an entity. Empty for none.";
+    row_hint(ui, "target key", hint, |ui| {
+        fill(ui, egui::TextEdit::singleline(&mut perception.target_key));
+    });
+    let hint = "Key of its behavior tree that gets where it last saw or heard something, a point.";
+    row_hint(ui, "place key", hint, |ui| {
+        fill(ui, egui::TextEdit::singleline(&mut perception.place_key));
     });
 }
 
@@ -2046,6 +2093,7 @@ fn component_name(component: &ComponentDef) -> &str {
         ComponentDef::CharacterController(_) => "character controller",
         ComponentDef::FollowCamera(_) => "follow camera",
         ComponentDef::NavAgent(_) => "navigation agent",
+        ComponentDef::Perception(_) => "perception",
         ComponentDef::NavModifier(_) => "navigation modifier",
         ComponentDef::Path(_) => "path",
         ComponentDef::PathFollower(_) => "path follower",

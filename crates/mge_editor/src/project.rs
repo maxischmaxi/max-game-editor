@@ -3282,6 +3282,7 @@ impl Project {
     /// Makes a behavior tree that only has its root, in a file no other one has.
     pub fn new_behavior(&mut self, name: &str) -> Result<usize> {
         self.settle_save();
+        check_name(name, "")?;
         let taken = |path: &str| {
             self.root.join(path).exists()
                 || self.behaviors.iter().any(|doc| doc.is(path))
