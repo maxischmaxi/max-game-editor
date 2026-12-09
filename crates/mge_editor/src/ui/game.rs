@@ -54,14 +54,7 @@ pub(super) fn open_saves(editor: &Editor) -> String {
 
 /// Shows a folder in the file manager. Answers with the status line.
 pub(super) fn reveal(folder: &std::path::Path) -> String {
-    let program = if cfg!(target_os = "macos") {
-        "open"
-    } else if cfg!(target_os = "windows") {
-        "explorer"
-    } else {
-        "xdg-open"
-    };
-    match std::process::Command::new(program).arg(folder).spawn() {
+    match crate::opener::reveal(folder) {
         Ok(_) => format!("opened {}", folder.display()),
         Err(error) => format!("could not open {}: {error}", folder.display()),
     }

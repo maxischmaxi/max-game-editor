@@ -69,7 +69,7 @@ working graphics driver.
 
 ### m2 — game content and network foundation
 
-Game:
+Game (paused 2026-12-09: the editor comes first, `max-incremental` stays as it is):
 
 - [x] upgrades as a table of modifiers, autobuyers that also buy while the player is away, stars as a second prestige layer, a building per generator on a marker of the map that grows with the number owned
 - [x] new widgets in the hud: tabs for the pages, a text field for the save as text; export, prestige and ascension were played by a script in a window, typing into the field and the import were not
@@ -81,7 +81,7 @@ Engine:
 - [x] new crate `mge_net`: server authoritative, replication of components by the stable entity ids, over plain `renet`; lightyear and bevy_replicon were looked at and left, the map entities exist on both sides already
 - [x] entities inside a prefab placed in a map have an id on the wire: the id of the instance and the one inside the prefab, mixed the same on both sides (`ids::nested`, top bit set so it never meets an id of the editor). Found with it: a value that waited for its entity could come after a newer one and put it back, now it is dropped (`what_a_placed_prefab_spawned_moves_on_the_clients`)
 - [x] a join no longer carries what the map gives anyway: the server notes the values a placed entity had when it got its `NetId`, a client that joins is sent only those that changed since, the rest comes from its own copy of the map (`Sent::joining`)
-- [ ] open: no transport for a page
+- [ ] open: no transport for a page. Decided: WebTransport (QUIC, datagrams without head-of-line blocking, unreliable datagrams like the UDP of the native game), no WebSocket. Not before the web is wanted
 - [x] headless dedicated server as a build target: the game itself with `--server`, the multiplayer template shows it
 - [x] editor: box select, hide and lock in the hierarchy; both live in the session and not in the map
 - [ ] open: dragging the rectangle was not tried by hand
@@ -131,6 +131,7 @@ above 16.7 ms and with constant memory.
 - [x] `examples/shooter_testbed`: a crate and an editor project in this repository: `cargo run -p shooter_testbed` hosts, `-- --connect` joins, `-- --server` serves; with `--bot --no-window --ping 100 --seconds 20` it plays and measures by itself. A server and two such clients at 100 and at 200 ms: nobody was put right but for the respawns and nobody was shown further in a frame than it can run
 - [ ] open: nobody played the testbed at a window with the keys and the mouse yet; (done: a character with a larger `push_force` walks on and the others are pushed out of it in their own steps, `a_stronger_player_pushes_another_one_away`)
 - [x] editor: prefab apply and revert, configurable key bindings: Apply to Prefab and Revert on an instance, the keys of 19 commands under Settings > Keys, kept in `settings.ron` where they differ from the start
+- [x] editor: Open on a text file (shaders, ron, tables) goes to the text editor of Settings > Asset Browser > Text editor, else `$VISUAL`, else `$EDITOR`; one that lives in a terminal (vim, nvim, nano, helix, ...) is started in `$TERMINAL` or the first terminal found. Before, vim got no terminal and quit at once
 - [x] the fixed keys of the editor are commands too: flying the camera (held, by the letter printed on the key, learned from what the keys print), the playhead of a clip (frame, key, start, end) and removing a point of a path; 32 commands under Settings > Keys. Escape stays fixed, it ends what is going on everywhere, shift stays the fast flight
 - [ ] open: nobody set a key at the window of the settings yet, the page is only tested through its parts
 

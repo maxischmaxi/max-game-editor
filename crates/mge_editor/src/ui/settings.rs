@@ -788,6 +788,22 @@ const ENTRIES: &[Entry] = &[
         "reverse order sorting",
         |ui, s| toggle(ui, &mut s.assets_descending)
     ),
+    entry!(
+        Assets,
+        text_editor,
+        "Text editor",
+        "The program that opens shaders and other text files, like `code --wait` or \
+         `nvim`; `{file}` stands for the file, else it comes last. One that runs in a \
+         terminal gets a terminal of its own. Empty takes $VISUAL or $EDITOR.",
+        "open external program vim code shader edit terminal",
+        |ui, s| {
+            ui.add(
+                egui::TextEdit::singleline(&mut s.text_editor)
+                    .hint_text("$VISUAL / $EDITOR")
+                    .desired_width(220.0),
+            );
+        }
+    ),
     key!("Editor", Undo, "Takes back the last change.", "shortcut hotkey keybinding back"),
     key!("Editor", Redo, "Does again what was taken back.", "shortcut hotkey keybinding again"),
     key!("Editor", Save, "Saves the project.", "shortcut hotkey keybinding write"),
@@ -1740,17 +1756,7 @@ fn footer(
 }
 
 fn open_folder(folder: &std::path::Path) -> std::io::Result<()> {
-    let program = if cfg!(target_os = "macos") {
-        "open"
-    } else if cfg!(target_os = "windows") {
-        "explorer"
-    } else {
-        "xdg-open"
-    };
-    std::process::Command::new(program)
-        .arg(folder)
-        .spawn()
-        .map(|_| ())
+    crate::opener::reveal(folder)
 }
 
 #[cfg(test)]

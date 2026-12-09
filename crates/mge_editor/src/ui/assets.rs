@@ -1351,17 +1351,10 @@ fn run(editor: &mut Editor, action: Action) {
     }
 }
 
-/// Hands a file or folder to the program the system opens it with.
+/// Hands a file to the text editor, or to the program the system opens it with.
 pub(super) fn open(editor: &mut Editor, path: &std::path::Path) {
-    let program = if cfg!(target_os = "macos") {
-        "open"
-    } else if cfg!(target_os = "windows") {
-        "explorer"
-    } else {
-        "xdg-open"
-    };
-    if let Err(error) = std::process::Command::new(program).arg(path).spawn() {
-        editor.status = format!("could not open {}: {error}", path.display());
+    if let Err(error) = crate::opener::open_file(path, &editor.settings.text_editor) {
+        editor.status = error;
     }
 }
 

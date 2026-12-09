@@ -35,6 +35,7 @@ mod keys;
 mod mcp;
 mod nav;
 mod nav_bake;
+mod opener;
 mod ops;
 mod pace;
 mod path_edit;

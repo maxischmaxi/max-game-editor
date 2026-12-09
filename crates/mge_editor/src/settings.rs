@@ -65,6 +65,9 @@ pub struct Settings {
     pub color_palette: Vec<mge_format::Rgba>,
     /// The keys of the commands, where they are not the ones from the start.
     pub keys: crate::keys::Keymap,
+    /// The command that opens text files like shaders, `{file}` is the file.
+    /// Empty takes `$VISUAL` or `$EDITOR`, then the opener of the system.
+    pub text_editor: String,
 }
 
 impl Default for Settings {
@@ -98,6 +101,7 @@ impl Default for Settings {
             recent_colors: Vec::new(),
             color_palette: Vec::new(),
             keys: default(),
+            text_editor: String::new(),
         }
     }
 }
