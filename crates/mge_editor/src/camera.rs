@@ -14,6 +14,7 @@ use bevy_egui::PrimaryEguiContext;
 use mge_format::MapKind;
 use mge_runtime::{DofSettings, GraphicsCamera, ProbeCamera, SkyCamera};
 
+use crate::keys::Command as Key;
 use crate::{preview::LiveIndex, state::Editor, workspace::Workspace};
 
 /// Layer of what only the editor draws, the gizmos and the grid: the
@@ -94,7 +95,9 @@ impl Default for OrbitCamera {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, setup)
+    app.init_resource::<crate::keys::LetterPlaces>()
+        .add_systems(PreUpdate, crate::keys::learn_letter_places)
+        .add_systems(Startup, setup)
         .add_systems(
             Update,
             (match_map_kind, fit_viewport, orbit, hold_pointer).chain(),
@@ -347,6 +350,7 @@ fn orbit(
     mut editor: ResMut<Editor>,
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
+    places: Res<crate::keys::LetterPlaces>,
     time: Res<Time>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
@@ -413,12 +417,11 @@ fn orbit(
 
     // keys fly while the pointer is over the map, ctrl is left to shortcuts
     if editor.keyboard_free && !ctrl && !staged && (editor.viewport_hovered || looking) {
-        let axis = |positive: KeyCode, negative: KeyCode| {
-            f32::from(keys.pressed(positive)) - f32::from(keys.pressed(negative))
-        };
-        let side = axis(KeyCode::KeyD, KeyCode::KeyA);
-        let ahead = axis(KeyCode::KeyW, KeyCode::KeyS);
-        let up = axis(KeyCode::KeyE, KeyCode::KeyQ);
+        let held = |command| editor.settings.keys.held(command, &keys, &places);
+        let axis = |positive, negative| f32::from(held(positive)) - f32::from(held(negative));
+        let side = axis(Key::FlyRight, Key::FlyLeft);
+        let ahead = axis(Key::FlyForward, Key::FlyBack);
+        let up = axis(Key::FlyUp, Key::FlyDown);
         let direction = if orbit.flat {
             Vec3::new(side, ahead + up, 0.0)
         } else {

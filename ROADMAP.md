@@ -125,7 +125,8 @@ above 16.7 ms and with constant memory.
 - [x] `examples/shooter_testbed`: a crate and an editor project in this repository: `cargo run -p shooter_testbed` hosts, `-- --connect` joins, `-- --server` serves; with `--bot --no-window --ping 100 --seconds 20` it plays and measures by itself. A server and two such clients at 100 and at 200 ms: nobody was put right but for the respawns and nobody was shown further in a frame than it can run
 - [ ] open: nobody played the testbed at a window with the keys and the mouse yet; a player gives way only when it moves itself, nobody can push another
 - [x] editor: prefab apply and revert, configurable key bindings: Apply to Prefab and Revert on an instance, the keys of 19 commands under Settings > Keys, kept in `settings.ron` where they differ from the start
-- [ ] open: the keys of the camera (W A S D, Q, E, shift), escape, the arrows and the keys inside the path tool are fixed. Nobody set a key at the window of the settings yet, the page is only tested through its parts
+- [x] the fixed keys of the editor are commands too: flying the camera (held, by the letter printed on the key, learned from what the keys print), the playhead of a clip (frame, key, start, end) and removing a point of a path; 32 commands under Settings > Keys. Escape stays fixed, it ends what is going on everywhere, shift stays the fast flight
+- [ ] open: nobody set a key at the window of the settings yet, the page is only tested through its parts
 
 Accepted when two or more players walk and shoot in the testbed at 100 ms of
 simulated ping without visible rubberbanding.

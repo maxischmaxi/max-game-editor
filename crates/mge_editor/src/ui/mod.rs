@@ -659,7 +659,6 @@ fn shortcuts(
     let fired = editor.settings.keys.fired(keys, letters);
     let hit = |command: Command| fired.contains(&command);
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     // the keys nobody can change, with control they are something else
     let fixed = |key: KeyCode| !ctrl && keys.just_pressed(key);
     if hit(Command::Play) {
@@ -773,23 +772,22 @@ fn shortcuts(
             editor.key_bone();
         }
         // the playhead: a frame, a key, an end
-        let (left, right) = (KeyCode::ArrowLeft, KeyCode::ArrowRight);
         if editor.anim.list_keys {
             // the list under the pointer moves its own selection with them
-        } else if fixed(KeyCode::ArrowDown) || (shift && fixed(left)) {
+        } else if hit(Command::PreviousKey) {
             editor.step_key(false);
-        } else if fixed(KeyCode::ArrowUp) || (shift && fixed(right)) {
+        } else if hit(Command::NextKey) {
             editor.step_key(true);
-        } else if fixed(left) {
+        } else if hit(Command::PreviousFrame) {
             editor.step_frame(-1);
-        } else if fixed(right) {
+        } else if hit(Command::NextFrame) {
             editor.step_frame(1);
         }
-        if fixed(KeyCode::Home) && !editor.anim.list_keys {
+        if hit(Command::ClipStart) && !editor.anim.list_keys {
             editor.anim.playing = false;
             editor.seek_clip(0.0);
         }
-        if fixed(KeyCode::End) && !editor.anim.list_keys {
+        if hit(Command::ClipEnd) && !editor.anim.list_keys {
             let end = editor.clip().map_or(0.0, |clip| clip.duration);
             editor.anim.playing = false;
             editor.seek_clip(end);
@@ -810,7 +808,7 @@ fn shortcuts(
             }
         }
     } else if editor.editing_path() {
-        if hit(Command::Delete) || fixed(KeyCode::Backspace) {
+        if hit(Command::Delete) || hit(Command::RemovePoint) {
             editor.remove_path_point();
         }
         if fixed(KeyCode::Escape) || hit(Command::EditPath) {

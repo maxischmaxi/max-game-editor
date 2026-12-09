@@ -4,12 +4,15 @@
 //! A letter is the one printed on the key, so the keys follow the layout of
 //! the keyboard. Everything else is the place of the key.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
+use bevy::ecs::message::MessageReader;
+use bevy::ecs::resource::Resource;
+use bevy::ecs::system::ResMut;
 use bevy::input::{
-    ButtonInput,
-    keyboard::{Key, KeyCode},
+    ButtonInput, ButtonState,
+    keyboard::{Key, KeyCode, KeyboardInput},
 };
 use bevy_egui::egui;
 use serde::{Deserialize, Serialize};
@@ -36,10 +39,23 @@ pub enum Command {
     BrushLarger,
     PlayClip,
     KeyBone,
+    FlyForward,
+    FlyBack,
+    FlyLeft,
+    FlyRight,
+    FlyUp,
+    FlyDown,
+    PreviousFrame,
+    NextFrame,
+    PreviousKey,
+    NextKey,
+    ClipStart,
+    ClipEnd,
+    RemovePoint,
 }
 
 impl Command {
-    pub const ALL: [Command; 19] = [
+    pub const ALL: [Command; 32] = [
         Command::Undo,
         Command::Redo,
         Command::Save,
@@ -59,6 +75,19 @@ impl Command {
         Command::BrushLarger,
         Command::PlayClip,
         Command::KeyBone,
+        Command::FlyForward,
+        Command::FlyBack,
+        Command::FlyLeft,
+        Command::FlyRight,
+        Command::FlyUp,
+        Command::FlyDown,
+        Command::PreviousFrame,
+        Command::NextFrame,
+        Command::PreviousKey,
+        Command::NextKey,
+        Command::ClipStart,
+        Command::ClipEnd,
+        Command::RemovePoint,
     ];
 
     /// What the command is called in the settings.
@@ -83,6 +112,19 @@ impl Command {
             Command::BrushLarger => "Larger brush",
             Command::PlayClip => "Play clip",
             Command::KeyBone => "Key bone",
+            Command::FlyForward => "Fly forward",
+            Command::FlyBack => "Fly back",
+            Command::FlyLeft => "Fly left",
+            Command::FlyRight => "Fly right",
+            Command::FlyUp => "Fly up",
+            Command::FlyDown => "Fly down",
+            Command::PreviousFrame => "Previous frame",
+            Command::NextFrame => "Next frame",
+            Command::PreviousKey => "Previous key",
+            Command::NextKey => "Next key",
+            Command::ClipStart => "Start of clip",
+            Command::ClipEnd => "End of clip",
+            Command::RemovePoint => "Remove path point",
         }
     }
 
@@ -108,6 +150,19 @@ impl Command {
             Command::BrushLarger => "brush_larger",
             Command::PlayClip => "play_clip",
             Command::KeyBone => "key_bone",
+            Command::FlyForward => "fly_forward",
+            Command::FlyBack => "fly_back",
+            Command::FlyLeft => "fly_left",
+            Command::FlyRight => "fly_right",
+            Command::FlyUp => "fly_up",
+            Command::FlyDown => "fly_down",
+            Command::PreviousFrame => "previous_frame",
+            Command::NextFrame => "next_frame",
+            Command::PreviousKey => "previous_key",
+            Command::NextKey => "next_key",
+            Command::ClipStart => "clip_start",
+            Command::ClipEnd => "clip_end",
+            Command::RemovePoint => "remove_point",
         }
     }
 
@@ -139,6 +194,19 @@ impl Command {
             Command::BrushLarger => &["]"],
             Command::PlayClip => &["Space"],
             Command::KeyBone => &["K"],
+            Command::FlyForward => &["W"],
+            Command::FlyBack => &["S"],
+            Command::FlyLeft => &["A"],
+            Command::FlyRight => &["D"],
+            Command::FlyUp => &["E"],
+            Command::FlyDown => &["Q"],
+            Command::PreviousFrame => &["Left"],
+            Command::NextFrame => &["Right"],
+            Command::PreviousKey => &["Down", "Shift+Left"],
+            Command::NextKey => &["Up", "Shift+Right"],
+            Command::ClipStart => &["Home"],
+            Command::ClipEnd => &["End"],
+            Command::RemovePoint => &["Backspace"],
         }
     }
 }
@@ -484,6 +552,56 @@ impl Keymap {
     }
 }
 
+/// Where on the keyboard the letters are, learned from the keys that were
+/// pressed: a held letter is asked for by its place, a key that is let go
+/// after shift changed what it prints is still let go.
+#[derive(Resource, Debug, Default)]
+pub struct LetterPlaces(HashMap<char, KeyCode>);
+
+impl LetterPlaces {
+    /// The place of a letter, before it was pressed where it is on a us
+    /// keyboard.
+    pub fn of(&self, named: usize) -> KeyCode {
+        let named = &KEYS[named];
+        (named.letter)
+            .and_then(|letter| self.0.get(&letter).copied())
+            .unwrap_or(named.code)
+    }
+}
+
+/// Learns which key prints which letter.
+pub fn learn_letter_places(
+    mut presses: MessageReader<KeyboardInput>,
+    mut places: ResMut<LetterPlaces>,
+) {
+    for press in presses.read() {
+        let (ButtonState::Pressed, Key::Character(text)) = (press.state, &press.logical_key) else {
+            continue;
+        };
+        let mut chars = text.chars();
+        if let (Some(letter), None) = (chars.next(), chars.next())
+            && letter.is_ascii_alphabetic()
+        {
+            let letter = letter.to_ascii_lowercase();
+            if places.0.get(&letter) != Some(&press.key_code) {
+                places.0.insert(letter, press.key_code);
+            }
+        }
+    }
+}
+
+impl Keymap {
+    /// A command that lasts is held: one of its keys is down, with control
+    /// and alt when the chord has them. Shift is left out, it flies fast.
+    pub fn held(&self, command: Command, keys: &ButtonInput<KeyCode>, places: &LetterPlaces) -> bool {
+        let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+        let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+        (self.chords(command).iter()).any(|chord| {
+            chord.ctrl == ctrl && (!chord.alt || alt) && keys.pressed(places.of(chord.key))
+        })
+    }
+}
+
 /// A file written by hand keeps loading: what names no command or no key is
 /// left out.
 impl From<BTreeMap<String, Vec<String>>> for Keymap {
@@ -555,6 +673,42 @@ mod tests {
             assert_eq!(keymap.shared(command), [], "{command:?}");
             assert_eq!(Command::named(command.name()), Some(command));
         }
+    }
+
+    #[test]
+    fn a_held_key_flies_where_its_letter_is_printed() {
+        let mut keymap = Keymap::default();
+        let mut keys = ButtonInput::<KeyCode>::default();
+        let mut places = LetterPlaces::default();
+        keys.press(KeyCode::KeyW);
+        assert!(keymap.held(Command::FlyForward, &keys, &places));
+        assert!(!keymap.held(Command::FlyBack, &keys, &places));
+        // shift flies fast, control is for the shortcuts
+        keys.press(KeyCode::ShiftLeft);
+        assert!(keymap.held(Command::FlyForward, &keys, &places));
+        keys.press(KeyCode::ControlLeft);
+        assert!(!keymap.held(Command::FlyForward, &keys, &places));
+        keys.release(KeyCode::ControlLeft);
+        // a french keyboard prints z where w is on a us one
+        places.0.insert('w', KeyCode::KeyZ);
+        assert!(!keymap.held(Command::FlyForward, &keys, &places));
+        keys.press(KeyCode::KeyZ);
+        assert!(keymap.held(Command::FlyForward, &keys, &places));
+        // other keys
+        keymap.set(Command::FlyForward, vec![chord("Up")]);
+        assert!(!keymap.held(Command::FlyForward, &keys, &places));
+        keys.press(KeyCode::ArrowUp);
+        assert!(keymap.held(Command::FlyForward, &keys, &places));
+    }
+
+    #[test]
+    fn the_playhead_keys_are_commands_too() {
+        let keymap = Keymap::default();
+        assert_eq!(press(&keymap, &[], KeyCode::ArrowLeft, ""), [Command::PreviousFrame]);
+        assert_eq!(press(&keymap, &[SHIFT], KeyCode::ArrowLeft, ""), [Command::PreviousKey]);
+        assert_eq!(press(&keymap, &[], KeyCode::ArrowUp, ""), [Command::NextKey]);
+        assert_eq!(press(&keymap, &[], KeyCode::End, ""), [Command::ClipEnd]);
+        assert_eq!(press(&keymap, &[], KeyCode::Backspace, ""), [Command::RemovePoint]);
     }
 
     #[test]
