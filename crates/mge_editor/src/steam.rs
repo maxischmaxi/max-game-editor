@@ -64,6 +64,8 @@ fn windows(target: &BuildTarget) -> bool {
 pub fn library_name(target: &BuildTarget) -> &'static str {
     if windows(target) {
         "steam_api64.dll"
+    } else if target.kind == crate::game_config::TargetKind::Mac {
+        "libsteam_api.dylib"
     } else {
         "libsteam_api.so"
     }

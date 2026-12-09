@@ -243,7 +243,19 @@ fn exe_folder() -> Option<PathBuf> {
         return Some(PathBuf::new());
     }
     let exe = std::env::current_exe().ok()?;
-    exe.parent().map(Path::to_path_buf)
+    exe.parent().map(data_parent)
+}
+
+/// The folder that holds `data` for a program in `folder`: in a macOS bundle
+/// the program lies in `Contents/MacOS` and the data in `Contents/Resources`.
+fn data_parent(folder: &Path) -> PathBuf {
+    if folder.ends_with("Contents/MacOS") {
+        let resources = folder.with_file_name("Resources");
+        if resources.join(DATA_DIR).is_dir() {
+            return resources;
+        }
+    }
+    folder.to_path_buf()
 }
 
 /// Why the game has no data. There is no [`Launch`] with a project then.
@@ -393,6 +405,19 @@ mod tests {
         assert_eq!(launch.map.as_deref(), Some("cave"));
         assert!(launch.shipped);
         let _ = std::fs::remove_dir_all(&exe);
+    }
+
+    #[test]
+    fn a_mac_bundle_keeps_its_data_among_the_resources() {
+        let root = std::env::temp_dir().join(format!("mge-bundle-{}", std::process::id()));
+        let contents = root.join("Game.app/Contents");
+        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+        // without data among the resources the folder of the program counts
+        assert_eq!(data_parent(&contents.join("MacOS")), contents.join("MacOS"));
+        std::fs::create_dir_all(contents.join("Resources").join(DATA_DIR)).unwrap();
+        assert_eq!(data_parent(&contents.join("MacOS")), contents.join("Resources"));
+        assert_eq!(data_parent(&root), root);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -12,6 +12,7 @@ use crate::{
     export::Snapshot,
     game_config::{self, BuildConfig, BuildTarget, Line, TargetKind},
     jobs::Progress,
+    mac,
     project::same_file,
     steam, zip,
 };
@@ -259,6 +260,14 @@ pub fn assemble(
     fs::copy(binary, folder.join(program))
         .map_err(|error| format!("{}: {error}", binary.display()))?;
     fill(folder, data, crate_folder, config)
+}
+
+/// The icon of a macOS bundle: `icon.icns` of the game crate, else the
+/// picture of the project.
+fn mac_icon(crate_folder: &Path, data: &Path) -> Option<PathBuf> {
+    [crate_folder.join("icon.icns"), data.join(ICON)]
+        .into_iter()
+        .find(|file| file.is_file())
 }
 
 /// Runs a tool and gives the end of what it printed when it fails.
@@ -516,10 +525,20 @@ impl BuildPlan {
                 tell(stage(Stage::Assemble, 0.8));
                 let mut warnings = missing.clone();
                 let web = target.kind == TargetKind::Web;
+                // where libraries the program loads go, beside it unless it is in a bundle
+                let mut programs = folder.clone();
                 if web {
                     fresh(&folder)?;
                     warnings.extend(bind(&folder, &binary)?);
                     warnings.extend(assemble_web(&folder, &data, &crate_folder, &config)?);
+                } else if target.kind == TargetKind::Mac {
+                    fresh(&folder)?;
+                    let icon = mac_icon(&crate_folder, &data);
+                    let bundle = mac::bundle(&folder, &binary, &config, icon.as_deref(), |inside| {
+                        fill(inside, &data, &crate_folder, &config)
+                    })?;
+                    programs = bundle.programs;
+                    warnings.extend(bundle.warnings);
                 } else {
                     warnings.extend(assemble(&folder, &binary, &data, &crate_folder, &config)?);
                 }
@@ -530,7 +549,7 @@ impl BuildPlan {
                 if let Some(library) = &library
                     && let Some(name) = library.file_name()
                 {
-                    fs::copy(library, folder.join(name))
+                    fs::copy(library, programs.join(name))
                         .map_err(|error| format!("{}: {error}", library.display()))?;
                 }
                 if steam::has_app_id_file(&folder) {
@@ -552,9 +571,16 @@ impl BuildPlan {
                         .map(|file| file.to_string_lossy().into_owned());
                     let program = format!("{name}/{}", program.unwrap_or_default());
                     let script = script.as_ref().map(|script| format!("{name}/{script}"));
+                    let bundled = format!(
+                        "{name}/{}/{}/{}",
+                        mac::app_name(&config),
+                        mac::PROGRAM_FOLDER,
+                        program.rsplit('/').next().unwrap_or_default()
+                    );
                     for entry in &mut entries {
-                        entry.executable =
-                            entry.name == program || Some(&entry.name) == script.as_ref();
+                        entry.executable = entry.name == program
+                            || entry.name == bundled
+                            || Some(&entry.name) == script.as_ref();
                     }
                     let file = output.join(format!("{name}-{}.zip", config.version));
                     zip::write(&file, &entries, || {}).map_err(failed)?;
@@ -859,6 +885,29 @@ pub fn preflight(
             checks.push(Check::new(
                 Fail,
                 format!("{name}: install with: cargo install cargo-xwin"),
+            ));
+        }
+        let zigbuild = parts.first().is_some_and(|tool| tool == "cargo")
+            && parts.get(1).is_some_and(|tool| tool == "zigbuild");
+        if zigbuild && !(machine.has)("cargo-zigbuild") {
+            checks.push(Check::new(
+                Fail,
+                format!("{name}: install with: cargo install cargo-zigbuild"),
+            ));
+        }
+        if zigbuild && !(machine.has)("zig") {
+            checks.push(Check::new(
+                Fail,
+                format!("{name}: zig is not installed, cargo zigbuild links with it"),
+            ));
+        }
+        if target.kind == TargetKind::Mac && !cfg!(target_os = "macos") {
+            checks.push(Check::new(
+                Warn,
+                format!(
+                    "{name}: built off a Mac the game needs a macOS SDK (SDKROOT), \
+                     and the bundle is only signed with rcodesign"
+                ),
             ));
         }
         let wanted = parts.iter().position(|part| part == "--target");
@@ -1404,6 +1453,10 @@ mod tests {
                 enabled: false,
                 ..target("off", "false")
             },
+            BuildTarget {
+                kind: TargetKind::Mac,
+                ..target("mac", "true")
+            },
         ];
         let plan = BuildPlan {
             snapshot: Snapshot::of(&project),
@@ -1417,13 +1470,23 @@ mod tests {
         }))
         .unwrap();
 
-        assert_eq!(reports.len(), 2);
+        assert_eq!(reports.len(), 3);
+        assert_eq!(reports[2].error, None);
+        let app = crate_folder.join("dist/clicker-mac/clicker.app/Contents");
+        assert!(app.join("MacOS/clicker").is_file());
+        assert!(app.join("Info.plist").is_file());
+        assert!(app.join("Resources/data/version.txt").is_file());
+        // the picture of the test is no picture, the bundle goes without an icon
+        assert!(!app.join("Resources/icon.icns").exists());
         assert_eq!(
             reports[0].error.as_deref(),
             Some("the command ended with code 1")
         );
         assert_eq!(reports[1].error, None);
-        assert_eq!(summary(&reports), "built fine (0.0 MB), failed: broken");
+        assert_eq!(
+            summary(&reports),
+            "built fine (0.0 MB), mac (0.0 MB), failed: broken"
+        );
         let dist = crate_folder.join("dist");
         assert!(!dist.join("clicker-broken").exists());
         assert!(dist.join("clicker-fine/clicker").is_file());

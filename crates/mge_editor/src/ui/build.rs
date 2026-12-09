@@ -343,12 +343,14 @@ fn targets(
                     ui.label("Kind")
                         .on_hover_text(
                             "A page is bound with wasm-bindgen and gets an index.html. A server \
-                             gets a script that starts the program without a window.",
+                             gets a script that starts the program without a window. A macOS \
+                             app is put into a bundle with the data among its resources.",
                         );
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut target.kind, TargetKind::Native, "Program");
                         ui.radio_value(&mut target.kind, TargetKind::Web, "Web page");
                         ui.radio_value(&mut target.kind, TargetKind::Server, "Server");
+                        ui.radio_value(&mut target.kind, TargetKind::Mac, "macOS app");
                     });
                     ui.end_row();
                 });
@@ -371,6 +373,13 @@ fn targets(
     if !web && ui.button("Add web target").clicked() {
         *open = Some(config.targets.len());
         let mut target = BuildTarget::web_of_crate(crate_folder, &config.name);
+        target.enabled = true;
+        config.targets.push(target);
+    }
+    let mac = (config.targets.iter()).any(|target| target.kind == TargetKind::Mac);
+    if !mac && ui.button("Add macOS target").clicked() {
+        *open = Some(config.targets.len());
+        let mut target = BuildTarget::mac_of_crate(crate_folder, &config.name);
         target.enabled = true;
         config.targets.push(target);
     }
@@ -483,6 +492,14 @@ fn body(
                             .on_hover_text("Where the builds go, inside the game folder.");
                         theme::text_field(ui, &mut config.output, "dist", 220.0);
                         ui.end_row();
+                        if (config.targets.iter()).any(|target| target.kind == TargetKind::Mac) {
+                            ui.label("Bundle id").on_hover_text(
+                                "Names the macOS app to the system, like com.example.game. \
+                                 Empty makes one from the name.",
+                            );
+                            theme::text_field(ui, &mut config.bundle_id, "com.example.game", 220.0);
+                            ui.end_row();
+                        }
                         ui.label("Archive")
                             .on_hover_text("Writes a zip of every build.");
                         theme::switch(ui, &mut config.zip);

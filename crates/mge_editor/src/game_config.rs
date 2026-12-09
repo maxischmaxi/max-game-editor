@@ -93,6 +93,8 @@ pub enum TargetKind {
     /// The program as a server: it comes with a script that starts it
     /// without a window, see `mge_runtime::server`.
     Server,
+    /// A program for macOS, put into an application bundle `<name>.app`.
+    Mac,
 }
 
 /// One platform a game is built for.
@@ -156,9 +158,38 @@ impl BuildTarget {
         }
     }
 
+    /// An application bundle for Macs with Apple chips. On only on a Mac,
+    /// elsewhere it needs a macOS SDK, `cargo zigbuild` brings one.
+    pub fn mac(package: &str, dev_by_default: bool) -> Self {
+        let plain = if dev_by_default {
+            " --no-default-features"
+        } else {
+            ""
+        };
+        let build = if cfg!(target_os = "macos") {
+            "build"
+        } else {
+            "zigbuild"
+        };
+        Self {
+            name: "macos".to_owned(),
+            enabled: cfg!(target_os = "macos"),
+            command: format!("cargo {build} --release{plain} --target {MAC_TARGET}"),
+            binary: format!("target/{MAC_TARGET}/release/{package}"),
+            kind: TargetKind::Mac,
+        }
+    }
+
+    /// The macOS target of the crate in `folder`.
+    pub fn mac_of_crate(folder: &Path, name: &str) -> Self {
+        let manifest = fs::read_to_string(folder.join("Cargo.toml")).unwrap_or_default();
+        let package = package_name(&manifest).unwrap_or_else(|| name.to_owned());
+        Self::mac(&package, dev_by_default(&manifest))
+    }
+
     /// Steam has no depot for it: pages and servers are not what players install.
     pub fn for_players(&self) -> bool {
-        self.kind == TargetKind::Native
+        matches!(self.kind, TargetKind::Native | TargetKind::Mac)
     }
 
     /// The page target of the crate in `folder`.
@@ -184,6 +215,8 @@ pub struct BuildConfig {
     pub output: String,
     /// More files or folders: from, relative to the game crate, and to, relative to a build.
     pub extra: Vec<(String, String)>,
+    /// Id of the macOS bundle like `com.example.game`, empty makes one from the name.
+    pub bundle_id: String,
 }
 
 impl Default for BuildConfig {
@@ -195,12 +228,15 @@ impl Default for BuildConfig {
             zip: true,
             output: "dist".to_owned(),
             extra: Vec::new(),
+            bundle_id: String::new(),
         }
     }
 }
 
 /// The target of windows builds.
 pub const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
+/// The target of macOS builds, Macs with Apple chips.
+pub const MAC_TARGET: &str = "aarch64-apple-darwin";
 /// The target of builds for browsers.
 pub const WEB_TARGET: &str = "wasm32-unknown-unknown";
 /// The profile pages are built with, small before fast.
@@ -232,6 +268,7 @@ impl BuildConfig {
                     binary: format!("target/{WINDOWS_TARGET}/release/{package}.exe"),
                     kind: TargetKind::Native,
                 },
+                BuildTarget::mac(package, dev_by_default),
                 BuildTarget::web(package, dev_by_default),
             ],
             ..Self::default()
@@ -1346,8 +1383,12 @@ mod tests {
             .iter()
             .map(|target| target.name.as_str())
             .collect();
-        assert_eq!(names, ["linux", "windows", "web"]);
-        let web = &config.targets[2];
+        assert_eq!(names, ["linux", "windows", "macos", "web"]);
+        let mac = &config.targets[2];
+        assert_eq!(mac.kind, TargetKind::Mac);
+        assert_eq!(mac.binary, "target/aarch64-apple-darwin/release/my-game");
+        assert_eq!(mac.enabled, cfg!(target_os = "macos"));
+        let web = &config.targets[3];
         assert!(!web.enabled && web.kind == TargetKind::Web);
         assert_eq!(
             web.binary,
