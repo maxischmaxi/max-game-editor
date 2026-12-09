@@ -12,7 +12,9 @@
 //! Two characters bump into each other the same way: each one steps through
 //! the others and is then pushed out of them where its owner saw them. The
 //! server does the same with the places it had at that moment, so the
-//! prediction holds when players walk into each other.
+//! prediction holds when players walk into each other. One with a larger
+//! `push_force` is not stopped by the others: it walks on and they are
+//! pushed out of it in their own steps, where their owners saw it.
 //!
 //! Who stands on something that moves and has a [`NetId`] is predicted where
 //! it stands on it: the client sees the floor a little in the past, so it
@@ -364,6 +366,10 @@ fn step_on(
     });
     sim.step_carried(entity, intent, dt, quiet, ignore, carry);
     for (there, other) in others {
+        // who pushes harder walks on, the other one gives way in its own step
+        if me.push_force > other.push_force {
+            continue;
+        }
         let Some(at) = sim.snapshot(entity).map(|now| now.position) else {
             return;
         };

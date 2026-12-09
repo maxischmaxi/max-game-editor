@@ -22,6 +22,22 @@ fn body() -> impl Bundle {
     )
 }
 
+/// A character that walks on through the others.
+fn pusher() -> impl Bundle {
+    let def = CharacterControllerDef {
+        push_force: 1.0,
+        ..default()
+    };
+    (
+        CharacterController::new(def),
+        Health::new(100.0),
+        Weapon {
+            rate: 0.0,
+            ..default()
+        },
+    )
+}
+
 /// A floor that moves, on the server and on a client.
 fn platform() -> impl Bundle {
     (RigidBody::Kinematic, Collider::cuboid(6.0, 1.0, 6.0))
@@ -64,6 +80,7 @@ fn app() -> App {
             }
             match spawns.get(add.entity).map(|spawn| spawn.prefab.as_str()) {
                 Ok("platform") => commands.entity(add.entity).insert(platform()),
+                Ok("pusher") => commands.entity(add.entity).insert(pusher()),
                 _ => commands.entity(add.entity).insert(body()),
             };
         },
@@ -529,4 +546,41 @@ fn a_projectile_hits_what_the_shooter_saw() {
     let health = |app: &App, entity| *app.world().get::<Health>(entity).unwrap();
     assert!(health(&server, target).current < 100.0, "the projectiles missed");
     assert_eq!(health(&server, shooter).current, 100.0);
+}
+
+#[test]
+fn a_stronger_player_pushes_another_one_away() {
+    let mut server = server();
+    let mut one = client(&mut server, 1, 100);
+    let mut two = client(&mut server, 2, 200);
+    let a = (server.world_mut())
+        .spawn((
+            NetSpawn::new("pusher"),
+            NetCharacter,
+            pusher(),
+            Transform::from_xyz(-3.0, 0.0, 0.0),
+            NetOwner(1),
+        ))
+        .id();
+    let b = character(&mut server, Some(2), Vec3::new(1.0, 0.0, 0.1));
+    run(&mut server, &mut [&mut one, &mut two], 90);
+    let (here_a, here_b) = (spawned(&one, 1), spawned(&two, 2));
+    let start = place(&server, b);
+
+    // the pusher walks through where the other one stands
+    walk(&mut one, here_a, Vec3::X);
+    run(&mut server, &mut [&mut one, &mut two], 150);
+    walk(&mut one, here_a, Vec3::ZERO);
+    run(&mut server, &mut [&mut one, &mut two], 90);
+    let (pushed, pusher) = (place(&server, b), place(&server, a));
+    assert!(pusher.x > start.x + 1.0, "it was stopped at {pusher}");
+    assert!(pushed.distance(start) > 0.5, "it was not pushed: {start} {pushed}");
+    let radius = CharacterControllerDef::default().radius;
+    let gap = pushed.distance(pusher);
+    assert!(gap > radius * 2.0 - 0.05, "they are inside each other: {gap}");
+
+    // the pusher was never put right, the pushed one is where the server has it
+    assert_eq!(stats(&one).corrections, 0, "{:?}", stats(&one));
+    let ours = place(&two, here_b);
+    assert!(ours.distance(pushed) < 0.01, "{ours} and {pushed}");
 }
