@@ -230,6 +230,24 @@ pub const OPS: &[OpSpec] = &[
         done!(panel_show)
     ),
     live!(
+        "window_open_project",
+        "view",
+        "open-project",
+        "Open another project in the window",
+        "Opens another project in the window of the editor, as its menu does: unsaved changes are \
+         asked about first, the project loads in the background behind a progress bar and takes \
+         over the window once it is drawn. This editor and its connection end then. For a \
+         connection that follows the project use project_switch instead.",
+        || {
+            object(
+                json!({"path": {"type": "string", "description": "Folder of the project."}}),
+                &["path"],
+            )
+        },
+        false,
+        done!(open_project)
+    ),
+    live!(
         "sound_preview",
         "view",
         "sound",
@@ -705,6 +723,35 @@ fn gizmo_set(ctx: &mut Ctx, args: Value) -> OpResult {
 struct PanelShow {
     panel: String,
     shown: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenProject {
+    path: std::path::PathBuf,
+}
+
+fn open_project(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: OpenProject = parse(args)?;
+    let path = std::path::absolute(&args.path)
+        .map_err(|error| OpError::invalid(format!("{}: {error}", args.path.display())))?;
+    if !crate::project::Project::is_project(&path) {
+        return Err(OpError::invalid(format!(
+            "{} is not a project",
+            path.display()
+        )));
+    }
+    if path == ctx.editor.project.root {
+        return Err(OpError::invalid("that project is open already"));
+    }
+    ctx.editor.leave = Some(crate::state::Leave::Open(path.clone()));
+    Ok(Reply::said(
+        format!(
+            "opening {}, the window changes once it is loaded",
+            path.display()
+        ),
+        json!({"path": path}),
+    ))
 }
 
 fn panel_show(ctx: &mut Ctx, args: Value) -> OpResult {

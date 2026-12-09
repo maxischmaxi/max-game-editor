@@ -6,7 +6,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::Child,
     sync::{
         Mutex,
         mpsc::{Receiver, TryRecvError, channel},
@@ -245,20 +245,12 @@ pub fn display_name(path: &Path) -> String {
 /// Editor that was started to take over from this one.
 static SUCCESSOR: Mutex<Option<Child>> = Mutex::new(None);
 
-/// Starts another editor on `path`. The caller closes its app afterwards and
-/// calls [`follow`].
-pub fn relaunch(path: &Path) -> std::io::Result<()> {
-    let child = Command::new(std::env::current_exe()?).arg(path).spawn()?;
-    *SUCCESSOR.lock().unwrap() = Some(child);
-    Ok(())
-}
-
-/// Takes over an editor the start window loaded, for [`follow`] to wait on.
+/// Takes over an editor that was loaded in the background, for [`follow`] to wait on.
 pub fn adopt(child: Child) {
     *SUCCESSOR.lock().unwrap() = Some(child);
 }
 
-/// Stays around for the editor started by [`relaunch`], so the terminal keeps
+/// Stays around for the editor handed over with [`adopt`], so the terminal keeps
 /// it as its foreground job and ctrl+c reaches it.
 pub fn follow() {
     let child = SUCCESSOR.lock().unwrap().take();

@@ -29,6 +29,7 @@ mod nav;
 mod numbers;
 pub mod settings;
 mod sky;
+pub mod switch;
 mod terraform;
 mod timeline;
 mod tree;
@@ -60,7 +61,7 @@ use mge_format::{CameraDef, ComponentDef, LightDef, LightKind, MapKind, MeshDef,
 use crate::{
     collider::Picked,
     keys::Command,
-    recent::{Pick, ProjectDialog, Recent, display_name, relaunch},
+    recent::{Pick, ProjectDialog, Recent, display_name},
     settings::Settings,
     state::{Editor, ImportPick, Leave, Rename, RenameTarget},
     terraform::{MAX_RADIUS, MIN_RADIUS},
@@ -198,7 +199,8 @@ impl Default for Dock {
 pub fn plugin(app: &mut App) {
     app.init_resource::<Dock>()
         .init_resource::<ProjectDialog>()
-        .add_systems(Update, leave)
+        .init_resource::<switch::Switch>()
+        .add_systems(Update, (leave, switch::track).chain())
         .add_systems(
             EguiPrimaryContextPass,
             (color::service, color::capture, ui)
@@ -206,7 +208,14 @@ pub fn plugin(app: &mut App) {
                 .run_if(crate::bench::ui_shown),
         )
         .add_systems(windows::Pass(windows::Kind::Import), import::window)
-        .add_plugins((windows::plugin, settings::plugin, dialogs::plugin, game::plugin, profiler::plugin, history::plugin));
+        .add_plugins((
+            windows::plugin,
+            settings::plugin,
+            dialogs::plugin,
+            game::plugin,
+            profiler::plugin,
+            history::plugin,
+        ));
     app.add_plugins(build::plugin);
 }
 
@@ -220,6 +229,7 @@ fn ui(
     extra: Query<&Window, With<windows::Extra>>,
     primary: Query<&Window, With<PrimaryWindow>>,
     labels: Res<crate::preview::MarkerLabels>,
+    mut switch: ResMut<switch::Switch>,
     mut themed: Local<bool>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
@@ -234,7 +244,7 @@ fn ui(
     // keys typed into another window are not shortcuts
     let typing_elsewhere = extra.iter().any(|window| window.focused);
     // a question in a window of its own is answered first
-    let blocked = windows::blocking(editor);
+    let blocked = windows::blocking(editor) || switch.active();
     editor.keyboard_free = !ctx.egui_wants_keyboard_input() && !typing_elsewhere && !blocked;
     let over_color = color::take_shortcuts(ctx);
     if editor.keyboard_free {
@@ -244,6 +254,7 @@ fn ui(
     editor.anim.list_keys = false;
     // drawn first so it gets escape and the click before anything below
     color::overlay(ctx);
+    switch::overlay(ctx, &mut switch);
     editor.collect_status();
     editor.project.poll_scan();
     editor.poll_save();
@@ -1204,6 +1215,7 @@ fn leave(
     mut dialog: ResMut<ProjectDialog>,
     mut closed: MessageReader<WindowCloseRequested>,
     primary: Query<(), With<PrimaryWindow>>,
+    mut switch: ResMut<switch::Switch>,
     mut exit: MessageWriter<AppExit>,
 ) {
     if let Some(pick) = editor.project_requested.take() {
@@ -1236,13 +1248,20 @@ fn leave(
         return;
     };
     editor.leave_confirmed = false;
-    if let Leave::Open(path) = leave
-        && let Err(error) = relaunch(&path)
-    {
-        editor.status = format!("could not open {}: {error}", path.display());
-        return;
+    match leave {
+        // this editor stays on screen until the next one is
+        Leave::Open(path) => {
+            if switch.active() {
+                return;
+            }
+            if let Err(error) = switch.start(path.clone()) {
+                editor.status = format!("could not open {}: {error}", path.display());
+            }
+        }
+        Leave::Quit => {
+            exit.write(AppExit::Success);
+        }
     }
-    exit.write(AppExit::Success);
 }
 
 fn toolbar(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoSettings) {
