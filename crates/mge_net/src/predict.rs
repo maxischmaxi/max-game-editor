@@ -77,6 +77,9 @@ pub struct CharacterSync {
     pub input: u32,
     pub state: CharacterSnapshot,
     /// What it stands on when that has a [`NetId`], and where on it.
+    /// Everything a map places has one, a game spawns a moving floor with
+    /// `NetSpawn`. A floor without one is predicted as the physics of the
+    /// client has it, which holds only while it moves the same there.
     pub ground: Option<Footing>,
     /// The weapon in its hand after the input, none without one.
     pub rounds: Option<Rounds>,
