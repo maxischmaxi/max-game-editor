@@ -36,13 +36,14 @@ const WINDOW: Duration = Duration::from_secs(10);
 /// Longest side of a picture when nothing else is asked for.
 const SIDE: u32 = 1280;
 
-const PANELS: [&str; 6] = [
+const PANELS: [&str; 7] = [
     "messages",
     "settings",
     "game_settings",
     "output",
     "build",
     "profiler",
+    "history",
 ];
 
 macro_rules! live {
@@ -314,6 +315,7 @@ fn panel_kind(panel: &str) -> Option<Kind> {
         "output" => Kind::Output,
         "build" => Kind::Build,
         "profiler" => Kind::Profiler,
+        "history" => Kind::History,
         _ => return None,
     })
 }
@@ -716,6 +718,7 @@ fn panel_show(ctx: &mut Ctx, args: Value) -> OpResult {
         "output" => &mut editor.show_output,
         "build" => &mut editor.show_build,
         "profiler" => &mut editor.show_profiler,
+        "history" => &mut editor.show_history,
         other => {
             return Err(OpError::invalid(format!(
                 "no panel {other:?}, there is: {}",

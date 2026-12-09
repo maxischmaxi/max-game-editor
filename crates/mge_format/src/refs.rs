@@ -320,7 +320,13 @@ impl References for WorldDef {
         for named in lists.into_iter().flatten() {
             visit(&mut named.path);
         }
-        self.fallback_fonts.iter_mut().for_each(visit);
+        self.fallback_fonts.iter_mut().for_each(&mut *visit);
+        // the keys are paths too, a renamed file keeps its settings
+        let imports = std::mem::take(&mut self.imports);
+        for (mut path, import) in imports {
+            visit(&mut path);
+            self.imports.insert(path, import);
+        }
     }
 }
 

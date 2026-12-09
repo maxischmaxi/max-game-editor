@@ -206,6 +206,8 @@ pub struct Editor {
     /// Window with the lines of the last command of the game.
     pub show_output: bool,
     pub show_profiler: bool,
+    /// The undo panel, every step of the open map and the project.
+    pub show_history: bool,
     /// Runs the build command of the game.
     pub build_requested: bool,
     /// Window that builds the game to give it away.
@@ -621,6 +623,7 @@ impl Editor {
             show_game_settings: false,
             show_output: false,
             show_profiler: false,
+            show_history: false,
             build_requested: false,
             show_build: false,
             refresh_requested: false,
@@ -1625,6 +1628,34 @@ impl Editor {
 
     /// Brings back a step of the open map or of the project, whatever
     /// workspace is shown. Answers whether there was one.
+    /// The steps of the open map or prefab and of the project, see
+    /// [`crate::history::timeline`].
+    pub fn timeline(&self) -> (Vec<crate::history::Step>, Vec<crate::history::Step>) {
+        crate::history::timeline(&self.map().history, &self.project_history)
+    }
+
+    /// Takes back or brings back steps until the step `stamp` is the newest
+    /// one done, `None` takes back every step. Answers how many steps moved.
+    pub fn step_to(&mut self, stamp: Option<u64>) -> usize {
+        let (undo, redo) = self.timeline();
+        let back = undo.iter().filter(|step| Some(step.stamp) > stamp).count();
+        let forward = redo.iter().take_while(|step| Some(step.stamp) <= stamp).count();
+        let mut moved = 0;
+        for _ in 0..back {
+            if !self.undo_scene() {
+                break;
+            }
+            moved += 1;
+        }
+        for _ in 0..forward {
+            if !self.redo_scene() {
+                break;
+            }
+            moved += 1;
+        }
+        moved
+    }
+
     pub fn redo_scene(&mut self) -> bool {
         self.end_stroke();
         self.close_group();

@@ -116,6 +116,7 @@ fn write_world(name: &str, model: &str, rig: bool) -> PathBuf {
         fallback_fonts: Vec::new(),
         compress_textures: true,
         audio: Default::default(),
+        imports: Default::default(),
     };
     write(&root, "test.world.ron", world.to_ron().unwrap());
     let mut hero = EntityDef::new(EntityId(1), "hero");

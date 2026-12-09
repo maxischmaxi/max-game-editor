@@ -13,7 +13,7 @@ use std::{
 
 use bevy::prelude::*;
 use mge_format::{
-    AnimClipDef, AnimatorDef, AssetRef, BehaviorDef, ColliderAssetDef, ComponentDef, Document, LodAssetDef,
+    AnimClipDef, AnimatorDef, AssetRef, BehaviorDef, ColliderAssetDef, ComponentDef, Document, ImportDef, LodAssetDef,
     LodMeshesDef, MapDef, MaterialDef, PrefabDef, References, RigDef, TerrainTile, WorldDef,
 };
 use mge_runtime::texture::{
@@ -195,7 +195,17 @@ struct Exporter<'a> {
 
 impl Exporter<'_> {
     /// Writes the binary variant of a document and notes its raw references.
-    fn document<D: Document + References>(&mut self, path: &AssetRef, mut def: D) -> Result<()> {
+    fn document<D: Document + References>(&mut self, path: &AssetRef, def: D) -> Result<()> {
+        self.document_then(path, def, |_| {})
+    }
+
+    /// Like [`Self::document`], `then` changes it after its references were noted.
+    fn document_then<D: Document + References>(
+        &mut self,
+        path: &AssetRef,
+        mut def: D,
+        then: impl FnOnce(&mut D),
+    ) -> Result<()> {
         def.visit_refs(&mut |reference| {
             if reference.is_document() {
                 *reference = reference.to_binary();
@@ -203,6 +213,7 @@ impl Exporter<'_> {
                 self.raw.insert(reference.0.clone());
             }
         });
+        then(&mut def);
         let file = self.target.join(path.to_binary().as_str());
         if let Some(parent) = file.parent() {
             fs::create_dir_all(parent)?;
@@ -292,6 +303,32 @@ impl Exporter<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Import settings a game reads: the sources stay with the project and a
+    /// baked texture takes the settings of the picture it came from.
+    fn imports(&self, imports: &BTreeMap<AssetRef, ImportDef>) -> BTreeMap<AssetRef, ImportDef> {
+        let mut out = BTreeMap::new();
+        for (path, import) in imports {
+            let import = ImportDef {
+                source: None,
+                ..import.clone()
+            };
+            if import.is_plain() {
+                continue;
+            }
+            let stem = Path::new(path.as_str()).with_extension("");
+            let stem = stem.to_string_lossy().replace('\\', "/");
+            for baked in &self.baked {
+                // `textures/rock.png` becomes `textures/rock.srgb.mgetex`
+                let rest = baked.strip_prefix(stem.as_str()).and_then(|rest| rest.strip_prefix('.'));
+                if rest.is_some_and(|rest| rest.split('.').count() == 2) {
+                    out.insert(AssetRef::new(baked), import.clone());
+                }
+            }
+            out.insert(path.clone(), import);
+        }
+        out
     }
 
     /// Points the textures of a material at their baked files.
@@ -596,7 +633,11 @@ impl Snapshot {
             exporter.report.documents += 1;
         }
         (self.world.documents).retain(|entry| entry.path.document_kind() != Some("text"));
-        exporter.document(&AssetRef::new(&self.world_file), self.world)?;
+        // settings of a file do not bring the file along
+        let imports = exporter.imports(&std::mem::take(&mut self.world.imports));
+        exporter.document_then(&AssetRef::new(&self.world_file), self.world, |world| {
+            world.imports = imports;
+        })?;
         // an animated model brings what its skeleton means, for the chains a game reaches with
         let mut rigged = BTreeSet::new();
         let entities = self.maps.iter().flat_map(|(_, def)| &def.entities);
@@ -1341,6 +1382,14 @@ mod tests {
         });
         let material = editor.project.add_material(def).unwrap();
         let material = editor.project.materials[material].path.clone();
+        // pixel art keeps its filter in the game, where it came from stays here
+        editor.project.world.imports.insert(
+            AssetRef::new("textures/rock.png"),
+            mge_format::ImportDef {
+                source: Some("/art/rock.png".into()),
+                filter: mge_format::TextureFilter::Nearest,
+            },
+        );
 
         let report = export(&editor.project, &target).unwrap();
         // two bakes and the file that could not be read
@@ -1387,6 +1436,16 @@ mod tests {
             def.occlusion_texture,
             Some(AssetRef::new("textures/broken.png"))
         );
+        let world = std::fs::read_dir(&target)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .find(|entry| entry.file_name().to_string_lossy().contains(".world."))
+            .unwrap();
+        let world = WorldDef::from_bytes(&fs::read(world.path()).unwrap()).unwrap();
+        let rock = &world.imports[&AssetRef::new("textures/rock.srgb.mgetex")];
+        assert_eq!(rock.filter, mge_format::TextureFilter::Nearest);
+        assert!(world.imports.contains_key(&AssetRef::new("textures/rock.normal.mgetex")));
+        assert!(world.imports.values().all(|import| import.source.is_none()));
 
         // without compression the pixels are stored as they are
         editor.project.world.compress_textures = false;

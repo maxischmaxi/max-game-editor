@@ -58,6 +58,23 @@ pub struct Preview {
 #[derive(Component)]
 pub struct GizmoProxy;
 
+/// The pictures of the project marked as pixel art are drawn with the nearest pixel.
+fn follow_filters(
+    editor: Res<Editor>,
+    mut filters: ResMut<mge_runtime::texture_filter::TextureFilters>,
+) {
+    if !editor.is_changed() {
+        return;
+    }
+    let wanted = mge_runtime::texture_filter::TextureFilters::of_world(
+        &editor.project.world,
+        &project_root(),
+    );
+    if *filters != wanted {
+        *filters = wanted;
+    }
+}
+
 /// Spawned entity of every map level document entity.
 #[derive(Resource, Default)]
 pub struct LiveIndex(pub HashMap<EntityId, Entity>);
@@ -75,6 +92,7 @@ pub fn plugin(app: &mut App) {
                 hide,
                 paint,
                 update_palette,
+                follow_filters,
                 drive_clock,
                 draw_markers,
                 (draw_colliders, follow_bones).chain(),

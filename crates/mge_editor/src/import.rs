@@ -624,6 +624,8 @@ pub fn run(editor: &mut Editor, plan: &Plan) {
         };
         files.push((&item.source, &item.target, work));
     }
+    // a packed texture has two sources, it is not read again
+    let reimported = |target: &str| !packed.contains(&target);
     let sets = plan.sets.iter().enumerate();
     let materials: Vec<(String, StandardMaterialDef)> = sets
         .filter(|(_, set)| set.create_material)
@@ -634,6 +636,12 @@ pub fn run(editor: &mut Editor, plan: &Plan) {
         return;
     }
 
+    // a reimport reads the files again from where they came from
+    for (source, target, _) in files.iter().chain(&models) {
+        if reimported(target) {
+            editor.project.note_import(target, source);
+        }
+    }
     let conversion = editor.conversion.get_or_insert_with(Conversion::start);
     let count = files.len() + models.len();
     for (source, target, work) in files {
@@ -645,6 +653,39 @@ pub fn run(editor: &mut Editor, plan: &Plan) {
         conversion.add(&root, source, target, work);
     }
     editor.status = format!("importing {count} file(s)…");
+}
+
+/// Reads `file` again from the file it was imported from, as it came in then.
+pub fn reimport(editor: &mut Editor, file: &str) -> std::result::Result<(), String> {
+    let source = (editor.project.world.imports.get(&AssetRef::new(file)))
+        .and_then(|import| import.source.clone())
+        .ok_or_else(|| format!("{file} was not imported from a file the editor knows"))?;
+    let source = PathBuf::from(source);
+    if !source.is_file() {
+        return Err(format!("{} is gone", source.display()));
+    }
+    let materials = import_plan::material_names(&editor.project);
+    let plan = import_plan::plan_with(std::slice::from_ref(&source), materials);
+    let item = (plan.items.iter())
+        .find(|item| item.enabled && item.step != Step::WithModel)
+        .ok_or_else(|| format!("{} cannot be imported any more", source.display()))?;
+    let work = match item.step {
+        Step::Copy => Work::Copy { clips: false },
+        Step::CopyModel => Work::Copy { clips: true },
+        Step::ConvertModel => {
+            Work::Convert(item.motion.map(|(_, options)| options).unwrap_or_default())
+        }
+        Step::FlipGreen => Work::FlipGreen,
+        Step::Pack | Step::WithModel => {
+            return Err(format!("{} cannot be read again on its own", source.display()));
+        }
+    };
+    let root = editor.project.root.clone();
+    let conversion = editor.conversion.get_or_insert_with(Conversion::start);
+    // the file keeps its place, whatever refers to it stays
+    conversion.add(&root, &source, file, work);
+    editor.status = format!("reimporting {file}…");
+    Ok(())
 }
 
 /// Shows what an import of the picked paths would do.
@@ -831,6 +872,36 @@ mod tests {
         );
         assert_eq!((def.perceptual_roughness, def.metallic), (1.0, 1.0));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_file_remembers_its_source_and_is_read_again() {
+        let (root, mut editor) = scratch("reimport");
+        let source = root.join("source");
+        picture(&source.join("hero.png"), [200, 100, 50]);
+        let plan = import_plan::plan(std::slice::from_ref(&source.join("hero.png")), &editor.project);
+        run(&mut editor, &plan);
+        wait(&mut editor);
+        let file = "assets/textures/hero.png";
+        let import = &editor.project.world.imports[&AssetRef::new(file)];
+        assert!(import.source.as_deref().unwrap().ends_with("source/hero.png"));
+
+        // the artist paints it again, the reimport takes the new pixels
+        picture(&source.join("hero.png"), [10, 20, 30]);
+        reimport(&mut editor, file).unwrap();
+        wait(&mut editor);
+        let pixel = image::open(root.join("project").join(file)).unwrap().to_rgb8();
+        assert_eq!(pixel.get_pixel(0, 0).0, [10, 20, 30]);
+
+        // a setting of the file stays through a rename and goes with a delete
+        (editor.project).set_filter(file, mge_format::TextureFilter::Nearest);
+        let renamed = editor.project.rename_asset(file, "knight").unwrap();
+        let world = &editor.project.world;
+        assert_eq!(world.filter(&AssetRef::new(&renamed)), mge_format::TextureFilter::Nearest);
+        assert!(!world.imports.contains_key(&AssetRef::new(file)));
+        std::fs::remove_file(source.join("hero.png")).unwrap();
+        assert!(reimport(&mut editor, &renamed).unwrap_err().ends_with("is gone"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

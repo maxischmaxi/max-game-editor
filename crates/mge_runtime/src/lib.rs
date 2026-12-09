@@ -257,6 +257,7 @@ mod dof;
 mod feet;
 pub mod follow;
 pub mod follow2d;
+pub mod texture_filter;
 pub mod joint;
 pub mod ragdoll;
 pub mod vehicle;
@@ -691,6 +692,7 @@ impl Plugin for MgePlugin {
         combat::plugin(app);
         follow::plugin(app);
         follow2d::plugin(app);
+        texture_filter::plugin(app);
         joint::plugin(app);
         vehicle::plugin(app);
         ragdoll::plugin(app);

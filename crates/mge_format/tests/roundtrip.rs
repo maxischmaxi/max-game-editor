@@ -148,6 +148,14 @@ fn sample_world() -> WorldDef {
                 volume: 0.9,
             }],
         },
+        imports: [(
+            AssetRef::new("assets/hero.png"),
+            ImportDef {
+                source: Some("/art/hero.png".into()),
+                filter: TextureFilter::Nearest,
+            },
+        )]
+        .into(),
     }
 }
 

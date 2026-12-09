@@ -296,6 +296,7 @@ impl Pack {
                 fallback_fonts: Vec::new(),
                 compress_textures: true,
                 audio: Default::default(),
+                imports: Default::default(),
             },
             texts: Vec::new(),
             tiles: Vec::new(),

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{AssetRef, Document, DocumentKind};
@@ -35,6 +37,35 @@ pub struct WorldDef {
     pub compress_textures: bool,
     /// The buses the sound is mixed on.
     pub audio: crate::AudioDef,
+    /// How files were brought into the project, by their path in it.
+    pub imports: BTreeMap<AssetRef, ImportDef>,
+}
+
+/// How a picture is read where it is drawn larger or smaller than it is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextureFilter {
+    /// Blends neighbouring pixels, for photos and painted textures.
+    #[default]
+    Linear,
+    /// Takes the nearest pixel, for pixel art.
+    Nearest,
+}
+
+/// Where a file of the project came from and how it is read.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImportDef {
+    /// The file it was imported from, read again by a reimport. An export
+    /// leaves it out.
+    pub source: Option<String>,
+    pub filter: TextureFilter,
+}
+
+impl ImportDef {
+    /// Nothing about the file differs from a plain copy.
+    pub fn is_plain(&self) -> bool {
+        self.source.is_none() && self.filter == TextureFilter::Linear
+    }
 }
 
 impl Default for WorldDef {
@@ -51,6 +82,7 @@ impl Default for WorldDef {
             fallback_fonts: Vec::new(),
             compress_textures: true,
             audio: crate::AudioDef::default(),
+            imports: BTreeMap::new(),
         }
     }
 }
@@ -73,6 +105,11 @@ impl WorldDef {
         find(&self.materials, name)
     }
 
+    /// How the picture at `path` is filtered.
+    pub fn filter(&self, path: &AssetRef) -> TextureFilter {
+        self.imports.get(path).map(|import| import.filter).unwrap_or_default()
+    }
+
     /// A loose document by name and kind: `document("prices", "table")`.
     pub fn document(&self, name: &str, kind: &str) -> Option<&AssetRef> {
         (self.documents.iter())
@@ -87,5 +124,5 @@ fn find<'a>(refs: &'a [NamedRef], name: &str) -> Option<&'a AssetRef> {
 
 impl Document for WorldDef {
     const KIND: DocumentKind = DocumentKind::World;
-    const OLDEST_BINARY: u32 = 12;
+    const OLDEST_BINARY: u32 = 13;
 }

@@ -14,6 +14,7 @@ mod curves;
 mod dialogs;
 mod fields;
 mod game;
+mod history;
 mod profiler;
 mod hierarchy;
 mod import;
@@ -205,7 +206,7 @@ pub fn plugin(app: &mut App) {
                 .run_if(crate::bench::ui_shown),
         )
         .add_systems(windows::Pass(windows::Kind::Import), import::window)
-        .add_plugins((windows::plugin, settings::plugin, dialogs::plugin, game::plugin, profiler::plugin));
+        .add_plugins((windows::plugin, settings::plugin, dialogs::plugin, game::plugin, profiler::plugin, history::plugin));
     app.add_plugins(build::plugin);
 }
 
@@ -1102,6 +1103,7 @@ fn game_menu(ui: &mut egui::Ui, editor: &mut Editor) {
     ui.separator();
     ui.checkbox(&mut editor.show_output, "Output");
     ui.checkbox(&mut editor.show_profiler, "Profiler");
+    ui.checkbox(&mut editor.show_history, "Undo History");
     ui.checkbox(&mut editor.settings.live_save, "Live Save")
         .on_hover_text("Saves shortly after every change, so a running game shows it at once.");
 }

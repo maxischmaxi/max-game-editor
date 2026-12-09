@@ -150,6 +150,7 @@ fn write_world(name: &str) -> PathBuf {
         fallback_fonts: Vec::new(),
         compress_textures: true,
         audio: Default::default(),
+        imports: Default::default(),
     };
     write(&root, "test.world.ron", world.to_ron().unwrap());
     write(&root, "maps/level.map.ron", level().to_ron().unwrap());

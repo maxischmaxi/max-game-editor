@@ -83,6 +83,47 @@ pub const OPS: &[OpSpec] = &[
         run: import,
     },
     OpSpec {
+        name: "asset_reimport",
+        group: "asset",
+        verb: "reimport",
+        title: "Import a file again",
+        description: "Reads a file of the project again from the file it was imported from, the way it came in \
+                      then. It keeps its path, so what names it stays as it is. Only files an import brought in \
+                      know their source, asset_info shows it.",
+        input_schema: || {
+            object(
+                json!({"path": {"type": "string", "description": "Path inside the project."}}),
+                &["path"],
+            )
+        },
+        live_only: false,
+        read_only: false,
+        destructive: false,
+        run: reimport,
+    },
+    OpSpec {
+        name: "asset_settings",
+        group: "asset",
+        verb: "settings",
+        title: "Set how a file is read",
+        description: "Import settings of a file. filter is how a picture is drawn larger or smaller than it is: \
+                      linear blends its pixels, nearest keeps them sharp for pixel art. An export carries the \
+                      setting along.",
+        input_schema: || {
+            object(
+                json!({
+                    "path": {"type": "string", "description": "Path inside the project."},
+                    "filter": {"type": "string", "enum": ["linear", "nearest"]},
+                }),
+                &["path"],
+            )
+        },
+        live_only: false,
+        read_only: false,
+        destructive: false,
+        run: done!(settings),
+    },
+    OpSpec {
         name: "asset_rename",
         group: "asset",
         verb: "rename",
@@ -312,7 +353,71 @@ fn info(ctx: &mut Ctx, args: Value) -> OpResult {
         .ok();
     let since = modified.and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
     about["modified"] = json!(since.map(|since| since.as_secs()));
+    if let Some(import) = project.world.imports.get(&mge_format::AssetRef::new(&path)) {
+        about["source"] = json!(import.source);
+        about["filter"] = json!(filter_name(import.filter));
+    }
     Ok(Reply::data(about))
+}
+
+fn filter_name(filter: mge_format::TextureFilter) -> &'static str {
+    match filter {
+        mge_format::TextureFilter::Linear => "linear",
+        mge_format::TextureFilter::Nearest => "nearest",
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    path: String,
+    filter: Option<String>,
+}
+
+fn settings(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: Settings = parse(args)?;
+    let project = &mut ctx.editor.project;
+    let path = known(project, &args.path)?;
+    if let Some(filter) = &args.filter {
+        let filter = match filter.as_str() {
+            "linear" => mge_format::TextureFilter::Linear,
+            "nearest" => mge_format::TextureFilter::Nearest,
+            other => return Err(OpError::invalid(format!("filter is linear or nearest, not {other}"))),
+        };
+        project.set_filter(&path, filter);
+    }
+    let filter = project.world.filter(&mge_format::AssetRef::new(&path));
+    Ok(Reply::said(
+        format!("{path} is drawn {}", filter_name(filter)),
+        json!({"path": path, "filter": filter_name(filter)}),
+    ))
+}
+
+fn reimport(ctx: &mut Ctx, args: Value) -> Outcome {
+    let path = match parse::<OnePath>(args).and_then(|args| known(&ctx.editor.project, &args.path)) {
+        Ok(path) => path,
+        Err(error) => return Outcome::Done(Err(error)),
+    };
+    let editor = &mut *ctx.editor;
+    if editor.conversion.is_some() {
+        return Outcome::Done(Err(OpError::failed("an import is still running")));
+    }
+    if let Err(error) = crate::import::reimport(editor, &path) {
+        return Outcome::Done(Err(OpError::failed(error)));
+    }
+    Outcome::Pending(Box::new(move |ctx| {
+        let editor = &mut *ctx.editor;
+        crate::import::follow_conversion(editor);
+        if editor.conversion.is_some() {
+            return None;
+        }
+        editor.project.scan_assets();
+        let report = editor.status.clone();
+        Some(match report.starts_with("could not") {
+            true => Err(OpError::failed(report)),
+            false => Ok(Reply::said(report, json!({"path": path}))),
+        })
+    }))
 }
 
 #[derive(Deserialize)]

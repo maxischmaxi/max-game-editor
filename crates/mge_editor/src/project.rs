@@ -2526,6 +2526,9 @@ impl Project {
                 doc.gone = true;
             }
         }
+        if self.world.imports.remove(&AssetRef::new(file)).is_some() {
+            self.world_dirty = true;
+        }
         self.forget_file(file);
         Ok(())
     }
@@ -2579,6 +2582,28 @@ impl Project {
     }
 
     /// Renames an imported file, folder and extension stay. Returns the new path.
+    /// Notes where a file of the project came from, a reimport reads it again.
+    pub fn note_import(&mut self, file: &str, source: &Path) {
+        let source = fs::canonicalize(source).unwrap_or_else(|_| source.to_owned());
+        let import = self.world.imports.entry(AssetRef::new(file)).or_default();
+        import.source = Some(source.to_string_lossy().into_owned());
+        self.world_dirty = true;
+    }
+
+    /// Changes how the picture at `file` is filtered.
+    pub fn set_filter(&mut self, file: &str, filter: mge_format::TextureFilter) {
+        let path = AssetRef::new(file);
+        let import = self.world.imports.entry(path.clone()).or_default();
+        if import.filter == filter {
+            return;
+        }
+        import.filter = filter;
+        if import.is_plain() {
+            self.world.imports.remove(&path);
+        }
+        self.world_dirty = true;
+    }
+
     pub fn rename_asset(&mut self, file: &str, name: &str) -> Result<String> {
         self.settle_save();
         check_name(name, ". ")?;
@@ -2645,6 +2670,11 @@ impl Project {
     /// Points every reference to `old` at `new` and writes what changed,
     /// the files on disk must not name a file that is gone.
     fn redirect(&mut self, old: &AssetRef, new: &AssetRef) -> Result<()> {
+        // how the file was imported goes with it
+        if let Some(import) = self.world.imports.remove(old) {
+            self.world.imports.insert(new.clone(), import);
+            self.world_dirty = true;
+        }
         for doc in self.maps.iter_mut().chain(&mut self.prefabs) {
             let mut changed = false;
             doc.def.visit_refs(&mut |reference| {

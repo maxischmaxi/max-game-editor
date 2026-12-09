@@ -30,10 +30,12 @@ pub enum Kind {
     Build,
     /// How long the frames take, of the editor or of the game it started.
     Profiler,
+    /// The steps of undo, to jump back and forth.
+    History,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 9] = [
+    pub const ALL: [Kind; 10] = [
         Kind::Settings,
         Kind::Messages,
         Kind::Import,
@@ -43,6 +45,7 @@ impl Kind {
         Kind::Output,
         Kind::Build,
         Kind::Profiler,
+        Kind::History,
     ];
 
     fn title(self) -> &'static str {
@@ -56,6 +59,7 @@ impl Kind {
             Kind::Output => "Output",
             Kind::Build => "Build",
             Kind::Profiler => "Profiler",
+            Kind::History => "Undo History",
         }
     }
 
@@ -70,6 +74,7 @@ impl Kind {
             Kind::Output => "mge-output",
             Kind::Build => "mge-build",
             Kind::Profiler => "mge-profiler",
+            Kind::History => "mge-history",
         }
     }
 
@@ -82,6 +87,7 @@ impl Kind {
             Kind::Output => (760, 420),
             Kind::Build => (620, 520),
             Kind::Profiler => (640, 560),
+            Kind::History => (360, 520),
         }
     }
 
@@ -105,6 +111,7 @@ impl Kind {
             Kind::Output => editor.show_output,
             Kind::Build => editor.show_build,
             Kind::Profiler => editor.show_profiler,
+            Kind::History => editor.show_history,
             Kind::Leave => {
                 editor.leave.is_some() && !editor.leave_confirmed && editor.project.is_dirty()
             }
@@ -123,6 +130,7 @@ impl Kind {
             Kind::Output => editor.show_output = false,
             Kind::Build => editor.show_build = false,
             Kind::Profiler => editor.show_profiler = false,
+            Kind::History => editor.show_history = false,
         }
     }
 }

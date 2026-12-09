@@ -51,6 +51,10 @@ enum Action {
     Delete(Vec<String>),
     Reveal(String),
     OpenFile(String),
+    /// Reads the file again from where it was imported from.
+    Reimport(String),
+    /// Switches a picture between blending and the nearest pixel.
+    Filter(String, mge_format::TextureFilter),
 }
 
 /// What the parts of one frame share.
@@ -1031,6 +1035,19 @@ fn item_menu(ui: &mut egui::Ui, editor: &Editor, pass: &mut Pass, item: &Item) {
             if theme::menu_item(ui, icon::GRID_FOUR, "Create Sprite Sheet") {
                 pass.action = Some(Action::NewSheet(Some(path())));
             }
+            use mge_format::TextureFilter;
+            let nearest =
+                editor.project.world.filter(&AssetRef::new(&item.path)) == TextureFilter::Nearest;
+            let mut on = nearest;
+            if ui
+                .checkbox(&mut on, "Pixel Art (nearest pixel)")
+                .on_hover_text("Draws the picture without blending its pixels")
+                .clicked()
+            {
+                let filter = if on { TextureFilter::Nearest } else { TextureFilter::Linear };
+                pass.action = Some(Action::Filter(path(), filter));
+                ui.close();
+            }
         }
         Kind::Animation
         | Kind::Behavior
@@ -1058,6 +1075,11 @@ fn item_menu(ui: &mut egui::Ui, editor: &Editor, pass: &mut Pass, item: &Item) {
                 pass.action = Some(Action::OpenFile(path()));
             }
         }
+    }
+    let imported = (editor.project.world.imports.get(&AssetRef::new(&item.path)))
+        .is_some_and(|import| import.source.is_some());
+    if imported && theme::menu_item(ui, icon::ARROW_CLOCKWISE, "Reimport") {
+        pass.action = Some(Action::Reimport(path()));
     }
     if theme::menu_item(ui, icon::TEXTBOX, "Rename") {
         pass.action = Some(Action::Rename(path()));
@@ -1320,6 +1342,12 @@ fn run(editor: &mut Editor, action: Action) {
             let file = editor.project.root.join(&path);
             open(editor, &file);
         }
+        Action::Reimport(path) => {
+            if let Err(error) = crate::import::reimport(editor, &path) {
+                editor.status = error;
+            }
+        }
+        Action::Filter(path, filter) => editor.project.set_filter(&path, filter),
     }
 }
 

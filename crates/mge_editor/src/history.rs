@@ -13,6 +13,10 @@ use mge_runtime::terrain::{TerrainField, TerrainPatch};
 /// Edits of the same entity within this window collapse into one undo step.
 pub const COALESCE_WINDOW: Duration = Duration::from_millis(600);
 
+fn same_kind(a: &Edit, b: &Edit) -> bool {
+    std::mem::discriminant(a) == std::mem::discriminant(b)
+}
+
 /// Memory the terrain snapshots of the undo steps may take, older steps go first.
 const TERRAIN_BUDGET: usize = 256 << 20;
 
@@ -66,7 +70,79 @@ pub enum Edit {
     Group(Vec<Edit>),
 }
 
+/// Names an entity in a label, its id when it has no name.
+fn named(entity: &EntityDef) -> String {
+    match entity.name.is_empty() {
+        true => format!("#{}", entity.id.0),
+        false => entity.name.clone(),
+    }
+}
+
+/// Names a list of entities in a label.
+fn many<'a>(verb: &str, mut entities: impl ExactSizeIterator<Item = &'a EntityDef>) -> String {
+    match entities.len() {
+        1 => format!("{verb} {}", named(entities.next().unwrap())),
+        n => format!("{verb} {n} entities"),
+    }
+}
+
+/// What turning a part of the map on, off or changing it is called.
+fn toggled<T>(what: &str, before: &Option<T>, after: &Option<T>) -> String {
+    match (before, after) {
+        (None, Some(_)) => format!("Add {what}"),
+        (Some(_), None) => format!("Remove {what}"),
+        _ => format!("Change {what}"),
+    }
+}
+
 impl Edit {
+    /// What the step did, as the undo panel lists it.
+    pub fn label(&self) -> String {
+        match self {
+            Edit::Entity { before, after } => {
+                let verb = if before.name != after.name {
+                    return format!("Rename {} to {}", named(before), named(after));
+                } else if before.parent != after.parent {
+                    "Reparent"
+                } else if before.components == after.components && before.transform != after.transform {
+                    "Move"
+                } else if before.components.len() < after.components.len() {
+                    "Add component to"
+                } else if before.components.len() > after.components.len() {
+                    "Remove component from"
+                } else {
+                    "Change"
+                };
+                format!("{verb} {}", named(after))
+            }
+            Edit::Add(entities) => many("Add", entities.iter()),
+            Edit::Remove(entities) => many("Delete", entities.iter().map(|(_, entity)| entity)),
+            Edit::Insert(entities) => many("Insert", entities.iter().map(|(_, entity)| entity)),
+            Edit::Settings { .. } => "Change map settings".to_owned(),
+            Edit::TerrainDef { before, after } => toggled("terrain", before, after),
+            Edit::Sky { before, after } => toggled("sky", before, after),
+            Edit::Sea { before, after } => toggled("sea", before, after),
+            Edit::Nav { .. } => "Change navigation".to_owned(),
+            Edit::Terrain(_) => "Shape terrain".to_owned(),
+            Edit::Tiles { cells, .. } => match cells.len() {
+                1 => "Paint a tile".to_owned(),
+                n => format!("Paint {n} tiles"),
+            },
+            Edit::Group(edits) => match edits.as_slice() {
+                [] => "Nothing".to_owned(),
+                [one] => one.label(),
+                // the same thing done to many reads as one
+                [first, rest @ ..] if rest.iter().all(|edit| same_kind(first, edit)) => {
+                    match first {
+                        Edit::Entity { .. } => format!("Change {} entities", edits.len()),
+                        _ => first.label(),
+                    }
+                }
+                [first, rest @ ..] => format!("{} and {} more", first.label(), rest.len()),
+            },
+        }
+    }
+
     pub fn apply(&self, map: &mut MapDef, field: &mut TerrainField) {
         match self {
             Edit::Entity { after, .. } => replace(map, after),
@@ -473,6 +549,23 @@ impl History {
         self.undo_stamps.last().copied()
     }
 
+    /// Steps that can be taken back, oldest first, and those that can be
+    /// brought back, the next one first.
+    pub fn steps(&self) -> (Vec<Step>, Vec<Step>) {
+        let list = |edits: &[Edit], stamps: &[u64]| -> Vec<Step> {
+            (edits.iter().zip(stamps))
+                .map(|(edit, stamp)| Step {
+                    stamp: *stamp,
+                    label: edit.label(),
+                    project: false,
+                })
+                .collect()
+        };
+        let mut redo = list(&self.redo, &self.redo_stamps);
+        redo.reverse();
+        (list(&self.undo, &self.undo_stamps), redo)
+    }
+
     /// Stamp of the step `redo` would bring back.
     pub fn redo_stamp(&self) -> Option<u64> {
         self.redo_stamps.last().copied()
@@ -499,6 +592,42 @@ pub enum ProjectEdit {
         before: Option<String>,
         after: Option<String>,
     },
+}
+
+impl ProjectEdit {
+    pub fn label(&self) -> String {
+        match self {
+            ProjectEdit::Material { path, .. } => {
+                let name = path.as_str().rsplit('/').next().unwrap_or(path.as_str());
+                let name = name.split('.').next().unwrap_or(name);
+                format!("Change material {name}")
+            }
+            ProjectEdit::DefaultMap { after: Some(map), .. } => format!("Start with map {map}"),
+            ProjectEdit::DefaultMap { after: None, .. } => "Clear the start map".to_owned(),
+        }
+    }
+}
+
+/// One step of undo as the undo panel lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub stamp: u64,
+    pub label: String,
+    /// A step of the project rather than of the open map or prefab.
+    pub project: bool,
+}
+
+/// The steps of a map and of the project in the order they were done:
+/// what can be taken back, oldest first, then what can be brought back,
+/// the next one first.
+pub fn timeline(map: &History, project: &ProjectHistory) -> (Vec<Step>, Vec<Step>) {
+    let (mut undo, mut redo) = map.steps();
+    let (project_undo, project_redo) = project.steps();
+    undo.extend(project_undo);
+    undo.sort_by_key(|step| step.stamp);
+    redo.extend(project_redo);
+    redo.sort_by_key(|step| step.stamp);
+    (undo, redo)
 }
 
 #[derive(Debug, Default)]
@@ -590,6 +719,22 @@ impl ProjectHistory {
 
     pub fn undo_stamp(&self) -> Option<u64> {
         self.undo.last().map(|step| step.0)
+    }
+
+    /// Like [`History::steps`].
+    pub fn steps(&self) -> (Vec<Step>, Vec<Step>) {
+        let list = |steps: &[(u64, ProjectEdit)]| -> Vec<Step> {
+            (steps.iter())
+                .map(|(stamp, edit)| Step {
+                    stamp: *stamp,
+                    label: edit.label(),
+                    project: true,
+                })
+                .collect()
+        };
+        let mut redo = list(&self.redo);
+        redo.reverse();
+        (list(&self.undo), redo)
     }
 
     pub fn redo_stamp(&self) -> Option<u64> {

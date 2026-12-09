@@ -352,7 +352,7 @@ pub struct TilemapLayerDef {
     #[serde(default)]
     pub chunks: Vec<TileChunkDef>,
     /// Sets of tiles that join up with their neighbours.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub autotiles: Vec<crate::AutotileDef>,
 }
 

@@ -39,6 +39,42 @@ pub const OPS: &[OpSpec] = &[
         run: done!(redo),
     },
     OpSpec {
+        name: "history",
+        group: "history",
+        verb: "list",
+        title: "Steps of undo",
+        description: "Lists the steps of a map or prefab and of the project in the order \
+                      they were done, as the undo panel shows them: `done` can be taken \
+                      back, the newest last, `undone` can be brought back, the next first. \
+                      A step's `stamp` is what history_go goes to.",
+        input_schema: || object(json!({"doc": doc_property()}), &[]),
+        live_only: false,
+        read_only: true,
+        destructive: false,
+        run: done!(history),
+    },
+    OpSpec {
+        name: "history_go",
+        group: "history",
+        verb: "go",
+        title: "Go to a step of undo",
+        description: "Takes back or brings back steps until the step with `stamp` is the \
+                      newest one done. Without a stamp every step is taken back.",
+        input_schema: || {
+            object(
+                json!({
+                    "doc": doc_property(),
+                    "stamp": {"type": "integer", "minimum": 0, "description": "A stamp history listed."},
+                }),
+                &[],
+            )
+        },
+        live_only: false,
+        read_only: false,
+        destructive: false,
+        run: done!(history_go),
+    },
+    OpSpec {
         name: "batch",
         group: "history",
         verb: "batch",
@@ -134,6 +170,63 @@ fn steps(ctx: &mut Ctx, args: Value, back: bool) -> OpResult {
             _ => format!("{word} {done} steps in {doc}"),
         },
         json!({"doc": doc, "steps": done}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryArgs {
+    doc: Option<String>,
+}
+
+fn steps_json(steps: &[crate::history::Step]) -> Value {
+    (steps.iter())
+        .map(|step| json!({"stamp": step.stamp, "label": step.label, "project": step.project}))
+        .collect()
+}
+
+fn history(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: HistoryArgs = parse(args)?;
+    let doc = open_for_edit(ctx.editor, args.doc.as_deref())?;
+    let (done, undone) = ctx.editor.timeline();
+    let mut text = format!("{} steps done, {} undone in {doc}", done.len(), undone.len());
+    for step in &done {
+        text.push_str(&format!("\n  {:>6}  {}", step.stamp, step.label));
+    }
+    for step in &undone {
+        text.push_str(&format!("\n  {:>6}  ({}, undone)", step.stamp, step.label));
+    }
+    Ok(Reply::said(
+        text,
+        json!({"doc": doc, "done": steps_json(&done), "undone": steps_json(&undone)}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Go {
+    doc: Option<String>,
+    stamp: Option<u64>,
+}
+
+fn history_go(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: Go = parse(args)?;
+    if ctx.batch {
+        return Err(OpError::invalid("history_go does not run in a batch"));
+    }
+    let doc = open_for_edit(ctx.editor, args.doc.as_deref())?;
+    if let Some(stamp) = args.stamp {
+        let (done, undone) = ctx.editor.timeline();
+        if !done.iter().chain(&undone).any(|step| step.stamp == stamp) {
+            return Err(OpError::invalid(format!(
+                "no step {stamp} in {doc}, history lists them"
+            )));
+        }
+    }
+    let moved = ctx.editor.step_to(args.stamp);
+    Ok(Reply::said(
+        format!("moved {moved} steps in {doc}"),
+        json!({"doc": doc, "steps": moved}),
     ))
 }
 
@@ -315,6 +408,40 @@ mod tests {
         let redone = run(&mut editor, "redo", json!({"count": 5})).unwrap();
         assert_eq!(redone.structured["steps"], 1);
         assert_eq!(editor.map().def.entities.len(), before + 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_steps_are_listed_and_gone_to() {
+        let (mut editor, root) = editor("history_go");
+        let mut ids = Vec::new();
+        for name in ["house", "tree", "well"] {
+            let reply = run(&mut editor, "entity_create", json!({"name": name})).unwrap();
+            ids.push(reply.structured["id"].as_u64().unwrap());
+            // steps that come quickly would join into one
+            editor.seal_history();
+        }
+        let listed = run(&mut editor, "history", json!({})).unwrap();
+        let done = listed.structured["done"].as_array().unwrap().clone();
+        assert_eq!(done.len(), 3);
+        assert_eq!(done[0]["label"], "Add house");
+        let first = done[0]["stamp"].as_u64().unwrap();
+        let last = done[2]["stamp"].as_u64().unwrap();
+
+        let back = run(&mut editor, "history_go", json!({"stamp": first})).unwrap();
+        assert_eq!(back.structured["steps"], 2);
+        assert!(editor.entity(EntityId(ids[0])).is_some());
+        assert!(editor.entity(EntityId(ids[1])).is_none());
+        let listed = run(&mut editor, "history", json!({})).unwrap();
+        assert_eq!(listed.structured["undone"][0]["label"], "Add tree");
+
+        let forward = run(&mut editor, "history_go", json!({"stamp": last})).unwrap();
+        assert_eq!(forward.structured["steps"], 2);
+        assert!(editor.entity(EntityId(ids[2])).is_some());
+
+        run(&mut editor, "history_go", json!({})).unwrap();
+        assert!(editor.entity(EntityId(ids[0])).is_none());
+        assert!(run(&mut editor, "history_go", json!({"stamp": 1})).is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 
