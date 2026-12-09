@@ -26,6 +26,8 @@ struct Params {
     shore: vec4<f32>,
     waves: vec4<f32>,
     flow: vec4<f32>,
+    // x, y: where the origin of the scene lies on the ground of the world
+    origin: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> params: Params;
@@ -52,7 +54,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
 
     var world = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
-    world.y += bob(world.xz);
+    world.y += bob(world.xz + params.origin.xy);
     out.world_position = world;
     out.position = position_world_to_clip(world.xyz);
 
@@ -96,7 +98,7 @@ fn slope(place: vec2<f32>, pixel: f32) -> vec2<f32> {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
-    let place = in.world_position.xz;
+    let place = in.world_position.xz + params.origin.xy;
 
     let pixel = length(fwidth(place));
     let tilt = slope(place, pixel) * params.waves.y;

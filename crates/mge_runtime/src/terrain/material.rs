@@ -39,6 +39,28 @@ pub struct TerrainParams {
     /// x: a layer has a normal map, y: a layer has a surface map, z: weight weak
     /// layers lose, w: the normal array carries roughness and occlusion as well.
     pub flags: Vec4,
+    /// Where the texture of every layer starts, for the origin of the scene:
+    /// layer `2i` in x and y of `shift[i]`, layer `2i + 1` in z and w.
+    pub shift: [Vec4; MAX_TERRAIN_LAYERS / 2],
+}
+
+impl TerrainParams {
+    /// The texture offsets for the scene's origin at `origin`, worked out
+    /// in double precision so a far origin does not blur them.
+    pub fn shifted(&self, origin: bevy::math::DVec3) -> [Vec4; MAX_TERRAIN_LAYERS / 2] {
+        let mut shift = [Vec4::ZERO; MAX_TERRAIN_LAYERS / 2];
+        for (layer, color) in self.color.iter().enumerate() {
+            let scale = f64::from(color.w);
+            let x = (origin.x * scale).rem_euclid(1.0) as f32;
+            let z = (origin.z * scale).rem_euclid(1.0) as f32;
+            let slot = &mut shift[layer / 2];
+            match layer % 2 {
+                0 => (slot.x, slot.y) = (x, z),
+                _ => (slot.z, slot.w) = (x, z),
+            }
+        }
+        shift
+    }
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
@@ -92,7 +114,28 @@ type LayerImages = [Option<AssetId<Image>>; 4];
 
 pub(crate) fn plugin(app: &mut App) {
     app.add_plugins(MaterialPlugin::<MgeTerrainMaterial>::default())
-        .add_systems(PostUpdate, sync_look.after(super::sync::sync_terrain));
+        .add_systems(
+            PostUpdate,
+            (sync_look.after(super::sync::sync_terrain), follow_origin).chain(),
+        );
+}
+
+/// Every terrain material starts its textures where the origin says.
+fn follow_origin(
+    origin: Option<Res<crate::origin::WorldOrigin>>,
+    mut looks: ResMut<Assets<MgeTerrainMaterial>>,
+) {
+    let offset = origin.map_or(bevy::math::DVec3::ZERO, |origin| origin.offset());
+    let stale: Vec<AssetId<MgeTerrainMaterial>> = (looks.iter())
+        .filter(|(_, look)| look.extension.params.shift != look.extension.params.shifted(offset))
+        .map(|(id, _)| id)
+        .collect();
+    for id in stale {
+        if let Some(mut look) = looks.get_mut(id) {
+            let params = &mut look.extension.params;
+            params.shift = params.shifted(offset);
+        }
+    }
 }
 
 /// Pixels of the first level of an rgba image.
@@ -676,6 +719,39 @@ fn sync_look(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_layer_looks_the_same_after_the_scene_moved() {
+        use bevy::math::{DVec2, DVec3};
+        let mut params = TerrainParams::default();
+        // repeats every 3 m and every 7 m, neither divides 64
+        params.color[0].w = 1.0 / 3.0;
+        params.color[3].w = 1.0 / 7.0;
+        // what the shader does: the place in the scene times the scale, plus the shift
+        let uv = |scene: Vec2, origin: DVec3, layer: usize| {
+            let pair = params.shifted(origin)[layer / 2];
+            let shift = match layer % 2 {
+                0 => Vec2::new(pair.x, pair.y),
+                _ => Vec2::new(pair.z, pair.w),
+            };
+            scene * params.color[layer].w + shift
+        };
+        let scene = Vec2::new(70.25, -11.5);
+        for origin in [
+            DVec3::ZERO,
+            DVec3::new(64.0, 0.0, -128.0),
+            DVec3::new(1.0e6, 0.0, 3.2e5),
+        ] {
+            let world = scene.as_dvec2() + DVec2::new(origin.x, origin.z);
+            for layer in [0, 3] {
+                let expected = world * f64::from(params.color[layer].w);
+                // only where in the pattern counts, whole repeats do not
+                let off = (uv(scene, origin, layer).as_dvec2() - expected).rem_euclid(DVec2::ONE);
+                let off = off.min(DVec2::ONE - off);
+                assert!(off.max_element() < 1e-4, "layer {layer} at {origin}: {off}");
+            }
+        }
+    }
 
     fn solid(color: [u8; 4], size: u32) -> Pixels {
         Pixels {

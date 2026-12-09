@@ -21,6 +21,8 @@ struct Params {
     surface: array<vec4<f32>, 8>,
     // x: a layer has a normal map, y: a layer has a surface map, z: weight weak layers lose
     flags: vec4<f32>,
+    // where the texture of a layer starts for the origin of the scene, two layers each
+    shift: array<vec4<f32>, 4>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> params: Params;
@@ -73,7 +75,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             continue;
         }
         let scale = params.color[layer].a;
-        let uv = position * scale;
+        let pair = params.shift[layer / 2u];
+        let start = select(pair.zw, pair.xy, layer % 2u == 0u);
+        let uv = position * scale + start;
         let albedo = textureSampleGrad(color_texture, color_sampler, uv, layer, ddx * scale, ddy * scale);
         color += albedo.rgb * params.color[layer].rgb * weight;
         if params.flags.w > 0.5 {

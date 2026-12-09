@@ -137,6 +137,8 @@ pub struct WaterParams {
     pub waves: Vec4,
     /// x, y: direction of the waves on the ground, z: there is a normal map.
     pub flow: Vec4,
+    /// x, y: where the origin of the scene lies on the ground of the world.
+    pub origin: Vec4,
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug, Default)]
@@ -196,6 +198,8 @@ pub fn material(look: &WaterLook, normal_map: Option<Handle<Image>>, depth: bool
                     look.bob_height,
                 ),
                 flow: Vec4::new(sin, cos, flag(normal_map.is_some()), 0.0),
+                // set by `follow_origin` once the scene moved
+                origin: Vec4::ZERO,
             },
             normal_map,
         },
@@ -387,7 +391,33 @@ pub fn plugin(app: &mut App) {
 pub fn draw_plugin(app: &mut App) {
     app.add_plugins(MaterialPlugin::<WaterMaterial>::default())
         .init_resource::<WaterCache>()
-        .add_systems(Update, (strip, dress).chain().after(prepass));
+        .add_systems(Update, (strip, dress, follow_origin).chain().after(prepass));
+}
+
+/// The waves are made where the world is, not where the scene is: a shift
+/// of the origin leaves them in place.
+fn follow_origin(
+    origin: Option<Res<crate::origin::WorldOrigin>>,
+    mut materials: ResMut<Assets<WaterMaterial>>,
+) {
+    let offset = origin.map_or(bevy::math::DVec3::ZERO, |origin| origin.offset());
+    // the waves repeat nowhere, far out the place is taken around a long way
+    const WRAP: f64 = 65536.0;
+    let at = Vec4::new(
+        offset.x.rem_euclid(WRAP) as f32,
+        offset.z.rem_euclid(WRAP) as f32,
+        0.0,
+        0.0,
+    );
+    let stale: Vec<AssetId<WaterMaterial>> = (materials.iter())
+        .filter(|(_, material)| material.extension.params.origin != at)
+        .map(|(id, _)| id)
+        .collect();
+    for id in stale {
+        if let Some(mut material) = materials.get_mut(id) {
+            material.extension.params.origin = at;
+        }
+    }
 }
 
 /// Whether the shore of water may be drawn by the depth behind it.
