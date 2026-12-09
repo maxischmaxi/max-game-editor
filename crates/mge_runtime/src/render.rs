@@ -6,8 +6,10 @@ use bevy::light::{
 use bevy::prelude::*;
 
 use crate::graphics::NoGraphicsSettings;
+use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::render::{
     RenderPlugin,
+    occlusion_culling::OcclusionCulling,
     settings::{InstanceFlags, RenderCreation, WgpuSettings},
     view::NoIndirectDrawing,
 };
@@ -62,6 +64,10 @@ pub struct RenderSettings {
     /// view saves the passes that build its draw calls. Occlusion culling
     /// needs it off.
     pub direct_drawing: bool,
+    /// Leave out what was hidden behind other things a frame ago. The draw
+    /// calls are built on the gpu for it and the depth is drawn first, so it
+    /// only pays where much is hidden. Nothing while `direct_drawing` is on.
+    pub occlusion_culling: bool,
 }
 
 impl Default for RenderSettings {
@@ -74,6 +80,7 @@ impl Default for RenderSettings {
             point_shadow_map_size: 1024,
             local_shadows: None,
             direct_drawing: true,
+            occlusion_culling: false,
         }
     }
 }
@@ -221,20 +228,45 @@ fn shadow_budget(
     }
 }
 
+/// Marks a camera whose depth prepass the occlusion culling brought.
+#[derive(Component)]
+struct CullingPrepass;
+
+#[allow(clippy::type_complexity)]
 fn draw_mode(
     settings: Res<RenderSettings>,
     mut commands: Commands,
     cameras: Query<
-        (Entity, Has<NoIndirectDrawing>),
+        (
+            Entity,
+            Has<NoIndirectDrawing>,
+            Has<OcclusionCulling>,
+            Has<DepthPrepass>,
+            Has<CullingPrepass>,
+        ),
         (With<Camera3d>, Without<NoGraphicsSettings>),
     >,
 ) {
-    for (entity, direct) in &cameras {
+    // no depth can be read back in a browser without webgpu
+    let culls =
+        settings.occlusion_culling && !settings.direct_drawing && !crate::platform::is_web();
+    for (entity, direct, culled, depth, own) in &cameras {
         if direct != settings.direct_drawing {
             match settings.direct_drawing {
                 true => commands.entity(entity).try_insert(NoIndirectDrawing),
                 false => commands.entity(entity).try_remove::<NoIndirectDrawing>(),
             };
+        }
+        if culls && !culled {
+            commands.entity(entity).try_insert(OcclusionCulling);
+        } else if !culls && culled {
+            commands.entity(entity).try_remove::<OcclusionCulling>();
+        }
+        // a prepass an effect or the game put there stays theirs
+        if culls && !depth {
+            commands.entity(entity).try_insert((DepthPrepass, CullingPrepass));
+        } else if !culls && own {
+            commands.entity(entity).try_remove::<(DepthPrepass, CullingPrepass)>();
         }
     }
 }
@@ -314,5 +346,16 @@ mod tests {
         app.world_mut().resource_mut::<RenderSettings>().direct_drawing = false;
         app.update();
         assert!(app.world().get::<NoIndirectDrawing>(camera).is_none());
+        assert!(app.world().get::<OcclusionCulling>(camera).is_none());
+
+        // culling brings the depth prepass and takes it along again
+        app.world_mut().resource_mut::<RenderSettings>().occlusion_culling = true;
+        app.update();
+        assert!(app.world().get::<OcclusionCulling>(camera).is_some());
+        assert!(app.world().get::<DepthPrepass>(camera).is_some());
+        app.world_mut().resource_mut::<RenderSettings>().direct_drawing = true;
+        app.update();
+        assert!(app.world().get::<OcclusionCulling>(camera).is_none());
+        assert!(app.world().get::<DepthPrepass>(camera).is_none());
     }
 }

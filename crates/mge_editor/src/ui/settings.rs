@@ -659,18 +659,23 @@ const ENTRIES: &[Entry] = &[
     graphics!(
         "Advanced",
         direct_drawing,
-        "Direct drawing",
-        "Draws meshes without building the draw calls on the graphics card, which is faster in most maps.",
-        "indirect draw calls culling occlusion performance",
+        "Draw calls",
+        "Direct is faster in most maps. Indirect builds the draw calls on the graphics card. Culled does too and leaves out what is hidden behind other things, which pays in rooms and streets.",
+        "direct indirect draw calls culling occlusion performance",
         |ui, s| {
-            let mut on = s.graphics.direct_drawing == DrawCalls::Direct;
-            if theme::switch(ui, &mut on).changed() {
-                s.graphics.direct_drawing = if on {
-                    DrawCalls::Direct
-                } else {
-                    DrawCalls::Indirect
-                };
-            }
+            let calls = &mut s.graphics.direct_drawing;
+            let current = match calls {
+                DrawCalls::Direct => "Direct",
+                DrawCalls::Indirect => "Indirect",
+                DrawCalls::Culled => "Culled",
+            };
+            super::inspector::choice(ui, current, calls, || {
+                vec![
+                    ("Direct", DrawCalls::Direct),
+                    ("Indirect", DrawCalls::Indirect),
+                    ("Culled", DrawCalls::Culled),
+                ]
+            });
         }
     ),
     entry!(

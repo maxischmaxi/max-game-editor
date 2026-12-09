@@ -146,7 +146,7 @@ if wanted map; then
     done
     # what a single part costs
     for toggle in clock_paused no_sky no_shadows no_bloom no_hdr no_fog no_lod aa=off aa=fxaa \
-        msaa_2 indirect no_render_diag; do
+        msaa_2 indirect occlusion no_render_diag; do
         example map map/day+$toggle map_1 $BIG "${VIEW[@]}" "${DAY[@]}" --toggles $toggle
     done
     example map map/night+no_sky map_1 $BIG "${VIEW[@]}" --hour 0 --toggles no_sky
@@ -162,7 +162,7 @@ if wanted stress; then
         SETTLE=1.5 example stress physics_$size physics_$size $BIG "${VIEW[@]}" "${DAY[@]}"
     done
     example stress open_m/night open_m $BIG "${HIGH[@]}" --hour 0 --fly ${FLIGHT[m]}
-    for toggle in indirect no_lod no_shadows no_sky aa=off; do
+    for toggle in indirect occlusion no_lod no_shadows no_sky aa=off; do
         example stress open_m/fly+$toggle open_m $BIG "${HIGH[@]}" "${DAY[@]}" --fly ${FLIGHT[m]} --toggles $toggle
     done
 fi

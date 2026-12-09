@@ -205,6 +205,7 @@ pub fn graphics_toggles(config: &BenchConfig, settings: &mut GraphicsSettings) {
             "anisotropy" => settings.textures.anisotropy = value.parse().unwrap_or(16),
             "direct" => settings.direct_drawing = DrawCalls::Direct,
             "indirect" => settings.direct_drawing = DrawCalls::Indirect,
+            "occlusion" => settings.direct_drawing = DrawCalls::Culled,
             "aa" => {
                 settings.anti_aliasing = match value {
                     "off" => AntiAliasing::Off,

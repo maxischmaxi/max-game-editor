@@ -322,8 +322,11 @@ pub enum DrawCalls {
     /// Built on the cpu. Measured faster from a handful up to 100 000 objects.
     #[default]
     Direct,
-    /// Built on the gpu, what occlusion culling needs.
+    /// Built on the gpu.
     Indirect,
+    /// Built on the gpu, without what other things hid a frame ago. Pays
+    /// where much is hidden: rooms, streets, a dense wood.
+    Culled,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -779,6 +782,7 @@ fn resources(
         }
         if config.cameras && now.direct_drawing != last.direct_drawing {
             render.direct_drawing = now.direct_drawing == DrawCalls::Direct;
+            render.occlusion_culling = now.direct_drawing == DrawCalls::Culled;
         }
     }
     if config.detail
