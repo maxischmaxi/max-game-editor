@@ -882,7 +882,7 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
     ui.menu_button(
         theme::with_icon(theme::icon::PLUS, "Add Component", theme::TEXT),
         |ui| {
-            let options: [(&str, fn() -> ComponentDef); 30] = [
+            let options: [(&str, fn() -> ComponentDef); 31] = [
                 ("sprite animator", || {
                     ComponentDef::SpriteAnimator(mge_format::SpriteAnimatorDef::default())
                 }),
@@ -955,6 +955,7 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                     ComponentDef::ParticleEmitter(mge_format::ParticleEmitterDef::default())
                 }),
                 ("joint", || ComponentDef::Joint(mge_format::JointDef::default())),
+                ("vehicle", || ComponentDef::Vehicle(mge_format::VehicleDef::car(1.8, 2.6, 0.25, 0.35))),
                 ("character controller", || {
                     ComponentDef::CharacterController(mge_format::CharacterControllerDef::default())
                 }),
@@ -1073,6 +1074,7 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
         ComponentDef::NavModifier(modifier) => nav_modifier_ui(ui, modifier, catalog),
         ComponentDef::NavObstacle(obstacle) => nav_obstacle_ui(ui, obstacle),
         ComponentDef::Joint(joint) => joint_ui(ui, joint, catalog),
+        ComponentDef::Vehicle(vehicle) => vehicle_ui(ui, vehicle, catalog),
         ComponentDef::Path(path) => path_ui(ui, path, catalog),
         ComponentDef::PathFollower(follower) => path_follower_ui(ui, follower, catalog),
         ComponentDef::Water(water) => super::water::water_ui(ui, water, catalog),
@@ -1337,6 +1339,84 @@ fn optional(ui: &mut egui::Ui, value: &mut Option<f32>, new: f32, field: impl Fn
     }
     if let Some(value) = value {
         field(ui, value);
+    }
+}
+
+fn vehicle_ui(ui: &mut egui::Ui, vehicle: &mut mge_format::VehicleDef, catalog: &Catalog) {
+    if !catalog.body {
+        row(ui, "", |ui| {
+            ui.colored_label(theme::WARN, "needs a rigid body on this entity");
+        });
+    }
+    row_hint(ui, "engine", "Newton the driven wheels push with, all of them together.", |ui| {
+        drag(ui, &mut vehicle.engine, 50.0, 0.0);
+    });
+    row_hint(ui, "top speed", "Metres a second at which the engine pushes no more.", |ui| {
+        drag(ui, &mut vehicle.top_speed, 0.1, 0.0);
+    });
+    row(ui, "reverse speed", |ui| drag(ui, &mut vehicle.reverse_speed, 0.1, 0.0));
+    row_hint(ui, "brake", "Newton all wheels together brake with.", |ui| {
+        drag(ui, &mut vehicle.brake, 50.0, 0.0);
+    });
+    row_hint(ui, "parks", "Holds itself when nobody drives it.", |ui| {
+        theme::switch(ui, &mut vehicle.parks);
+    });
+    row(ui, "steer angle", |ui| {
+        ui.add(theme::Slider::new(&mut vehicle.steer_angle, 0.0..=60.0).suffix("°").fixed_decimals(0));
+    });
+    row_hint(ui, "steer at speed", "How much of the angle is left at top speed.", |ui| {
+        ui.add(theme::Slider::new(&mut vehicle.steer_at_speed, 0.05..=1.0));
+    });
+    row_hint(ui, "steer time", "Seconds the wheels take from straight to all the way.", |ui| {
+        drag(ui, &mut vehicle.steer_time, 0.01, 0.0);
+    });
+    row_hint(ui, "grip", "1 is a dry road, less slides.", |ui| {
+        ui.add(theme::Slider::new(&mut vehicle.grip, 0.05..=2.0));
+    });
+    row_hint(ui, "roll", "How much it leans in a turn, 0 for not at all.", |ui| {
+        ui.add(theme::Slider::new(&mut vehicle.roll, 0.0..=1.0));
+    });
+    row_hint(ui, "travel", "Metres a wheel moves up and down from where it rests.", |ui| {
+        drag(ui, &mut vehicle.travel, 0.005, 0.01);
+    });
+    row_hint(ui, "spring", "How often a second the body bounces on its springs. Higher is stiffer.", |ui| {
+        ui.add(theme::Slider::new(&mut vehicle.spring, 0.5..=6.0));
+    });
+    row_hint(ui, "damping", "1 comes to rest without bouncing.", |ui| {
+        ui.add(theme::Slider::new(&mut vehicle.damping, 0.0..=1.5));
+    });
+
+    let mut gone = None;
+    for (index, wheel) in vehicle.wheels.iter_mut().enumerate() {
+        ui.push_id(("wheel", index), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(format!("wheel {}", index + 1)).strong());
+                if theme::icon_button(ui, theme::icon::TRASH, "Remove this wheel").clicked() {
+                    gone = Some(index);
+                }
+            });
+            row_hint(ui, "place", "Where it rests, in the space of this entity. Forward is -z.", |ui| {
+                vec3(ui, &mut wheel.place, 0.01);
+            });
+            row(ui, "radius", |ui| drag(ui, &mut wheel.radius, 0.005, 0.01));
+            row(ui, "steers", |ui| {
+                theme::switch(ui, &mut wheel.steers);
+            });
+            row(ui, "drives", |ui| {
+                theme::switch(ui, &mut wheel.drives);
+            });
+            row(ui, "handbrake", |ui| {
+                theme::switch(ui, &mut wheel.handbrake);
+            });
+            let hint = "The entity that is turned and moved to show the wheel, a child of this one.";
+            row_hint(ui, "shown by", hint, |ui| fields::entity_field(ui, &mut wheel.visual, catalog));
+        });
+    }
+    if let Some(index) = gone {
+        vehicle.wheels.remove(index);
+    }
+    if ui.button("Add wheel").clicked() {
+        vehicle.wheels.push(mge_format::WheelDef::default());
     }
 }
 
@@ -2261,6 +2341,7 @@ fn component_name(component: &ComponentDef) -> &str {
         ComponentDef::NavModifier(_) => "navigation modifier",
         ComponentDef::NavObstacle(_) => "navigation obstacle",
         ComponentDef::Joint(_) => "joint",
+        ComponentDef::Vehicle(_) => "vehicle",
         ComponentDef::Path(_) => "path",
         ComponentDef::PathFollower(_) => "path follower",
         ComponentDef::Water(_) => "water",

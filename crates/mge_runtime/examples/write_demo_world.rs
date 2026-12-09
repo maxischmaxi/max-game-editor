@@ -263,6 +263,12 @@ fn car_prefab() -> PrefabDef {
         )];
         entities.push(wheel);
     }
+    // the wheels of the vehicle are where the cylinders are, and are shown by them
+    let mut vehicle = VehicleDef::car(2.0, 2.6, 0.25, 0.35);
+    for (index, wheel) in vehicle.wheels.iter_mut().enumerate() {
+        wheel.visual = Some(EntityId(index as u64 + 2));
+    }
+    entities[0].components.push(ComponentDef::Vehicle(vehicle));
     PrefabDef { entities }
 }
 

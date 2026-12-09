@@ -423,6 +423,7 @@ impl Deps {
             | ComponentDef::NavObstacle(_)
             | ComponentDef::ReverbZone(_)
             | ComponentDef::Joint(_)
+            | ComponentDef::Vehicle(_)
             | ComponentDef::Path(_)
             | ComponentDef::PathFollower(_)
             | ComponentDef::NavAgent(_)

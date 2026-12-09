@@ -58,6 +58,11 @@ impl EntityDef {
                 ComponentDef::FollowCamera(camera) => visit(&mut camera.target),
                 ComponentDef::PathFollower(follower) => visit(&mut follower.path),
                 ComponentDef::Joint(joint) => visit(&mut joint.other),
+                ComponentDef::Vehicle(vehicle) => {
+                    for wheel in &mut vehicle.wheels {
+                        visit(&mut wheel.visual);
+                    }
+                }
                 _ => {}
             }
         }
@@ -123,6 +128,8 @@ pub enum ComponentDef {
     Behavior(crate::BehaviorRefDef),
     /// Joins the body of the entity to another one.
     Joint(crate::JointDef),
+    /// Makes the body of the entity drive on wheels.
+    Vehicle(crate::VehicleDef),
 }
 
 /// Reports what enters and leaves the sensor colliders of the entity.

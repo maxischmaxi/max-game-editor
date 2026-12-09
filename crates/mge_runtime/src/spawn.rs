@@ -377,6 +377,13 @@ impl Spawner<'_, '_> {
                     None => warn!("a path follower has no path to follow"),
                 }
             }
+            ComponentDef::Vehicle(def) => {
+                let visuals = (def.wheels.iter())
+                    .map(|wheel| wheel.visual.and_then(|visual| ids.get(&visual).copied()))
+                    .collect();
+                let vehicle = crate::vehicle::Vehicle::new(def.clone()).with_visuals(visuals);
+                self.commands.entity(entity).insert(vehicle);
+            }
             ComponentDef::Joint(def) => {
                 let mut joint = crate::joint::Joint::new(*def);
                 if let Some(other) = def.other.and_then(|other| ids.get(&other).copied()) {
@@ -687,6 +694,20 @@ pub fn patch_entity(commands: &mut EntityCommands, def: &EntityDef) {
             }
             ComponentDef::ReverbZone(def) => {
                 commands.insert(crate::audio::ReverbZone::new(*def));
+            }
+            ComponentDef::Vehicle(def) => {
+                let def = def.clone();
+                // the wheels stay the ones that are shown
+                commands.queue(move |mut entity: EntityWorldMut| {
+                    let same = (entity.get::<crate::vehicle::Vehicle>())
+                        .is_some_and(|vehicle| vehicle.def.wheels == def.wheels);
+                    match entity.get_mut::<crate::vehicle::Vehicle>() {
+                        Some(mut vehicle) if same => vehicle.def = def,
+                        _ => {
+                            entity.insert(crate::vehicle::Vehicle::new(def));
+                        }
+                    }
+                });
             }
             // joined anew, from the pose the bodies have now
             ComponentDef::Joint(def) => {
@@ -1058,6 +1079,7 @@ fn respawned(entities: &[EntityDef], wanted: &[EntityId]) -> HashSet<EntityId> {
                             | ComponentDef::FollowCamera(_)
                             | ComponentDef::PathFollower(_)
                             | ComponentDef::Joint(_)
+                            | ComponentDef::Vehicle(_)
                     )
                 })
         })

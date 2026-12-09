@@ -257,6 +257,7 @@ mod dof;
 mod feet;
 pub mod follow;
 pub mod joint;
+pub mod vehicle;
 pub mod nav;
 pub mod behavior;
 pub mod perception;
@@ -390,6 +391,7 @@ pub mod prelude {
     };
     pub use mge_format::{BehaviorDef, BehaviorKind, BehaviorNodeDef, KeyDef, KeyKind, KeyTest, SetValue};
     pub use crate::joint::{Joint, JointBroke, JointDef, JointKind, JointMotorDef, JointTick};
+    pub use crate::vehicle::{Vehicle, VehicleDef, VehicleIntent, VehicleTick, WheelDef, WheelState};
     pub use crate::perception::{
         Heard, Known, Lost, Noise, Perception, PerceptionTick, ShotLoudness, Spotted,
     };
@@ -678,6 +680,7 @@ impl Plugin for MgePlugin {
         combat::plugin(app);
         follow::plugin(app);
         joint::plugin(app);
+        vehicle::plugin(app);
         origin::plugin(app);
         nav::plugin(app);
         behavior::plugin(app);

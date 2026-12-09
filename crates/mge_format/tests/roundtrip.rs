@@ -455,6 +455,14 @@ fn navmeshes_round_trip() {
         motor: Some(mge_format::JointMotorDef::default()),
         ..Default::default()
     }));
+    blocker.components.push(ComponentDef::Vehicle(mge_format::VehicleDef {
+        wheels: vec![mge_format::WheelDef {
+            visual: Some(EntityId(1)),
+            steers: true,
+            ..Default::default()
+        }],
+        ..mge_format::VehicleDef::car(1.8, 2.6, 0.25, 0.35)
+    }));
     blocker.components.push(ComponentDef::ReverbZone(mge_format::ReverbZoneDef {
         room: 0.9,
         ..Default::default()

@@ -1,5 +1,5 @@
 (
-    version: 4,
+    version: 12,
     data: (
         entities: [
             (
@@ -52,6 +52,55 @@
                         ccd: false,
                         initial_linear_velocity: (0.0, 0.0, 0.0),
                         initial_angular_velocity: (0.0, 0.0, 0.0),
+                    )),
+                    Vehicle((
+                        wheels: [
+                            (
+                                place: (-1.0, -0.25, -1.3),
+                                radius: 0.35,
+                                steers: true,
+                                drives: false,
+                                handbrake: false,
+                                visual: Some(2),
+                            ),
+                            (
+                                place: (1.0, -0.25, -1.3),
+                                radius: 0.35,
+                                steers: true,
+                                drives: false,
+                                handbrake: false,
+                                visual: Some(3),
+                            ),
+                            (
+                                place: (-1.0, -0.25, 1.3),
+                                radius: 0.35,
+                                steers: false,
+                                drives: true,
+                                handbrake: true,
+                                visual: Some(4),
+                            ),
+                            (
+                                place: (1.0, -0.25, 1.3),
+                                radius: 0.35,
+                                steers: false,
+                                drives: true,
+                                handbrake: true,
+                                visual: Some(5),
+                            ),
+                        ],
+                        travel: 0.15,
+                        spring: 2.0,
+                        damping: 0.5,
+                        engine: 6000.0,
+                        top_speed: 30.0,
+                        reverse_speed: 8.0,
+                        brake: 10000.0,
+                        steer_angle: 32.0,
+                        steer_at_speed: 0.35,
+                        steer_time: 0.25,
+                        grip: 1.0,
+                        roll: 0.6,
+                        parks: true,
                     )),
                 ],
             ),
