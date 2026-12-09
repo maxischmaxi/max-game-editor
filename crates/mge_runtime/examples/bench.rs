@@ -62,6 +62,9 @@ fn main() {
         .add_plugins(BenchPlugin(config))
         .add_systems(Startup, (setup, crowd))
         .add_systems(Update, (open, fly))
+        .add_observer(|shifted: On<OriginShifted>, origin: Res<WorldOrigin>| {
+            info!("the scene moved back by {}, the origin is at {}", shifted.by, origin.offset());
+        })
         .run();
 }
 
@@ -74,13 +77,21 @@ fn setup(mut commands: Commands, server: Res<AssetServer>, open: Res<Open>, conf
     commands.spawn((Camera3d::default(), transform));
 }
 
-/// Moves the camera along the path of the run.
-fn fly(view: Res<BenchCamera>, mut cameras: Query<&mut Transform, With<Camera3d>>) {
-    let Some(view) = view.0.filter(|_| view.is_changed()) else {
+/// Moves the camera along the path of the run. The path is in the world of
+/// the map, the camera in the scene, which a map with an origin distance
+/// moves back now and then.
+fn fly(
+    view: Res<BenchCamera>,
+    origin: Res<WorldOrigin>,
+    mut cameras: Query<&mut Transform, With<Camera3d>>,
+) {
+    let Some(view) = view.0.filter(|_| view.is_changed() || origin.is_changed()) else {
         return;
     };
+    let mut place = view.transform();
+    place.translation = origin.to_scene(place.translation.as_dvec3());
     for mut transform in &mut cameras {
-        *transform = view.transform();
+        *transform = place;
     }
 }
 
