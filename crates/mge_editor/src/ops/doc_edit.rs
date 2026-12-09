@@ -19,6 +19,7 @@ const MADE: &[&str] = &[
     "sheet",
     "interface",
     "animator",
+    "behavior",
     "clip",
 ];
 
@@ -29,7 +30,7 @@ pub const OPS: &[OpSpec] = &[
         verb: "create",
         title: "Create a document",
         description: "Makes a new document: map, prefab, material, table, text, cue, effect, \
-                      sheet, interface, animator or clip. Without `name` it gets a free one. \
+                      sheet, interface, animator, behavior or clip. Without `name` it gets a free one. \
                       `value` is a merge patch on what a new one starts as, in the form doc_get \
                       shows. Animators and clips are named by their path, `model` is the model \
                       they are for. Answers with the name to use from then on.",
@@ -58,7 +59,7 @@ pub const OPS: &[OpSpec] = &[
         description: "Changes a document with a json merge patch (rfc 7386) on what doc_get \
                       shows: objects merge, null removes a key, arrays are replaced whole. \
                       Works for world, material, table, text, cue, effect, sheet, interface, \
-                      animator, clip, collider and lod. Maps and prefabs are changed with the \
+                      animator, behavior, clip, collider and lod. Maps and prefabs are changed with the \
                       entity and map tools. In the world only the settings change, its lists of \
                       documents follow doc_create, doc_rename and doc_delete.",
         input_schema: || {
@@ -82,7 +83,7 @@ pub const OPS: &[OpSpec] = &[
         verb: "rename",
         title: "Rename a document",
         description: "Gives a document another name, its file moves along and what refers to \
-                      it follows. Kinds named by path (animator, clip, collider, lod) take the \
+                      it follows. Kinds named by path (animator, behavior, clip, collider, lod) take the \
                       new file name without folder and ending.",
         input_schema: || {
             object(
@@ -216,8 +217,22 @@ fn put(editor: &mut Editor, kind: &str, name: &str, value: Value) -> Result<bool
         "cue" => stepped!(cues, name, *name).dirty = true,
         "animator" => {
             docs::load(&mut editor.project, kind, name);
+            if !editor.project.animators.iter().any(|doc| doc.is(name)) {
+                return Err(missing(kind, name));
+            }
             let path = AssetRef::new(name);
             stepped!(animators, path, path).settle();
+        }
+        "behavior" => {
+            docs::load(&mut editor.project, kind, name);
+            if !editor.project.behaviors.iter().any(|doc| doc.is(name)) {
+                return Err(missing(kind, name));
+            }
+            let path = AssetRef::new(name);
+            // one that cannot run is not taken
+            let after: mge_format::BehaviorDef = of(value.clone(), kind)?;
+            after.check().map_err(OpError::invalid)?;
+            stepped!(behaviors, path, path).settle();
         }
         "clip" => {
             docs::load(&mut editor.project, kind, name);
@@ -349,6 +364,10 @@ pub(super) fn create(ctx: &mut Ctx, args: Value) -> OpResult {
             let index = project.new_animator(model.as_ref()).map_err(&made)?;
             project.animators[index].path.as_str().to_owned()
         }
+        "behavior" => {
+            let index = project.new_behavior(wished.unwrap_or("new")).map_err(&made)?;
+            project.behaviors[index].path.as_str().to_owned()
+        }
         "clip" => {
             let index = project.new_clip(model.as_ref()).map_err(&made)?;
             project.clips[index].path.as_str().to_owned()
@@ -448,7 +467,7 @@ fn rename(ctx: &mut Ctx, args: Value) -> OpResult {
         "sheet" => {
             at(project.sheets.iter().map(|doc| &doc.name).collect()).map(RenameTarget::Sheet)
         }
-        "animator" | "clip" | "collider" | "lod" | "rig" => project
+        "animator" | "behavior" | "clip" | "collider" | "lod" | "rig" => project
             .assets
             .iter()
             .any(|file| file == name)
@@ -540,7 +559,7 @@ fn remove(editor: &mut Editor, kind: &str, name: &str) -> Result<(), OpError> {
         "cue" => project.cue(name).map(Doomed::Cue),
         "effect" => project.effect(name).map(Doomed::Effect),
         "sheet" => project.sheet(name).map(Doomed::Sheet),
-        "animator" | "clip" | "collider" | "lod" | "rig" => project
+        "animator" | "behavior" | "clip" | "collider" | "lod" | "rig" => project
             .assets
             .iter()
             .any(|file| file == name)
@@ -641,6 +660,65 @@ mod tests {
             );
             assert_eq!(again.err().unwrap().code, OpError::NOT_FOUND, "{kind}");
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_behavior_tree_is_written_from_outside() {
+        let (mut editor, root) = editor("doc_behavior");
+        let made = run(
+            &mut editor,
+            "doc_create",
+            json!({"kind": "behavior", "name": "guard"}),
+        );
+        let name = made.unwrap().structured["name"].clone();
+        assert_eq!(name, "assets/ai/guard.behavior.ron");
+        let listed = run(&mut editor, "doc_list", json!({"kind": "behavior"})).unwrap();
+        assert!(listed.structured["behavior"].as_array().unwrap().contains(&name));
+
+        let tree = json!({
+            "keys": [{"name": "post", "kind": {"Point": [1.0, 0.0, 2.0]}}],
+            "nodes": [
+                {"kind": {"Sequence": {"reactive": false}}, "children": [1, 2]},
+                {"kind": {"MoveTo": {"key": "post", "reach": 0.5}}, "position": [0.0, 80.0]},
+                {"kind": {"Wait": {"seconds": 2.0, "spread": 1.0}}, "position": [180.0, 80.0]},
+            ],
+        });
+        let changed = run(
+            &mut editor,
+            "doc_update",
+            json!({"kind": "behavior", "name": name, "patch": tree}),
+        );
+        let changed = changed.unwrap_or_else(|error| panic!("{}", error.message));
+        assert_eq!(changed.structured["changed"], true);
+        let read = run(&mut editor, "doc_get", json!({"kind": "behavior", "name": name}));
+        let read = read.unwrap().structured;
+        assert_eq!(read["nodes"][1]["kind"]["MoveTo"]["key"], "post");
+        assert_eq!(read["nodes"][0]["children"], json!([1, 2]));
+
+        run(&mut editor, "doc_open", json!({"kind": "behavior", "name": name})).unwrap();
+        assert_eq!(editor.workspace, crate::workspace::Workspace::Ai);
+        assert_eq!(editor.behavior_doc().unwrap().def.nodes.len(), 3);
+        let none = run(&mut editor, "doc_open", json!({"kind": "behavior", "name": "nope"}));
+        assert_eq!(none.err().unwrap().code, OpError::NOT_FOUND);
+
+        // a tree that cannot run is refused and nothing changes
+        let knot = json!({"nodes": [
+            {"kind": {"Sequence": {"reactive": false}}, "children": [1]},
+            {"kind": {"Sequence": {"reactive": false}}, "children": [0]},
+        ]});
+        let wrong = run(
+            &mut editor,
+            "doc_update",
+            json!({"kind": "behavior", "name": name, "patch": knot}),
+        );
+        assert_eq!(wrong.err().unwrap().code, OpError::INVALID);
+        let still = run(&mut editor, "doc_get", json!({"kind": "behavior", "name": name}));
+        assert_eq!(still.unwrap().structured, read);
+
+        run(&mut editor, "doc_delete", json!({"kind": "behavior", "name": name})).unwrap();
+        let listed = run(&mut editor, "doc_list", json!({"kind": "behavior"})).unwrap();
+        assert!(!listed.structured["behavior"].as_array().unwrap().contains(&name));
         let _ = std::fs::remove_dir_all(root);
     }
 

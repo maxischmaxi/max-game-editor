@@ -688,6 +688,11 @@ impl NavAgent {
         self.goal.is_some()
     }
 
+    /// Whether it stands where it was sent last.
+    pub fn arrived(&self) -> bool {
+        self.reached.is_some()
+    }
+
     /// The corners still ahead, to draw them.
     pub fn corners(&self) -> &[Vec3] {
         self.path.get(self.corner..).unwrap_or_default()
@@ -713,11 +718,15 @@ pub struct PathFailed {
     pub entity: Entity,
 }
 
+/// The agents are steered in it, in [`FixedUpdate`].
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NavTick;
+
 pub(crate) fn plugin(app: &mut App) {
     app.init_asset::<MgeNavMesh>()
         .init_asset_loader::<MgeNavMeshLoader>()
         .add_systems(PreUpdate, build)
-        .add_systems(FixedUpdate, steer.before(CharacterTick));
+        .add_systems(FixedUpdate, steer.in_set(NavTick).before(CharacterTick));
 }
 
 /// Puts the mesh on the map root once its file is read, and again when

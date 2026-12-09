@@ -436,6 +436,17 @@ impl Spawner<'_, '_> {
                         .insert(MgeAnimator::new(handle.clone()));
                 }
             }
+            ComponentDef::Behavior(def) => {
+                if let Some(handle) = deps.behaviors.get(&def.asset) {
+                    let mut behavior = crate::behavior::MgeBehavior::new(handle.clone());
+                    for (key, value) in &def.values {
+                        if let Some(value) = crate::behavior::start_value(value, ids) {
+                            behavior.set(key, value);
+                        }
+                    }
+                    self.commands.entity(entity).insert(behavior);
+                }
+            }
             ComponentDef::Game(game) => {
                 let Some(type_id) = self.game.get(&game.name) else {
                     if self.unknown.insert(game.name.clone()) {
@@ -788,6 +799,7 @@ fn merge_deps(base: &Deps, extra: &Deps) -> Deps {
         colliders: merge(&base.colliders, &extra.colliders),
         lods: merge(&base.lods, &extra.lods),
         animators: merge(&base.animators, &extra.animators),
+        behaviors: merge(&base.behaviors, &extra.behaviors),
         rigs: merge(&base.rigs, &extra.rigs),
         sounds: merge(&base.sounds, &extra.sounds),
         effects: merge(&base.effects, &extra.effects),
@@ -996,6 +1008,7 @@ fn respawned(entities: &[EntityDef], wanted: &[EntityId]) -> HashSet<EntityId> {
                     matches!(
                         component,
                         ComponentDef::Game(_)
+                            | ComponentDef::Behavior(_)
                             | ComponentDef::FollowCamera(_)
                             | ComponentDef::PathFollower(_)
                     )

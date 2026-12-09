@@ -23,6 +23,7 @@ pub enum Kind {
     Interface,
     Model,
     Animation,
+    Behavior,
     Texture,
     Sound,
     Cue,
@@ -33,12 +34,13 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 12] = [
+    pub const ALL: [Kind; 13] = [
         Kind::Material,
         Kind::Prefab,
         Kind::Interface,
         Kind::Model,
         Kind::Animation,
+        Kind::Behavior,
         Kind::Texture,
         Kind::Sound,
         Kind::Cue,
@@ -55,6 +57,7 @@ impl Kind {
             Kind::Interface => "Interfaces",
             Kind::Model => "Models",
             Kind::Animation => "Animations",
+            Kind::Behavior => "Behavior Trees",
             Kind::Texture => "Textures",
             Kind::Sound => "Sounds",
             Kind::Cue => "Sound Cues",
@@ -70,6 +73,8 @@ impl Kind {
             Kind::Model
         } else if project::is_clip(file) || project::is_animator(file) {
             Kind::Animation
+        } else if project::is_behavior(file) {
+            Kind::Behavior
         } else if has_extension(file, &["png", "jpg", "jpeg", "webp", "ktx2", "hdr", "exr"]) {
             Kind::Texture
         } else if project::is_sound(file) {

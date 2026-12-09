@@ -6,6 +6,7 @@
 
 mod anim;
 mod anim_graph;
+mod behavior_graph;
 mod bench;
 mod beside;
 mod browse;

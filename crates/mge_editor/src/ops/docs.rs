@@ -19,6 +19,7 @@ pub const KINDS: &[&str] = &[
     "sheet",
     "interface",
     "animator",
+    "behavior",
     "clip",
     "collider",
     "lod",
@@ -32,7 +33,7 @@ pub const OPS: &[OpSpec] = &[
         verb: "list",
         title: "List documents",
         description: "The names of the documents of the project by kind: world, map, prefab, \
-                      material, table, text, cue, effect, sheet, interface, animator, clip, \
+                      material, table, text, cue, effect, sheet, interface, animator, behavior, clip, \
                       collider, lod, rig. Kinds without a name of their own are listed by path.",
         input_schema: || {
             object(
@@ -74,13 +75,14 @@ pub const OPS: &[OpSpec] = &[
         name: "doc_open",
         group: "doc",
         verb: "open",
-        title: "Open a map or prefab",
+        title: "Open a document",
         description: "Makes a map or a prefab the open document, the one edits without `doc` \
-                      go to and the window shows.",
+                      go to and the window shows. An animator or a behavior tree, named by its \
+                      path, is shown in its workspace.",
         input_schema: || {
             object(
                 json!({
-                    "kind": {"type": "string", "enum": ["map", "prefab"]},
+                    "kind": {"type": "string", "enum": ["map", "prefab", "animator", "behavior"]},
                     "name": {"type": "string"},
                 }),
                 &["kind", "name"],
@@ -117,8 +119,12 @@ pub fn names(project: &Project, kind: &str) -> Option<Vec<String>> {
             .collect(),
         // these are read when they are first needed, the files say what there is
         "animator" => known(
-            project.animators.iter().map(|doc| path(&doc.path)),
+            (project.animators.iter().filter(|doc| !doc.gone)).map(|doc| path(&doc.path)),
             &project.kinds.animators,
+        ),
+        "behavior" => known(
+            (project.behaviors.iter().filter(|doc| !doc.gone)).map(|doc| path(&doc.path)),
+            &project.kinds.behaviors,
         ),
         "clip" => known(
             project.clips.iter().map(|doc| path(&doc.path)),
@@ -154,6 +160,9 @@ pub fn load(project: &mut Project, kind: &str, name: &str) {
     match kind {
         "animator" if project.kinds.animators.iter().any(|file| file == name) => {
             let _ = project.animator(&path);
+        }
+        "behavior" if project.kinds.behaviors.iter().any(|file| file == name) => {
+            let _ = project.behavior(&path);
         }
         "clip" if project.kinds.clips.iter().any(|file| file == name) => {
             let _ = project.clip(&path);
@@ -236,7 +245,14 @@ pub fn read(project: &Project, kind: &str, name: &str) -> Result<Value, OpError>
             project
                 .animators
                 .iter()
-                .find(|doc| doc.path.as_str() == name)
+                .find(|doc| doc.is(name))
+                .map(|doc| &doc.def),
+        ),
+        "behavior" => value(
+            project
+                .behaviors
+                .iter()
+                .find(|doc| doc.is(name))
                 .map(|doc| &doc.def),
         ),
         "clip" => value(
@@ -348,8 +364,33 @@ struct Open {
 
 fn open(ctx: &mut Ctx, args: Value) -> OpResult {
     let args: Open = parse(args)?;
+    if args.kind == "animator" || args.kind == "behavior" {
+        let path = mge_format::AssetRef::new(args.name.as_str());
+        let shown = match args.kind.as_str() {
+            "animator" => {
+                ctx.editor.open_animator(&path);
+                ctx.editor.animator_doc().is_some_and(|doc| doc.path == path)
+            }
+            _ => {
+                ctx.editor.open_behavior(&path);
+                ctx.editor.behavior_doc().is_some_and(|doc| doc.path == path)
+            }
+        };
+        if !shown {
+            return Err(OpError::not_found(format!(
+                "there is no {} {} that can be read",
+                args.kind, args.name
+            )));
+        }
+        return Ok(Reply::said(
+            format!("{} is open", args.name),
+            json!({"doc": format!("{}:{}", args.kind, args.name)}),
+        ));
+    }
     if args.kind != "map" && args.kind != "prefab" {
-        return Err(OpError::invalid("only a map or a prefab can be opened"));
+        return Err(OpError::invalid(
+            "only a map, a prefab, an animator or a behavior tree can be opened",
+        ));
     }
     let doc = format!("{}:{}", args.kind, args.name);
     let doc = super::open_for_edit(ctx.editor, Some(&doc))?;

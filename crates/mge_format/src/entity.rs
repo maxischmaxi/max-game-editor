@@ -50,6 +50,11 @@ impl EntityDef {
                         value.visit_entities(visit);
                     }
                 }
+                ComponentDef::Behavior(behavior) => {
+                    for value in behavior.values.values_mut() {
+                        value.visit_entities(visit);
+                    }
+                }
                 ComponentDef::FollowCamera(camera) => visit(&mut camera.target),
                 ComponentDef::PathFollower(follower) => visit(&mut follower.path),
                 _ => {}
@@ -108,6 +113,8 @@ pub enum ComponentDef {
     SpriteAnimator(crate::SpriteAnimatorDef),
     /// A box in which surfaces mirror what is seen from its middle.
     ReflectionProbe(crate::ReflectionProbeDef),
+    /// Lets the entity decide by itself what it does, by a behavior tree.
+    Behavior(crate::BehaviorRefDef),
 }
 
 /// Reports what enters and leaves the sensor colliders of the entity.

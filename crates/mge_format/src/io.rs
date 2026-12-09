@@ -28,6 +28,7 @@ pub enum DocumentKind {
     Lang = 17,
     NavMesh = 18,
     SpriteSheet = 19,
+    Behavior = 20,
 }
 
 #[derive(Debug, thiserror::Error)]

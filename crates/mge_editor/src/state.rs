@@ -110,6 +110,7 @@ pub struct Editor {
     pub collider: ColliderState,
     pub anim: AnimState,
     pub data: crate::table_edit::DataState,
+    pub behavior: crate::behavior_graph::BehaviorState,
     pub ui_edit: crate::ui_edit::UiEdit,
     pub vfx: crate::vfx_edit::VfxEdit,
     pub sheet: crate::sheet_edit::SheetEdit,
@@ -609,6 +610,7 @@ impl Editor {
             collider: ColliderState::default(),
             anim: AnimState::default(),
             data: Default::default(),
+            behavior: Default::default(),
             ui_edit: Default::default(),
             vfx: Default::default(),
             sheet: Default::default(),
@@ -1342,6 +1344,9 @@ impl Editor {
             }
             return self.table_doc().is_some_and(|doc| doc.can_undo());
         }
+        if self.workspace == Workspace::Ai {
+            return self.behavior_doc().is_some_and(|doc| doc.can_undo());
+        }
         if self.workspace == Workspace::Collider {
             return self.collider_doc().is_some_and(|doc| doc.can_undo());
         }
@@ -1378,6 +1383,9 @@ impl Editor {
                 return doc.can_redo();
             }
             return self.table_doc().is_some_and(|doc| doc.can_redo());
+        }
+        if self.workspace == Workspace::Ai {
+            return self.behavior_doc().is_some_and(|doc| doc.can_redo());
         }
         if self.workspace == Workspace::Collider {
             return self.collider_doc().is_some_and(|doc| doc.can_redo());
@@ -1426,6 +1434,14 @@ impl Editor {
             } else if let Some(doc) = self.table_doc_mut() {
                 doc.undo();
             }
+            return;
+        }
+        if self.workspace == Workspace::Ai {
+            if let Some(doc) = self.behavior_doc_mut() {
+                doc.undo();
+            }
+            self.behavior.picked = None;
+            self.behavior.linking = None;
             return;
         }
         // the collider workspace keeps its own steps per file
@@ -1518,6 +1534,14 @@ impl Editor {
             } else if let Some(doc) = self.table_doc_mut() {
                 doc.redo();
             }
+            return;
+        }
+        if self.workspace == Workspace::Ai {
+            if let Some(doc) = self.behavior_doc_mut() {
+                doc.redo();
+            }
+            self.behavior.picked = None;
+            self.behavior.linking = None;
             return;
         }
         if self.workspace == Workspace::Collider {
@@ -1836,6 +1860,7 @@ impl Editor {
                 | Workspace::Ui
                 | Workspace::Vfx
                 | Workspace::Sprites
+                | Workspace::Ai
         )
     }
 

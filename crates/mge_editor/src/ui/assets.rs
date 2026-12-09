@@ -40,6 +40,7 @@ enum Action {
     NewSheet(Option<String>),
     /// A cue of the picked sound files.
     NewCue,
+    NewBehavior,
     /// What a double click does.
     Open(String),
     Place(String),
@@ -377,6 +378,9 @@ fn create_items(ui: &mut egui::Ui, pass: &mut Pass) {
     if theme::menu_item(ui, icon::GRID_FOUR, "Sprite Sheet") {
         pass.action = Some(Action::NewSheet(None));
     }
+    if theme::menu_item(ui, icon::TREE_STRUCTURE, "Behavior Tree") {
+        pass.action = Some(Action::NewBehavior);
+    }
     if theme::menu_item(ui, icon::SPARKLE, "Effect") {
         pass.action = Some(Action::NewEffect(None));
     }
@@ -417,6 +421,7 @@ fn kind_icon(kind: Kind) -> &'static str {
         Kind::Interface => icon::LAYOUT,
         Kind::Model => icon::CUBE,
         Kind::Animation => icon::PERSON_SIMPLE_WALK,
+        Kind::Behavior => icon::TREE_STRUCTURE,
         Kind::Texture => icon::FILE_IMAGE,
         Kind::Sound => icon::SPEAKER_HIGH,
         Kind::Cue => icon::WAVEFORM,
@@ -1030,7 +1035,12 @@ fn item_menu(ui: &mut egui::Ui, editor: &Editor, pass: &mut Pass, item: &Item) {
                 pass.action = Some(Action::NewSheet(Some(path())));
             }
         }
-        Kind::Animation | Kind::Interface | Kind::Cue | Kind::Effect | Kind::SpriteSheet => {
+        Kind::Animation
+        | Kind::Behavior
+        | Kind::Interface
+        | Kind::Cue
+        | Kind::Effect
+        | Kind::SpriteSheet => {
             if theme::menu_item(ui, icon::PENCIL_SIMPLE, "Edit") {
                 pass.action = Some(Action::Open(path()));
             }
@@ -1156,6 +1166,7 @@ fn run(editor: &mut Editor, action: Action) {
                 Err(error) => editor.status = format!("could not create effect: {error}"),
             }
         }
+        Action::NewBehavior => editor.new_behavior(),
         Action::NewCue => {
             let sounds: Vec<&Item> = (editor.browser.picked.iter())
                 .filter_map(|path| editor.browser.item(path))
@@ -1195,6 +1206,7 @@ fn run(editor: &mut Editor, action: Action) {
                     editor.open_animator(&AssetRef::new(path));
                 }
                 Kind::Animation => editor.open_clip(&AssetRef::new(path)),
+                Kind::Behavior => editor.open_behavior(&AssetRef::new(path)),
                 _ => run(editor, Action::OpenFile(path)),
             }
         }

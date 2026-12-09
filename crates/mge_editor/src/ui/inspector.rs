@@ -33,6 +33,11 @@ pub(super) struct Catalog<'a> {
     pub prefabs: &'a [MapDoc],
     pub colliders: Vec<&'a str>,
     pub animators: Vec<&'a str>,
+    pub behaviors: Vec<&'a str>,
+    /// The behavior trees that are open, for the keys an entity can start with.
+    pub behavior_docs: &'a [crate::project::BehaviorDoc],
+    /// Trees whose file could not be read, they are not asked for again.
+    pub unreadable: Option<&'a std::collections::HashSet<AssetRef>>,
     /// Sound cues first, then sound files.
     pub sounds: Vec<&'a str>,
     pub effects: Vec<&'a str>,
@@ -96,6 +101,9 @@ pub(super) enum Wish {
     /// Open this detail level file in its workspace.
     EditLod(AssetRef),
     EditAnimator(AssetRef),
+    EditBehavior(AssetRef),
+    /// Read this behavior tree, its keys are asked for.
+    LoadBehavior(AssetRef),
     /// Open this effect in its workspace.
     OpenEffect(AssetRef),
     /// Open this sprite sheet in its workspace.
@@ -138,6 +146,9 @@ impl<'a> Catalog<'a> {
             prefabs: &project.prefabs,
             colliders: project.colliders.iter().map(|c| c.path.as_str()).collect(),
             animators: files(&project.kinds.animators),
+            behaviors: files(&project.kinds.behaviors),
+            behavior_docs: &project.behaviors,
+            unreadable: None,
             sounds: (project.cues.iter().map(|cue| cue.path.as_str()))
                 .chain(project.kinds.sounds.iter().map(String::as_str))
                 .collect(),
@@ -217,6 +228,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     let baking = crate::impostor::busy(editor);
     let mut catalog = Catalog::new(&editor.project);
     catalog.playing = editor.sound.playing();
+    catalog.unreadable = Some(&editor.behavior.unreadable);
     catalog.model = model.clone();
     catalog.lod_model = lod_model.clone();
     // a placed prefab has a picture of all of it as its only level
@@ -354,6 +366,13 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
             }
         }
         Some(Wish::EditAnimator(path)) => editor.open_animator(&path),
+        Some(Wish::EditBehavior(path)) => editor.open_behavior(&path),
+        Some(Wish::LoadBehavior(path)) => {
+            // one that cannot be read is not asked for again and again
+            if editor.project.behavior(&path).is_err() {
+                editor.behavior.unreadable.insert(path);
+            }
+        }
         Some(Wish::OpenEffect(path)) => {
             if let Some(index) = editor.project.effect_at(&path) {
                 editor.open_effect(index);
@@ -859,7 +878,7 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
     ui.menu_button(
         theme::with_icon(theme::icon::PLUS, "Add Component", theme::TEXT),
         |ui| {
-            let options: [(&str, fn() -> ComponentDef); 25] = [
+            let options: [(&str, fn() -> ComponentDef); 26] = [
                 ("sprite animator", || {
                     ComponentDef::SpriteAnimator(mge_format::SpriteAnimatorDef::default())
                 }),
@@ -908,6 +927,12 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                 ("animator", || {
                     ComponentDef::Animator(mge_format::AnimatorRefDef {
                         asset: AssetRef::new(""),
+                    })
+                }),
+                ("behavior", || {
+                    ComponentDef::Behavior(mge_format::BehaviorRefDef {
+                        asset: AssetRef::new(""),
+                        values: BTreeMap::new(),
                     })
                 }),
                 ("marker", || ComponentDef::Marker(MarkerDef::default())),
@@ -1059,6 +1084,7 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
         ComponentDef::AudioListener => {
             ui.weak("Sounds are heard from here. Without one the camera hears.");
         }
+        ComponentDef::Behavior(behavior) => behavior_ui(ui, behavior, catalog),
         ComponentDef::Animator(animator) => {
             row(ui, "file", |ui| {
                 pick_required(ui, "animator", &mut animator.asset, &catalog.animators);
@@ -1078,6 +1104,87 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
             });
         }
     });
+}
+
+/// The tree an entity thinks with, and what it knows from the start.
+fn behavior_ui(ui: &mut egui::Ui, behavior: &mut mge_format::BehaviorRefDef, catalog: &Catalog) {
+    use mge_format::KeyKind;
+    row(ui, "file", |ui| {
+        pick_required(ui, "behavior", &mut behavior.asset, &catalog.behaviors);
+    });
+    let chosen = !behavior.asset.as_str().is_empty();
+    row(ui, "", |ui| {
+        let button = ui
+            .add_enabled(chosen, egui::Button::new("Edit in AI tab"))
+            .on_hover_text("What it does, and what makes it do something else.");
+        if button.clicked() {
+            (catalog.wish).set(Some(Wish::EditBehavior(behavior.asset.clone())));
+        }
+    });
+    let doc = (catalog.behavior_docs.iter()).find(|doc| doc.is(behavior.asset.as_str()));
+    let Some(doc) = doc else {
+        let unreadable = (catalog.unreadable).is_some_and(|files| files.contains(&behavior.asset));
+        if unreadable {
+            ui.colored_label(theme::DANGER, "The file cannot be read.");
+        } else if chosen && catalog.behaviors.contains(&behavior.asset.as_str()) {
+            catalog
+                .wish
+                .set(Some(Wish::LoadBehavior(behavior.asset.clone())));
+        }
+        return;
+    };
+    // what the tree does not know any more is of no use
+    (behavior.values).retain(|name, _| doc.def.keys.iter().any(|key| key.name == *name));
+    for key in &doc.def.keys {
+        let stock = match &key.kind {
+            KeyKind::Bool(value) => PropertyValue::Bool(*value),
+            KeyKind::Int(value) => PropertyValue::Int((*value).into()),
+            KeyKind::Float(value) => PropertyValue::Float((*value).into()),
+            KeyKind::Text(value) => PropertyValue::String(value.clone()),
+            KeyKind::Point(value) => PropertyValue::Vec3(value.unwrap_or_default()),
+            KeyKind::Entity => PropertyValue::Entity(None),
+        };
+        // the kind of a key can change after a value was set
+        if (behavior.values.get(&key.name))
+            .is_some_and(|value| property_type(value) != property_type(&stock))
+        {
+            behavior.values.remove(&key.name);
+        }
+        row(ui, &key.name, |ui| {
+            let mut own = behavior.values.contains_key(&key.name);
+            let hint = "Its own value. Without it the entity starts with what the tree says.";
+            if ui.checkbox(&mut own, "").on_hover_text(hint).changed() {
+                if own {
+                    behavior.values.insert(key.name.clone(), stock.clone());
+                } else {
+                    behavior.values.remove(&key.name);
+                }
+            }
+            match behavior.values.get_mut(&key.name) {
+                Some(PropertyValue::Bool(value)) => {
+                    ui.checkbox(value, "");
+                }
+                Some(PropertyValue::Int(value)) => {
+                    ui.add(DragValue::new(value));
+                }
+                Some(PropertyValue::Float(value)) => {
+                    ui.add(DragValue::new(value).speed(0.05));
+                }
+                Some(PropertyValue::String(value)) => {
+                    ui.text_edit_singleline(value);
+                }
+                Some(PropertyValue::Vec3(value)) => vec3(ui, value, 0.05),
+                Some(PropertyValue::Entity(value)) => fields::entity_field(ui, value, catalog),
+                _ => {
+                    ui.weak(match &key.kind {
+                        KeyKind::Point(None) => "nowhere".to_owned(),
+                        KeyKind::Entity => "nobody".to_owned(),
+                        _ => format!("{} from the tree", key.kind.label()),
+                    });
+                }
+            }
+        });
+    }
 }
 
 fn character_controller_ui(
@@ -1928,6 +2035,7 @@ fn component_name(component: &ComponentDef) -> &str {
         ComponentDef::Lod(_) => "level of detail",
         ComponentDef::DepthOfField(_) => "depth of field",
         ComponentDef::Animator(_) => "animator",
+        ComponentDef::Behavior(_) => "behavior",
         ComponentDef::Game(game) => &game.name,
         ComponentDef::Marker(_) => "marker",
         ComponentDef::Interactable(_) => "interactable",

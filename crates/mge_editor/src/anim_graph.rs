@@ -127,11 +127,11 @@ impl MachineState {
 
 impl Editor {
     pub fn animator_doc(&self) -> Option<&AnimatorDoc> {
-        self.project.animators.get(self.anim.machine.open?)
+        (self.project.animators.get(self.anim.machine.open?)).filter(|doc| !doc.gone)
     }
 
     pub fn animator_doc_mut(&mut self) -> Option<&mut AnimatorDoc> {
-        self.project.animators.get_mut(self.anim.machine.open?)
+        (self.project.animators.get_mut(self.anim.machine.open?)).filter(|doc| !doc.gone)
     }
 
     /// Layer of the open animator the graph shows.

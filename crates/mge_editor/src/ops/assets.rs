@@ -187,6 +187,8 @@ fn kind_of(project: &Project, path: &str) -> &'static str {
         "text"
     } else if project::is_animator(path) || project::is_clip(path) {
         "animation"
+    } else if project::is_behavior(path) {
+        "behavior"
     } else if project::is_model(path) {
         "model"
     } else if project::is_sound(path) {

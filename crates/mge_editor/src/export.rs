@@ -13,7 +13,7 @@ use std::{
 
 use bevy::prelude::*;
 use mge_format::{
-    AnimClipDef, AnimatorDef, AssetRef, ColliderAssetDef, ComponentDef, Document, LodAssetDef,
+    AnimClipDef, AnimatorDef, AssetRef, BehaviorDef, ColliderAssetDef, ComponentDef, Document, LodAssetDef,
     LodMeshesDef, MapDef, MaterialDef, PrefabDef, References, RigDef, TerrainTile, WorldDef,
 };
 use mge_runtime::texture::{
@@ -412,6 +412,9 @@ pub struct Snapshot {
     /// Animators a map or prefab points at, opened or not.
     used_animators: Vec<AssetRef>,
     animators: Vec<(AssetRef, AnimatorDef)>,
+    /// Behavior trees a map or prefab points at, opened or not.
+    used_behaviors: Vec<AssetRef>,
+    behaviors: Vec<(AssetRef, BehaviorDef)>,
     clips: Vec<(AssetRef, AnimClipDef)>,
     rigs: Vec<(AssetRef, RigDef)>,
     /// Every table, a game asks for them by name.
@@ -493,6 +496,16 @@ impl Snapshot {
                 .collect(),
             animators: project
                 .animators
+                .iter()
+                .map(|doc| (doc.path.clone(), doc.def.clone()))
+                .collect(),
+            used_behaviors: used
+                .iter()
+                .filter(|path| project::is_behavior(path.as_str()))
+                .cloned()
+                .collect(),
+            behaviors: project
+                .behaviors
                 .iter()
                 .map(|doc| (doc.path.clone(), doc.def.clone()))
                 .collect(),
@@ -679,6 +692,13 @@ impl Snapshot {
             };
             clips.extend(def.clips.iter().map(|clip| clip.path.clone()));
             progress.add(1);
+            exporter.document(path, def)?;
+        }
+        for path in &self.used_behaviors {
+            let Some(def) = exporter.stored::<BehaviorDef>(open(&self.behaviors, path), path)
+            else {
+                continue;
+            };
             exporter.document(path, def)?;
         }
         // a clip says which model it was made for when that model has body parts, so a game can

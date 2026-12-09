@@ -7,6 +7,7 @@
 mod anim_clip;
 mod animator;
 mod audio;
+mod behavior;
 mod character;
 mod collider_asset;
 mod common;
@@ -36,6 +37,7 @@ mod world;
 pub use anim_clip::*;
 pub use animator::*;
 pub use audio::*;
+pub use behavior::*;
 pub use character::*;
 pub use collider_asset::*;
 pub use common::*;

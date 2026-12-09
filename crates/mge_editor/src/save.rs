@@ -4,7 +4,7 @@ use std::{fs, path::Path};
 
 use bevy::math::IVec2;
 use mge_format::{
-    AnimClipDef, AnimatorDef, AssetRef, ColliderAssetDef, Document, LodAssetDef, LodMeshesDef,
+    AnimClipDef, AnimatorDef, AssetRef, BehaviorDef, ColliderAssetDef, Document, LodAssetDef, LodMeshesDef,
     CueDef, EffectDef, SpriteSheetDef, MapDef, PrefabDef, RigBone, RigDef, TableDef, TerrainTile, TextDef, UiDef,
     WorldDef,
 };
@@ -32,6 +32,7 @@ pub enum Unit {
     Lod(AssetRef, LodAssetDef, LodMeshesDef),
     Clip(AssetRef, AnimClipDef),
     Animator(AssetRef, AnimatorDef),
+    Behavior(AssetRef, BehaviorDef),
     Table(AssetRef, TableDef),
     Ui(AssetRef, UiDef),
     Cue(AssetRef, CueDef),
@@ -51,6 +52,7 @@ pub enum Key {
     Lod(AssetRef),
     Clip(AssetRef),
     Animator(AssetRef),
+    Behavior(AssetRef),
     Table(AssetRef),
     Ui(AssetRef),
     Cue(AssetRef),
@@ -123,6 +125,7 @@ fn write_unit(root: &Path, unit: Unit, saved: &mut Saved) -> Result<()> {
             Ok(())
         }
         Unit::Animator(path, def) => write(&at(&path), def.to_ron()?),
+        Unit::Behavior(path, def) => write(&at(&path), def.to_ron()?),
         Unit::Table(path, def) => write(&at(&path), def.to_ron()?),
         Unit::Ui(path, def) => write(&at(&path), def.to_ron()?),
         Unit::Cue(path, def) => write(&at(&path), def.to_ron()?),

@@ -2,6 +2,7 @@
 
 mod anim;
 mod anim_graph;
+mod behavior_graph;
 mod assets;
 mod bones;
 mod build;
@@ -98,6 +99,9 @@ pub enum Tab {
     SpriteCanvas,
     SpriteProps,
     SpritePreview,
+    AiTrees,
+    AiGraph,
+    AiNode,
 }
 
 /// One layout of panels for every workspace.
@@ -112,6 +116,7 @@ struct Dock {
     interface: DockState<Tab>,
     vfx: DockState<Tab>,
     sprites: DockState<Tab>,
+    ai: DockState<Tab>,
 }
 
 impl Default for Dock {
@@ -166,6 +171,11 @@ impl Default for Dock {
         surface.split_below(side, 0.6, vec![Tab::SpritePreview]);
         let [center, _] = surface.split_left(center, 0.22, vec![Tab::SpriteFrames]);
         surface.split_below(center, 0.68, vec![Tab::SpriteAnims]);
+        // the graph draws the tree itself
+        let mut ai = DockState::new(vec![Tab::AiGraph]);
+        let surface = ai.main_surface_mut();
+        let [center, _] = surface.split_right(NodeIndex::root(), 0.78, vec![Tab::AiNode]);
+        surface.split_left(center, 0.2, vec![Tab::AiTrees]);
         Self {
             scene: state,
             terraform,
@@ -176,6 +186,7 @@ impl Default for Dock {
             interface,
             vfx,
             sprites,
+            ai,
         }
     }
 }
@@ -268,6 +279,7 @@ fn ui(
         Workspace::Ui => &mut dock.interface,
         Workspace::Vfx => &mut dock.vfx,
         Workspace::Sprites => &mut dock.sprites,
+        Workspace::Ai => &mut dock.ai,
     };
     DockArea::new(state)
         .style(theme::dock_style(root.style()))
@@ -473,6 +485,9 @@ impl TabViewer for Tabs<'_> {
             Tab::AnimInspector => "Animation",
             Tab::AnimTimeline => "Timeline",
             Tab::AnimGraph => "Animator",
+            Tab::AiTrees => "Trees",
+            Tab::AiGraph => "Behavior",
+            Tab::AiNode => "Node",
             Tab::DataTables => "Tables",
             Tab::DataGrid => "Rows",
             Tab::DataCurve => "Curve",
@@ -547,6 +562,9 @@ impl TabViewer for Tabs<'_> {
             Tab::AnimInspector => anim::inspector(ui, self.editor),
             Tab::AnimTimeline => timeline::timeline(ui, self.editor),
             Tab::AnimGraph => anim_graph::graph(ui, self.editor),
+            Tab::AiTrees => behavior_graph::trees(ui, self.editor),
+            Tab::AiGraph => behavior_graph::graph(ui, self.editor),
+            Tab::AiNode => behavior_graph::node(ui, self.editor),
             Tab::DataTables => data::tables(ui, self.editor),
             Tab::DataGrid => data::grid(ui, self.editor),
             Tab::DataCurve => data::curve(ui, self.editor),
@@ -595,6 +613,7 @@ impl TabViewer for Tabs<'_> {
                 | Tab::AnimClips
                 | Tab::AnimTimeline
                 | Tab::AnimGraph
+                | Tab::AiGraph
                 | Tab::DataGrid
                 | Tab::DataCurve
                 | Tab::UiNodes
@@ -666,7 +685,7 @@ fn shortcuts(
     // the grid of the tables has its own keys, so has the tree of an interface
     if matches!(
         editor.workspace,
-        Workspace::Data | Workspace::Ui | Workspace::Sprites
+        Workspace::Data | Workspace::Ui | Workspace::Sprites | Workspace::Ai
     ) {
         return;
     }
@@ -1320,8 +1339,8 @@ fn toolbar(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoSet
             lod::toolbar(ui, editor);
         } else if editor.workspace == Workspace::Animation {
             anim::toolbar(ui, editor, gizmo);
-        } else if editor.workspace == Workspace::Data {
-            // the tables bring their own tools
+        } else if matches!(editor.workspace, Workspace::Data | Workspace::Ai) {
+            // the tables and the trees bring their own tools
         } else if editor.workspace == Workspace::Ui {
             ui_canvas::toolbar(ui, editor);
         } else if editor.workspace == Workspace::Vfx {
@@ -2198,6 +2217,33 @@ mod tests {
             ui.push_id("timeline", |ui| timeline::timeline(ui, &mut editor));
         });
         assert!(found.is_empty(), "{found:#?}");
+
+        // a behavior tree: nothing open, then nodes of every kind with one picked each
+        for part in [behavior_graph::trees, behavior_graph::graph, behavior_graph::node] {
+            let found = clashes(&ctx, |ui| part(ui, &mut editor));
+            assert!(found.is_empty(), "{found:#?}");
+        }
+        editor.new_behavior();
+        assert!(editor.behavior_doc().is_some(), "{}", editor.status);
+        for kind in [
+            mge_format::KeyKind::Bool(false),
+            mge_format::KeyKind::Int(0),
+            mge_format::KeyKind::Float(0.0),
+            mge_format::KeyKind::Text(String::new()),
+            mge_format::KeyKind::Point(Some(Vec3::ZERO)),
+            mge_format::KeyKind::Point(None),
+            mge_format::KeyKind::Entity,
+        ] {
+            editor.add_behavior_key(kind);
+        }
+        for kind in mge_format::BehaviorKind::all() {
+            editor.add_behavior_node(kind, bevy::math::Vec2::ZERO, Some(0));
+            for part in [behavior_graph::trees, behavior_graph::graph, behavior_graph::node] {
+                let found = clashes(&ctx, |ui| part(ui, &mut editor));
+                assert!(found.is_empty(), "{found:#?}");
+            }
+        }
+        editor.workspace = Workspace::Animation;
 
         // the animator: its files, then a state, a transition and the layer
         let found = clashes(&ctx, |ui| anim_graph::graph(ui, &mut editor));

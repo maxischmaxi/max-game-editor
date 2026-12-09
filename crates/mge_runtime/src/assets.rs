@@ -97,6 +97,7 @@ pub struct Deps {
     pub colliders: HashMap<AssetRef, Handle<MgeCollider>>,
     pub lods: HashMap<AssetRef, Handle<MgeLod>>,
     pub animators: HashMap<AssetRef, Handle<MgeAnimatorAsset>>,
+    pub behaviors: HashMap<AssetRef, Handle<crate::behavior::MgeBehaviorAsset>>,
     /// What the editor set up for the skeleton of a model that has an animator, by model.
     pub rigs: HashMap<AssetRef, Arc<RigDef>>,
     /// Terrain tiles by their coordinate.
@@ -209,6 +210,7 @@ impl Deps {
             .chain(self.normals.values().map(|handle| handle.id().untyped()))
             .chain(self.decals.values().map(|handle| handle.id().untyped()))
             .chain(self.sheets.values().map(|handle| handle.id().untyped()))
+            .chain(self.behaviors.values().map(|handle| handle.id().untyped()))
     }
 
     /// Loads what the look of water uses.
@@ -388,6 +390,12 @@ impl Deps {
                     .entry(animator.asset.clone())
                     .or_insert_with(|| ctx.load_dep(resolve(root, &animator.asset)));
             }
+            ComponentDef::Behavior(behavior) if behavior.asset.as_str().is_empty() => {}
+            ComponentDef::Behavior(behavior) => {
+                self.behaviors
+                    .entry(behavior.asset.clone())
+                    .or_insert_with(|| ctx.load_dep(resolve(root, &behavior.asset)));
+            }
             ComponentDef::AudioSource(source) => {
                 if let Some(sound) = &source.sound {
                     (self.sounds).insert(sound.clone(), resolve(root, sound));
@@ -457,6 +465,8 @@ pub enum MgeLoadError {
     Texture,
     #[error("animator can not be played: {0}")]
     Animator(String),
+    #[error("behavior tree can not be run: {0}")]
+    Behavior(String),
 }
 
 pub(crate) async fn read_document<D: Document>(reader: &mut dyn Reader) -> Result<D, MgeLoadError> {

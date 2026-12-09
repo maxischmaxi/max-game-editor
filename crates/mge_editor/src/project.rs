@@ -13,7 +13,7 @@ use std::{
 
 use bevy::math::{IVec2, Vec3};
 use mge_format::{
-    AnimClipDef, AnimatorDef, AssetRef, ColliderAssetDef, ComponentDef, CueDef, CustomMaterialDef, EffectDef, SpriteSheetDef, TextDef,
+    AnimClipDef, AnimatorDef, AssetRef, BehaviorDef, BehaviorKind, BehaviorNodeDef, ColliderAssetDef, ComponentDef, CueDef, CustomMaterialDef, EffectDef, SpriteSheetDef, TextDef,
     Document, EntityDef, EntityId, LightDef, LightKind, LodAssetDef, LodMeshesDef, LodPartMesh, LodSource,
     MapDef, MapKind, MaterialDef, NamedRef, PrefabDef, References, Rgba, RigDef, SchemaDef,
     ShaderParam, ColumnDef, ColumnKind, TableDef, TableProblem, UiDef, UiLayoutDef, UiNodeDef, UiSize,
@@ -46,6 +46,13 @@ pub const ANIMATOR_EXTENSION: &str = ".animator.ron";
 
 pub fn is_animator(file: &str) -> bool {
     file.ends_with(ANIMATOR_EXTENSION)
+}
+
+/// Ending of a behavior tree.
+pub const BEHAVIOR_EXTENSION: &str = ".behavior.ron";
+
+pub fn is_behavior(file: &str) -> bool {
+    file.ends_with(BEHAVIOR_EXTENSION)
 }
 
 /// Ending of a data table.
@@ -110,6 +117,7 @@ pub struct AssetKinds {
     pub images: Arc<Vec<String>>,
     pub shaders: Arc<Vec<String>>,
     pub animators: Arc<Vec<String>>,
+    pub behaviors: Arc<Vec<String>>,
     pub clips: Arc<Vec<String>>,
     pub sounds: Arc<Vec<String>>,
 }
@@ -129,6 +137,7 @@ impl AssetKinds {
             images: pick(&IMAGE_EXTENSIONS),
             shaders: pick(&SHADER_EXTENSIONS),
             animators: named(is_animator),
+            behaviors: named(is_behavior),
             clips: named(is_clip),
             sounds: pick(&SOUND_EXTENSIONS),
         }
@@ -705,28 +714,57 @@ impl RigDoc {
     }
 }
 
-/// An animator that was opened.
-pub struct AnimatorDoc {
+/// A graph that was opened, with steps back of its own: each one is the whole graph.
+pub struct GraphDoc<D> {
     pub path: AssetRef,
-    pub def: AnimatorDef,
+    pub def: D,
     pub dirty: bool,
     /// Counts up with every change, a preview that runs starts over by it.
     pub revision: u32,
-    undo: Vec<AnimatorDef>,
-    redo: Vec<AnimatorDef>,
+    /// Its file was deleted. It is not listed, opened or saved any more.
+    pub gone: bool,
+    undo: Vec<D>,
+    redo: Vec<D>,
     edited: Option<Instant>,
 }
 
-impl AnimatorDoc {
-    pub fn new(path: AssetRef, def: AnimatorDef) -> Self {
+/// An animator that was opened.
+pub type AnimatorDoc = GraphDoc<AnimatorDef>;
+
+/// A behavior tree that was opened.
+pub type BehaviorDoc = GraphDoc<BehaviorDef>;
+
+impl<D: Clone + PartialEq> GraphDoc<D> {
+    pub fn new(path: AssetRef, def: D) -> Self {
         Self {
             path,
             def,
             dirty: false,
             revision: 0,
+            gone: false,
             undo: Vec::new(),
             redo: Vec::new(),
             edited: None,
+        }
+    }
+
+    /// Whether this is the document of the file at `path`.
+    pub fn is(&self, path: &str) -> bool {
+        !self.gone && self.path.as_str() == path
+    }
+
+    /// Puts a document that was read or made into the list, in the place of one whose file
+    /// was deleted when there is one. Gives back where it is.
+    pub fn place(list: &mut Vec<Self>, doc: Self) -> usize {
+        match list.iter().position(|other| other.gone && other.path == doc.path) {
+            Some(index) => {
+                list[index] = doc;
+                index
+            }
+            None => {
+                list.push(doc);
+                list.len() - 1
+            }
         }
     }
 
@@ -738,7 +776,8 @@ impl AnimatorDoc {
             && self
                 .edited
                 .is_some_and(|edited| now.duration_since(edited) < crate::history::COALESCE_WINDOW);
-        self.edited = Some(now);
+        // a change that stands for itself is not joined by what follows it
+        self.edited = coalesce.then_some(now);
         if joins && !self.undo.is_empty() {
             return;
         }
@@ -1310,6 +1349,8 @@ pub struct Project {
     pub clips: Vec<ClipDoc>,
     /// Animators that were opened.
     pub animators: Vec<AnimatorDoc>,
+    /// Behavior trees that were opened.
+    pub behaviors: Vec<BehaviorDoc>,
     /// Rigs of the models that were animated.
     pub rigs: Vec<RigDoc>,
     /// Files below `assets`, relative to `root`.
@@ -1489,6 +1530,7 @@ impl Project {
             texts,
             clips: Vec::new(),
             animators: Vec::new(),
+            behaviors: Vec::new(),
             rigs: Vec::new(),
             assets: Vec::new(),
             kinds: AssetKinds::default(),
@@ -1552,6 +1594,7 @@ impl Project {
             texts: Vec::new(),
             clips: Vec::new(),
             animators: Vec::new(),
+            behaviors: Vec::new(),
             rigs: Vec::new(),
             assets: Vec::new(),
             kinds: AssetKinds::default(),
@@ -2391,7 +2434,7 @@ impl Project {
             }
         }
         for other in self.assets.iter().filter(|other| is_animator(other)) {
-            let open = self.animators.iter().any(|doc| doc.path.as_str() == other);
+            let open = self.animators.iter().any(|doc| doc.is(other));
             let text = fs::read_to_string(self.root.join(other)).unwrap_or_default();
             if !open && text.contains(&quoted) {
                 return Err(format!("it is still used by {other}").into());
@@ -2403,6 +2446,18 @@ impl Project {
             if doc.path.as_str() == file {
                 doc.dirty = false;
                 doc.disk = Disk::Gone;
+            }
+        }
+        for doc in &mut self.animators {
+            if doc.path.as_str() == file {
+                doc.dirty = false;
+                doc.gone = true;
+            }
+        }
+        for doc in &mut self.behaviors {
+            if doc.path.as_str() == file {
+                doc.dirty = false;
+                doc.gone = true;
             }
         }
         self.forget_file(file);
@@ -2490,6 +2545,11 @@ impl Project {
             }
         }
         for doc in &mut self.animators {
+            if doc.path == old {
+                doc.path = new.clone();
+            }
+        }
+        for doc in &mut self.behaviors {
             if doc.path == old {
                 doc.path = new.clone();
             }
@@ -2648,7 +2708,7 @@ impl Project {
         );
         for file in &self.assets {
             let open = self.clips.iter().any(|doc| doc.path.as_str() == file)
-                || self.animators.iter().any(|doc| doc.path.as_str() == file);
+                || self.animators.iter().any(|doc| doc.is(file));
             if open || !(is_clip(file) || is_animator(file)) {
                 continue;
             }
@@ -2849,6 +2909,7 @@ impl Project {
             || self.sheets.iter().any(|doc| doc.dirty)
             || self.texts.iter().any(|doc| doc.dirty)
             || self.animators.iter().any(|doc| doc.dirty)
+            || self.behaviors.iter().any(|doc| doc.dirty)
             || self.rigs.iter().any(|doc| doc.dirty)
     }
 
@@ -3012,6 +3073,12 @@ impl Project {
                 keys.push(Key::Animator(doc.path.clone()));
             }
         }
+        for doc in &mut self.behaviors {
+            if std::mem::take(&mut doc.dirty) {
+                units.push(Unit::Behavior(doc.path.clone(), doc.def.clone()));
+                keys.push(Key::Behavior(doc.path.clone()));
+            }
+        }
         for doc in &mut self.rigs {
             if std::mem::take(&mut doc.dirty) {
                 units.push(Unit::Rig(doc.path.clone(), doc.def.clone()));
@@ -3078,6 +3145,9 @@ impl Project {
                 Key::Text(path) => mark(&mut self.texts, &path, |d| (&d.path, &mut d.dirty)),
                 Key::Animator(path) => {
                     mark(&mut self.animators, &path, |d| (&d.path, &mut d.dirty))
+                }
+                Key::Behavior(path) => {
+                    mark(&mut self.behaviors, &path, |d| (&d.path, &mut d.dirty))
                 }
                 Key::Rig(path) => mark(&mut self.rigs, &path, |d| (&d.path, &mut d.dirty)),
             }
@@ -3187,13 +3257,50 @@ impl Project {
     /// Index of the animator stored at `path`, read from disk when it is not open yet.
     pub fn animator(&mut self, path: &AssetRef) -> Result<usize> {
         self.settle_save();
-        if let Some(index) = self.animators.iter().position(|doc| doc.path == *path) {
+        if let Some(index) = self.animators.iter().position(|doc| doc.is(path.as_str())) {
             return Ok(index);
         }
         let bytes = fs::read(self.root.join(path.as_str()))?;
         let def = AnimatorDef::decode(&bytes)?;
-        self.animators.push(AnimatorDoc::new(path.clone(), def));
-        Ok(self.animators.len() - 1)
+        let doc = AnimatorDoc::new(path.clone(), def);
+        Ok(AnimatorDoc::place(&mut self.animators, doc))
+    }
+
+    /// Index of the behavior tree stored at `path`, read from disk when it is not open yet.
+    pub fn behavior(&mut self, path: &AssetRef) -> Result<usize> {
+        self.settle_save();
+        if let Some(index) = self.behaviors.iter().position(|doc| doc.is(path.as_str())) {
+            return Ok(index);
+        }
+        let bytes = fs::read(self.root.join(path.as_str()))?;
+        let def = BehaviorDef::decode(&bytes)?;
+        def.check()?;
+        let doc = BehaviorDoc::new(path.clone(), def);
+        Ok(BehaviorDoc::place(&mut self.behaviors, doc))
+    }
+
+    /// Makes a behavior tree that only has its root, in a file no other one has.
+    pub fn new_behavior(&mut self, name: &str) -> Result<usize> {
+        self.settle_save();
+        let taken = |path: &str| {
+            self.root.join(path).exists()
+                || self.behaviors.iter().any(|doc| doc.is(path))
+        };
+        let mut path = format!("assets/ai/{name}{BEHAVIOR_EXTENSION}");
+        let mut count = 1;
+        while taken(&path) {
+            count += 1;
+            path = format!("assets/ai/{name}_{count}{BEHAVIOR_EXTENSION}");
+        }
+        let mut def = BehaviorDef::default();
+        def.add(BehaviorNodeDef::new(BehaviorKind::Selector {
+            reactive: true,
+        }));
+        write(&self.root.join(&path), def.to_ron()?)?;
+        let doc = BehaviorDoc::new(AssetRef::new(path.as_str()), def);
+        let index = BehaviorDoc::place(&mut self.behaviors, doc);
+        self.note_file(&path);
+        Ok(index)
     }
 
     /// Makes an animator for a model, with one state for each clip that was imported with it.
@@ -3205,7 +3312,7 @@ impl Project {
         });
         let taken = |path: &str| {
             self.root.join(path).exists()
-                || self.animators.iter().any(|doc| doc.path.as_str() == path)
+                || self.animators.iter().any(|doc| doc.is(path))
         };
         let mut path = format!("assets/anims/{stem}{ANIMATOR_EXTENSION}");
         let mut count = 1;
@@ -3228,10 +3335,10 @@ impl Project {
             .collect();
         let def = AnimatorDef::of_clips(clips);
         write(&self.root.join(&path), def.to_ron()?)?;
-        self.animators
-            .push(AnimatorDoc::new(AssetRef::new(path.as_str()), def));
+        let doc = AnimatorDoc::new(AssetRef::new(path.as_str()), def);
+        let index = AnimatorDoc::place(&mut self.animators, doc);
         self.note_file(&path);
-        Ok(self.animators.len() - 1)
+        Ok(index)
     }
 
     /// Index of a new clip for `model`, written to a file no other one has.

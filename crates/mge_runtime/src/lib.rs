@@ -257,6 +257,7 @@ mod dof;
 mod feet;
 pub mod follow;
 pub mod nav;
+pub mod behavior;
 pub mod game;
 pub mod input;
 pub mod interact;
@@ -379,8 +380,13 @@ pub mod prelude {
     pub use crate::water::{Sea, WantsDepthPrepass, Water, Waters};
     pub use mge_format::{DecalBlend, DecalDef, SeaDef, WaterDef, WaterLook, WaterShape};
     pub use crate::nav::{
-        Arrived, Nav, NavAgent, NavAgentDef, NavMesh, NavMeshDef, NavPath, PathFailed,
+        Arrived, Nav, NavAgent, NavAgentDef, NavMesh, NavMeshDef, NavPath, NavTick, PathFailed,
     };
+    pub use crate::behavior::{
+        BehaviorAction, BehaviorActionStopped, BehaviorActions, BehaviorActionsExt,
+        BehaviorStatus, BehaviorTick, BoardValue, MgeBehavior, MgeBehaviorAsset,
+    };
+    pub use mge_format::{BehaviorDef, BehaviorKind, BehaviorNodeDef, KeyDef, KeyKind, KeyTest, SetValue};
     pub use crate::follow::{
         CameraInput, FollowCamera, FollowCameraDef, FollowMode, FollowPaused, camera_relative,
     };
@@ -666,6 +672,7 @@ impl Plugin for MgePlugin {
         follow::plugin(app);
         origin::plugin(app);
         nav::plugin(app);
+        behavior::plugin(app);
         spline::plugin(app);
         water::plugin(app);
         decal::plugin(app);

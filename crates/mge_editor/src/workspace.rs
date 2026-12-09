@@ -24,10 +24,12 @@ pub enum Workspace {
     Vfx,
     /// The frames and animations of one sprite sheet.
     Sprites,
+    /// One behavior tree, what an entity does and when.
+    Ai,
 }
 
 impl Workspace {
-    pub const ALL: [Workspace; 9] = [
+    pub const ALL: [Workspace; 10] = [
         Workspace::Scene,
         Workspace::Terraform,
         Workspace::Collider,
@@ -37,6 +39,7 @@ impl Workspace {
         Workspace::Ui,
         Workspace::Vfx,
         Workspace::Sprites,
+        Workspace::Ai,
     ];
 
     pub fn label(self) -> &'static str {
@@ -50,6 +53,7 @@ impl Workspace {
             Workspace::Ui => "UI",
             Workspace::Vfx => "VFX",
             Workspace::Sprites => "Sprites",
+            Workspace::Ai => "AI",
         }
     }
 
@@ -64,6 +68,7 @@ impl Workspace {
             Workspace::Ui => "ui",
             Workspace::Vfx => "vfx",
             Workspace::Sprites => "sprites",
+            Workspace::Ai => "ai",
         }
     }
 

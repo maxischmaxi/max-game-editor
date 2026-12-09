@@ -14,6 +14,17 @@ pub struct SchemaDef {
     pub rows: Vec<ComponentSchema>,
     /// The input actions of the game with what they are bound to.
     pub actions: Vec<ActionSchema>,
+    /// What action nodes of behavior trees can ask of the game.
+    pub behavior_actions: Vec<BehaviorActionSchema>,
+}
+
+/// An action of the game a behavior tree can start.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BehaviorActionSchema {
+    pub name: String,
+    /// What it does, may be empty.
+    pub doc: String,
 }
 
 /// An input action as interfaces show it.
@@ -196,6 +207,10 @@ mod tests {
                 ],
             }],
             rows: Vec::new(),
+            behavior_actions: vec![BehaviorActionSchema {
+                name: "howl".to_owned(),
+                doc: "Calls the pack.".to_owned(),
+            }],
             actions: vec![ActionSchema {
                 name: "jump".to_owned(),
                 label: "Jump".to_owned(),

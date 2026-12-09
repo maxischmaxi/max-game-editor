@@ -495,6 +495,16 @@ pub fn schema(world: &World) -> SchemaDef {
     let registry = world.resource::<AppTypeRegistry>().read();
     let mut schema = SchemaDef {
         actions: actions(world),
+        behavior_actions: world
+            .get_resource::<crate::behavior::BehaviorActions>()
+            .map(|actions| {
+                let schema = |(name, doc): &(String, String)| mge_format::BehaviorActionSchema {
+                    name: name.clone(),
+                    doc: doc.clone(),
+                };
+                actions.0.iter().map(schema).collect()
+            })
+            .unwrap_or_default(),
         ..default()
     };
     let Some(components) = world.get_resource::<GameComponents>() else {

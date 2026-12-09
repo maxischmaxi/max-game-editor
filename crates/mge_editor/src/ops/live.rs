@@ -156,7 +156,7 @@ pub const OPS: &[OpSpec] = &[
         "view",
         "workspace",
         "Switch the workspace",
-        "Shows another workspace of the editor: scene, terraform, collider, lod, animation, data, ui, vfx or sprites.",
+        "Shows another workspace of the editor: scene, terraform, collider, lod, animation, data, ui, vfx, sprites or ai.",
         || object(json!({"workspace": {"type": "string"}}), &["workspace"]),
         true,
         done!(workspace_set)

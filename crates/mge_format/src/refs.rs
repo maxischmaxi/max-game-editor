@@ -8,9 +8,9 @@ use crate::{
 };
 
 /// Suffixes of the document files, text and binary.
-pub const DOCUMENT_KINDS: [&str; 17] = [
+pub const DOCUMENT_KINDS: [&str; 18] = [
     "world", "map", "prefab", "mat", "tile", "collider", "lod", "lodmesh", "anim", "animator",
-    "rig", "table", "ui", "cue", "vfx", "text", "sheet",
+    "rig", "table", "ui", "cue", "vfx", "text", "sheet", "behavior",
 ];
 
 pub trait References: Clone {
@@ -111,6 +111,12 @@ impl References for ComponentDef {
             }
             ComponentDef::Lod(lod) => visit(&mut lod.asset),
             ComponentDef::Animator(animator) => visit(&mut animator.asset),
+            ComponentDef::Behavior(behavior) => {
+                visit(&mut behavior.asset);
+                for value in behavior.values.values_mut() {
+                    visit_property(value, visit);
+                }
+            }
             ComponentDef::Game(game) => {
                 for value in game.fields.values_mut() {
                     visit_property(value, visit);
@@ -229,6 +235,10 @@ impl References for AnimatorDef {
             visit(&mut clip.path);
         }
     }
+}
+
+impl References for crate::BehaviorDef {
+    fn visit_refs(&mut self, _visit: &mut dyn FnMut(&mut AssetRef)) {}
 }
 
 impl References for crate::RigDef {
