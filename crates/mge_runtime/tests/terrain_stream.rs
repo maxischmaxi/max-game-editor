@@ -238,5 +238,5 @@ fn a_map_without_a_load_distance_has_ground_with_all_its_tiles() {
     let mut game = Game::new("grounded_whole", 0.0, 8.0);
     game.wait("ground", |game| game.app.world().resource::<Grounded>().0.is_some());
     let seen = game.app.world().resource::<Grounded>().0.clone().unwrap();
-    assert_eq!(seen, (0..TILES as i32).collect::<Vec<_>>());
+    assert_eq!(seen, (0..TILES).collect::<Vec<_>>());
 }
