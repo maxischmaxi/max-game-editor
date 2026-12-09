@@ -8,15 +8,21 @@
 //!
 //! Everybody else is shown a little in the past, see `replicate_smooth`. A
 //! shot is decided by the server with the targets where the shooter saw them.
+//!
+//! Two characters bump into each other the same way: each one steps through
+//! the others and is then pushed out of them where its owner saw them. The
+//! server does the same with the places it had at that moment, so the
+//! prediction holds when players walk into each other.
 
 use std::collections::VecDeque;
 
 use bevy::prelude::*;
 use mge_runtime::combat::{DamageElsewhere, Rewind, WeaponIntent};
 use mge_runtime::controller::{
-    CharacterSim, CharacterSnapshot, CharacterState, CharacterTick, Led, MoveIntent, Puppet,
-    has_physics,
+    CharacterController, CharacterSim, CharacterSnapshot, CharacterState, CharacterTick, Led,
+    MoveIntent, Puppet, has_physics,
 };
+use mge_runtime::format::CharacterControllerDef;
 use serde::{Deserialize, Serialize};
 
 use crate::messages::{Delivery, FromClient, NetMessageExt, ToServer};
@@ -68,6 +74,8 @@ pub struct CharacterInput {
     pub origin: Vec3,
     /// Where it goes.
     pub aim: Vec3,
+    /// The server tick the client showed everybody else at.
+    pub view: f32,
 }
 
 impl CharacterInput {
@@ -82,6 +90,7 @@ impl CharacterInput {
             reload: weapon.reload,
             origin: weapon.origin,
             aim: weapon.direction,
+            view: 0.0,
         }
     }
 
@@ -101,6 +110,11 @@ impl CharacterInput {
         self.face = self.face.filter(|face| face.is_finite());
         self.origin = sound(self.origin);
         self.aim = sound(self.aim);
+        self.view = if self.view.is_finite() {
+            self.view.max(0.0)
+        } else {
+            0.0
+        };
         self
     }
 }
@@ -108,8 +122,6 @@ impl CharacterInput {
 /// The newest inputs of a client.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct InputPacket {
-    /// The server tick the client shows everybody else at.
-    view: f32,
     /// The number of the first input.
     first: u32,
     inputs: Vec<CharacterInput>,
@@ -146,11 +158,62 @@ pub(crate) struct Trail {
     seen: Option<CharacterSync>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Step {
     number: u32,
     input: CharacterInput,
     after: CharacterSnapshot,
+    /// Where the others were shown in this step.
+    others: Vec<(Vec3, CharacterControllerDef)>,
+}
+
+/// How far `me` at `at` has to go to be out of `other` at `there`, none when
+/// they do not touch or do not collide.
+pub fn apart(
+    me: &CharacterControllerDef,
+    at: Vec3,
+    other: &CharacterControllerDef,
+    there: Vec3,
+) -> Option<Vec3> {
+    if me.layers.filters & other.layers.memberships == 0 {
+        return None;
+    }
+    let overlap = at.y < there.y + other.capsule_height() && there.y < at.y + me.capsule_height();
+    let flat = Vec3::new(at.x - there.x, 0.0, at.z - there.z);
+    let (distance, least) = (flat.length(), me.radius + other.radius);
+    if !overlap || distance >= least {
+        return None;
+    }
+    // right on top of each other: any way out, but the same everywhere
+    let away = if distance > 1e-4 {
+        flat / distance
+    } else {
+        Vec3::X
+    };
+    Some(away * (least - distance))
+}
+
+/// One step of a character among others, which it goes through and is then
+/// pushed out of.
+fn step_among(
+    sim: &mut CharacterSim,
+    entity: Entity,
+    me: &CharacterControllerDef,
+    intent: MoveIntent,
+    dt: f32,
+    quiet: bool,
+    ignore: &[Entity],
+    others: &[(Vec3, CharacterControllerDef)],
+) {
+    sim.step_among(entity, intent, dt, quiet, ignore);
+    for (there, other) in others {
+        let Some(at) = sim.snapshot(entity).map(|now| now.position) else {
+            return;
+        };
+        if let Some(by) = apart(me, at, other, *there) {
+            sim.shove(entity, by, ignore);
+        }
+    }
 }
 
 /// Where the characters were at the last ticks of the server.
@@ -239,12 +302,7 @@ fn intake(
     mut inboxes: Query<(&NetOwner, &mut Inbox)>,
 ) {
     for packet in packets.read() {
-        let InputPacket {
-            view,
-            first,
-            inputs,
-        } = &packet.message;
-        let view = if view.is_finite() { *view } else { 0.0 };
+        let InputPacket { first, inputs } = &packet.message;
         for (owner, mut inbox) in &mut inboxes {
             if owner.0 != packet.client {
                 continue;
@@ -253,7 +311,8 @@ fn intake(
                 let number = first.wrapping_add(index as u32);
                 if number > inbox.taken {
                     inbox.taken = number;
-                    inbox.queue.push_back((number, input.checked(), view));
+                    let input = input.checked();
+                    inbox.queue.push_back((number, input, input.view));
                 }
             }
             // somebody sends faster than time passes, or was away for long
@@ -273,6 +332,7 @@ type Driven<'a> = (
     &'a mut MoveIntent,
     Option<&'a mut WeaponIntent>,
     &'a mut Rewind,
+    &'a CharacterController,
 );
 
 /// The server steps every character, with what its owner sent.
@@ -286,7 +346,30 @@ fn drive(
 ) {
     let dt = time.delta_secs();
     let mut shooters = Vec::new();
-    for (entity, owner, mut inbox, mut sync, mut walk, mut weapon, mut rewind) in &mut characters {
+    // everybody steps through the others and is pushed out of them after
+    let bodies: Vec<(Entity, Entity, CharacterControllerDef)> = (characters.iter())
+        .filter_map(|(entity, .., controller)| {
+            Some((entity, sim.collider(entity)?, controller.def))
+        })
+        .collect();
+    let colliders: Vec<Entity> = bodies.iter().map(|(_, collider, _)| *collider).collect();
+    let now = tick.0 as f32;
+    for (entity, owner, mut inbox, mut sync, mut walk, mut weapon, mut rewind, controller) in
+        &mut characters
+    {
+        let me = controller.def;
+        let others = |view: f32, sim: &CharacterSim| -> Vec<(Vec3, CharacterControllerDef)> {
+            (bodies.iter())
+                .filter(|(other, ..)| *other != entity)
+                .filter_map(|(other, _, def)| {
+                    let there = match view >= now {
+                        true => sim.snapshot(*other)?.position,
+                        false => past.at(*other, view)?,
+                    };
+                    Some((there, *def))
+                })
+                .collect()
+        };
         let Some(before) = sim.snapshot(entity) else {
             continue;
         };
@@ -299,7 +382,10 @@ fn drive(
             if walk.jump {
                 walk.jump = false;
             }
-            sim.step_with(entity, intent, dt, false);
+            let around = others(now, &sim);
+            step_among(
+                &mut sim, entity, &me, intent, dt, false, &colliders, &around,
+            );
         } else {
             inbox.credit = (inbox.credit + 1).min(CREDIT);
             let mut stepped = false;
@@ -315,7 +401,10 @@ fn drive(
                 inbox.applied = number;
                 stepped = true;
                 let intent = input.walk();
-                sim.step_with(entity, intent, dt, false);
+                let around = others(view.min(now), &sim);
+                step_among(
+                    &mut sim, entity, &me, intent, dt, false, &colliders, &around,
+                );
                 let shown = MoveIntent {
                     jump: false,
                     ..intent
@@ -348,7 +437,8 @@ fn drive(
                 if inbox.idle > IDLE {
                     inbox.credit = inbox.credit.saturating_sub(1);
                     let still = MoveIntent::default();
-                    sim.step_with(entity, still, dt, false);
+                    let around = others(now, &sim);
+                    step_among(&mut sim, entity, &me, still, dt, false, &colliders, &around);
                     if *walk != still {
                         *walk = still;
                     }
@@ -372,15 +462,15 @@ fn drive(
         return;
     }
     // who shoots hits the others where it saw them
-    let now: Vec<(Entity, Vec3)> = (characters.iter())
+    let places: Vec<(Entity, Vec3)> = (characters.iter())
         .filter_map(|(entity, ..)| Some((entity, sim.snapshot(entity)?.position)))
         .collect();
     for (shooter, view) in shooters {
-        let Ok((.., mut rewind)) = characters.get_mut(shooter) else {
+        let Ok((.., mut rewind, _)) = characters.get_mut(shooter) else {
             continue;
         };
-        let view = view.min(tick.0 as f32);
-        for (target, place) in &now {
+        let view = view.min(now);
+        for (target, place) in &places {
             if *target == shooter {
                 continue;
             }
@@ -459,6 +549,7 @@ type Own<'a> = (
     &'a mut Trail,
     &'a mut MoveIntent,
     Option<&'a WeaponIntent>,
+    &'a CharacterController,
 );
 
 /// The client steps its own character and puts right what the server saw
@@ -468,14 +559,23 @@ fn predict(
     view: Res<NetView>,
     mut sim: CharacterSim,
     mut own: Query<Own, With<Predicted>>,
+    shown: Query<(Entity, &CharacterController), (With<CharacterSync>, Without<Predicted>)>,
     mut stats: ResMut<Prediction>,
     mut out: MessageWriter<ToServer<InputPacket>>,
 ) {
     let dt = time.delta_secs();
-    for (entity, sync, mut trail, mut walk, weapon) in &mut own {
+    // the others where they are shown now, which is where the server looks
+    let colliders: Vec<Entity> = (shown.iter())
+        .filter_map(|(other, _)| sim.collider(other))
+        .collect();
+    let others: Vec<(Vec3, CharacterControllerDef)> = (shown.iter())
+        .filter_map(|(other, controller)| Some((sim.snapshot(other)?.position, controller.def)))
+        .collect();
+    for (entity, sync, mut trail, mut walk, weapon, controller) in &mut own {
         if sim.snapshot(entity).is_none() {
             continue;
         }
+        let me = controller.def;
         if trail.seen != Some(*sync) {
             trail.seen = Some(*sync);
             while (trail.steps.front()).is_some_and(|step| step.number < sync.input) {
@@ -488,7 +588,9 @@ fn predict(
                 sim.restore(entity, &sync.state);
                 for step in &mut trail.steps {
                     if step.number > sync.input {
-                        sim.step_with(entity, step.input.walk(), dt, true);
+                        let intent = step.input.walk();
+                        let around = &step.others;
+                        step_among(&mut sim, entity, &me, intent, dt, true, &colliders, around);
                     }
                     step.after = sim.snapshot(entity).unwrap_or(step.after);
                 }
@@ -501,11 +603,23 @@ fn predict(
         }
         trail.next += 1;
         let number = trail.next;
-        let input = CharacterInput::of(&walk, weapon);
+        let input = CharacterInput {
+            view: view.shown,
+            ..CharacterInput::of(&walk, weapon)
+        };
         if walk.jump {
             walk.jump = false;
         }
-        sim.step_with(entity, input.walk(), dt, false);
+        step_among(
+            &mut sim,
+            entity,
+            &me,
+            input.walk(),
+            dt,
+            false,
+            &colliders,
+            &others,
+        );
         let Some(after) = sim.snapshot(entity) else {
             continue;
         };
@@ -513,6 +627,7 @@ fn predict(
             number,
             input,
             after,
+            others: others.clone(),
         });
         if trail.steps.len() > TRAIL {
             trail.steps.pop_front();
@@ -526,7 +641,6 @@ fn predict(
             stats.pending = pending;
         }
         out.write(ToServer(InputPacket {
-            view: view.shown,
             first: number + 1 - inputs.len() as u32,
             inputs,
         }));

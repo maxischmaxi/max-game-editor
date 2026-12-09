@@ -122,6 +122,8 @@ struct Measured {
     others: f32,
     respawns: u32,
     shots: u32,
+    /// The least distance between the own player and another, across.
+    closest: Option<f32>,
 }
 
 /// Somebody as [`measure`] saw it a frame ago.
@@ -305,12 +307,11 @@ fn dress(added: On<Add<NetSpawn>>, mut commands: Commands) {
     let body = CharacterControllerDef {
         radius: 0.5,
         height: 2.0,
-        // players walk through each other: a client sees the others where
-        // they were a moment ago, bumping into that would be put right by the
-        // server over and over
+        // players bump into each other where whoever walks saw the others,
+        // mge_net pushes them apart the same way on the server
         layers: CollisionLayersDef {
             memberships: PLAYERS,
-            filters: !PLAYERS,
+            filters: u32::MAX,
         },
         ..default()
     };
@@ -656,6 +657,15 @@ fn measure(
     }
     measured.frames += 1;
     let elapsed = time.elapsed_secs();
+    let mine = characters.iter().find(|(.., own)| *own);
+    if let Some((_, me, ..)) = mine {
+        for (_, other, _, own) in &characters {
+            if !own {
+                let apart = (other.translation - me.translation).with_y(0.0).length();
+                measured.closest = Some(measured.closest.map_or(apart, |least| least.min(apart)));
+            }
+        }
+    }
     for (entity, transform, health, own) in &characters {
         let now = transform.translation;
         let known = measured.last.get(&entity).copied();
@@ -700,8 +710,8 @@ fn finish(
     }
     println!(
         "measured: {} frames, put right {} times (last by {:.3} m), the own player was at most \
-         {:.3} m ahead of its legs in a frame, another {:.3} m, {} respawns seen, {} shots, the \
-         own player is at {:?}",
+         {:.3} m ahead of its legs in a frame, another {:.3} m, {} respawns seen, {} shots, at \
+         least {:.3} m from another, the own player is at {:?}",
         measured.frames,
         prediction.corrections,
         prediction.error,
@@ -709,6 +719,7 @@ fn finish(
         measured.others,
         measured.respawns,
         measured.shots,
+        measured.closest.unwrap_or(f32::INFINITY),
         mine.iter().next().map(|transform| transform.translation),
     );
     exit.write(AppExit::Success);

@@ -445,6 +445,12 @@ mod physics {
         }
     }
 
+    fn ignored(entity: Entity, holder: Entity, ignore: &[Entity]) -> Vec<Entity> {
+        let mut all = vec![entity, holder];
+        all.extend_from_slice(ignore);
+        all
+    }
+
     /// The normal of the face a point the capsule touches belongs to.
     /// The capsule itself meets the edge of a ledge at a slant, the face
     /// lies on the far side of the edge.
@@ -574,6 +580,58 @@ mod physics {
             dt: f32,
             quiet: bool,
         ) -> bool {
+            self.step_among(entity, intent, dt, quiet, &[])
+        }
+
+        /// The collider of a body, the entity its capsule is on.
+        pub fn collider(&self, entity: Entity) -> Option<Entity> {
+            self.bodies.get(entity).ok().map(|(body, ..)| body.holder)
+        }
+
+        /// Moves the body by `by` as far as it gets without going into
+        /// something, and takes from its walk what went against `by`. The
+        /// colliders in `ignore` are not in the way. False without a capsule.
+        pub fn shove(&mut self, entity: Entity, by: Vec3, ignore: &[Entity]) -> bool {
+            let Ok((body, _, mut motion, mut transform, _)) = self.bodies.get_mut(entity) else {
+                return false;
+            };
+            let Ok(direction) = Dir3::new(by) else {
+                return true;
+            };
+            let config = MoveAndSlideConfig::default();
+            let filter = SpatialQueryFilter::from_mask(body.def.layers.filters)
+                .with_excluded_entities(ignored(entity, body.holder, ignore));
+            let centre = transform.translation + Vec3::Y * body.def.capsule_height() * 0.5;
+            let free = (self.slide)
+                .cast_move(
+                    &body.shape,
+                    centre,
+                    Quat::IDENTITY,
+                    by,
+                    config.skin_width,
+                    &filter,
+                )
+                .map_or(by.length(), |hit| hit.distance);
+            transform.translation += *direction * free.min(by.length());
+            let flat = Vec3::new(direction.x, 0.0, direction.z).normalize_or_zero();
+            let into = motion.horizontal.dot(flat);
+            if into < 0.0 {
+                motion.horizontal -= flat * into;
+            }
+            true
+        }
+
+        /// [`step_with`](Self::step_with), going through the colliders in
+        /// `ignore`: what is somewhere else for who predicts it is pushed
+        /// away by hand, see `mge_net`.
+        pub fn step_among(
+            &mut self,
+            entity: Entity,
+            intent: MoveIntent,
+            dt: f32,
+            quiet: bool,
+            ignore: &[Entity],
+        ) -> bool {
             let Self {
                 gravity,
                 slide,
@@ -598,7 +656,7 @@ mod physics {
             let def = &body.def;
             let half = Vec3::Y * def.capsule_height() * 0.5;
             let filter = SpatialQueryFilter::from_mask(def.layers.filters)
-                .with_excluded_entities([entity, body.holder]);
+                .with_excluded_entities(ignored(entity, body.holder, ignore));
             let start = transform.translation + half;
             let mut grounded = state.grounded;
             let was_grounded = grounded;

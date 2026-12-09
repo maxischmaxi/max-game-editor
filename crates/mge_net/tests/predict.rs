@@ -271,3 +271,40 @@ fn a_shot_hits_what_the_shooter_saw() {
     run(&mut server, &mut [&mut one], 30);
     assert_eq!(health(&one, seen), health(&server, target));
 }
+
+#[test]
+fn players_bump_into_each_other_without_being_put_right() {
+    let mut server = server();
+    let mut one = client(&mut server, 1, 100);
+    let mut two = client(&mut server, 2, 200);
+    let a = character(&mut server, Some(1), Vec3::new(-3.0, 0.0, 0.0));
+    let b = character(&mut server, Some(2), Vec3::new(3.0, 0.0, 0.1));
+    run(&mut server, &mut [&mut one, &mut two], 90);
+    let (here_a, here_b) = (spawned(&one, 1), spawned(&two, 2));
+    let radius = CharacterControllerDef::default().radius;
+
+    // head on: they meet in the middle and stand against each other
+    walk(&mut one, here_a, Vec3::X);
+    walk(&mut two, here_b, Vec3::NEG_X);
+    run(&mut server, &mut [&mut one, &mut two], 180);
+    let gap = place(&server, a).distance(place(&server, b));
+    assert!(
+        gap > radius * 2.0 - 0.05,
+        "they went into each other: {gap}"
+    );
+
+    // the same way, one behind the other: the testbed lost 1.4 m here
+    walk(&mut one, here_a, Vec3::Z);
+    walk(&mut two, here_b, Vec3::Z);
+    run(&mut server, &mut [&mut one, &mut two], 120);
+    walk(&mut one, here_a, Vec3::ZERO);
+    walk(&mut two, here_b, Vec3::ZERO);
+    run(&mut server, &mut [&mut one, &mut two], 90);
+
+    for (app, here, there) in [(&one, here_a, a), (&two, here_b, b)] {
+        let (ours, theirs) = (place(app, here), place(&server, there));
+        assert!(ours.distance(theirs) < 0.01, "{ours} and {theirs}");
+        let stats = stats(app);
+        assert_eq!(stats.corrections, 0, "{stats:?}");
+    }
+}
