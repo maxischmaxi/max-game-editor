@@ -3,7 +3,9 @@
 
 use bevy::asset::io::Reader;
 use bevy::asset::{AssetLoader, LoadContext, RenderAssetUsages};
-use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::image::{
+    ImageAddressMode, ImageFilterMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
+};
 use bevy::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use bevy::render::render_resource::{Extent3d, TextureDataOrder, TextureDimension, TextureFormat};
@@ -246,23 +248,44 @@ pub fn read_texture(file: &[u8]) -> Option<Image> {
     Some(image)
 }
 
+/// How a model wants its texture sampled, with the levels the file brings.
+fn wanted_sampler(sampler: &mut ImageSamplerDescriptor, wanted: &ImageSamplerDescriptor) {
+    sampler.address_mode_u = wanted.address_mode_u;
+    sampler.address_mode_v = wanted.address_mode_v;
+    sampler.address_mode_w = wanted.address_mode_w;
+    sampler.mag_filter = wanted.mag_filter;
+    // blocky textures stay blocky, anisotropy needs every filter linear
+    if wanted.mag_filter == ImageFilterMode::Nearest {
+        sampler.min_filter = ImageFilterMode::Nearest;
+        sampler.anisotropy_clamp = 1;
+    }
+}
+
 #[derive(TypePath, Default)]
 pub struct MgeTextureLoader;
 
 impl AssetLoader for MgeTextureLoader {
     type Asset = Image;
-    type Settings = ();
+    /// Those of any image, a model asks for its textures with them. Only
+    /// the sampler is taken, the file knows the rest itself.
+    type Settings = ImageLoaderSettings;
     type Error = MgeLoadError;
 
     async fn load(
         &self,
         reader: &mut dyn Reader,
-        _settings: &(),
+        settings: &ImageLoaderSettings,
         _ctx: &mut LoadContext<'_>,
     ) -> Result<Image, MgeLoadError> {
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).await?;
-        read_texture(&bytes).ok_or(MgeLoadError::Texture)
+        let mut image = read_texture(&bytes).ok_or(MgeLoadError::Texture)?;
+        if let (ImageSampler::Descriptor(wanted), ImageSampler::Descriptor(sampler)) =
+            (&settings.sampler, &mut image.sampler)
+        {
+            wanted_sampler(sampler, wanted);
+        }
+        Ok(image)
     }
 
     fn extensions(&self) -> &[&str] {

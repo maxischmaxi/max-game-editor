@@ -137,8 +137,13 @@ simulated ping without visible rubberbanding.
   - the gizmos and the grid of the editor draw on a layer of their own (`EDITOR_LAYER` in `camera.rs`) and stay out of the pictures
   - a view is lit by at most 8 probes (bevy); nothing takes a picture anew when another entity is edited, `ReflectionProbe::rebake` does; what moves is in the picture where it stood
 - [ ] reflections on screen: bevy's need deferred drawing, the materials of the engine draw forward, so they come with the probes or not at all
-- [ ] occlusion culling: indirect drawing as the default
-- [ ] gpu texture compression (bcn, ktx2) in builds
+- [x] occlusion culling: a third way to draw (`DrawCalls::Culled`, "Draw calls" in the graphics settings), meshes behind others are left out on the gpu; it brings indirect drawing and a depth prepass
+  - not the default, measured it is slower where little hides little: the test map 290 fps direct, 251 indirect, 177 culled; the open stress world 129, 123, 86. A map of rooms or streets is where it can pay
+  - not on the web
+- [x] gpu texture compression in builds: an export packs the textures of materials into bc7 and bc5 blocks, and now those inside models (`.glb`) too, which are written as `.mgetex` files beside the model (`glb_textures.rs`); a gpu without blocks unpacks them at load
+  - the test map: 1673 mb of graphics memory before, 1353 mb after, loaded in 304 ms instead of 451
+  - left as they are: pictures whose edges are no multiple of four, those with 16 bits, those a model uses as color and as data at once, and models of text (`.gltf`)
+  - the terrain mixes the textures of its layers itself at load, those stay rgba; no ktx2, the own format carries its levels and falls back
 - [ ] wind, grass and vegetation shaders for scatter
 
 Accepted when the bench suite shows no regression against the baseline and

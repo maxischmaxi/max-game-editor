@@ -19,6 +19,7 @@ mod export;
 mod fbx;
 mod game_config;
 mod game_crate;
+mod glb_textures;
 mod glb_write;
 mod handoff;
 mod gltf_anim;

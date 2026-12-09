@@ -22,6 +22,7 @@ use mge_runtime::texture::{
 use rayon::prelude::*;
 
 use crate::{
+    glb_textures::{self, Use},
     gltf_anim,
     jobs::{Job, Progress},
     project::{self, Project, Result, gltf_uris, same_file},
@@ -144,7 +145,11 @@ fn blocks(chain: &[u8], width: u32, height: u32, kind: Kind) -> (TextureCoding, 
 
 /// File contents of the baked texture of a source, `None` when it stays as it is.
 fn bake_file(source: &Path, kind: Kind, compress: bool) -> Option<Vec<u8>> {
-    let source = image::open(source).ok()?;
+    bake_image(image::open(source).ok()?, kind, compress)
+}
+
+/// The same of a picture that is read already.
+fn bake_image(source: image::DynamicImage, kind: Kind, compress: bool) -> Option<Vec<u8>> {
     if !matches!(
         source,
         image::DynamicImage::ImageRgb8(_) | image::DynamicImage::ImageRgba8(_)
@@ -306,6 +311,39 @@ impl Exporter<'_> {
         }
     }
 
+    /// Writes a model with its pictures as textures of blocks beside it.
+    /// False when it has none that can be packed, it is copied as it is then.
+    fn model(&mut self, source: &Path, file: &Path) -> Result<bool> {
+        let (Some(name), Some(folder)) = (file.file_name().and_then(|name| name.to_str()), file.parent())
+        else {
+            return Ok(false);
+        };
+        let bake = |bytes: &[u8], used: Use| {
+            let picture = image::load_from_memory(bytes).ok()?;
+            // blocks are four pixels wide, a picture that is not stays in the model
+            if !TextureCoding::Bc7.fits(picture.width(), picture.height()) {
+                return None;
+            }
+            // the materials of a model read all three channels of a normal map
+            let kind = match used {
+                Use::Color => Kind::Color,
+                Use::Data => Kind::Data,
+            };
+            let extension = format!("{}.{TEXTURE_EXTENSION}", kind.space(true));
+            Some((extension, bake_image(picture, kind, true)?))
+        };
+        let Some(split) = glb_textures::split(&fs::read(source)?, name, &bake) else {
+            return Ok(false);
+        };
+        fs::write(file, split.glb)?;
+        self.report.files += 1;
+        for (name, contents) in split.files {
+            fs::write(folder.join(name), contents)?;
+            self.report.files += 1;
+        }
+        Ok(true)
+    }
+
     fn copy(&mut self, relative: &str) -> Result<()> {
         self.progress.step();
         let inside = Path::new(relative)
@@ -319,6 +357,9 @@ impl Exporter<'_> {
         let file = self.target.join(relative);
         if let Some(parent) = file.parent() {
             fs::create_dir_all(parent)?;
+        }
+        if self.compress && relative.ends_with(".glb") && self.model(&source, &file)? {
+            return Ok(());
         }
         fs::copy(source, file)?;
         self.report.files += 1;
