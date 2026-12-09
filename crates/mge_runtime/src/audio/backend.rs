@@ -8,14 +8,15 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy_seedling::firewheel::dsp::distance_attenuation::{DistanceAttenuation, DistanceModel};
 use bevy_seedling::prelude::{
-    AudioGraphOutput, AudioGraphTemplate, AudioSample, Connect, EffectsQuery, LimiterNode, MainBus,
-    NodeLabel, PlaybackSettings, PoolLabel, SampleEffects, SamplePlayer, SamplerPool,
-    SeedlingPlugins, SpatialBasicNode, SpatialListener3D, Volume, VolumeNode, sample_effects,
+    AudioGraphOutput, AudioGraphTemplate, AudioSample, Connect, Disconnect, EffectsQuery, FreeverbNode,
+    LimiterNode, MainBus, PlaybackSettings, PoolLabel, SampleEffects, SamplePlayer, SamplerPool,
+    SeedlingPlugins, SendNode, SpatialBasicNode, SpatialListener3D, Volume, VolumeNode, sample_effects,
 };
 use mge_format::{AudioBus, CueDef};
 
 use super::{
-    AudioListener, AudioSettings, AudioSource, AudioSourcesEnabled, CueState, Order, Orders, gain,
+    AudioListener, AudioSettings, AudioSource, AudioSourcesEnabled, CueState, Order, Orders, ReverbZone,
+    gain,
 };
 use crate::assets::{MgeLoadError, MgeWorld, read_document};
 use crate::paths::{resolve, world_root};
@@ -26,24 +27,120 @@ const PATIENCE: f32 = 10.0;
 /// Seconds everything takes to fade when the window loses the focus.
 const BACKGROUND_FADE: f32 = 0.2;
 
-#[derive(NodeLabel, PartialEq, Eq, Debug, Hash, Clone)]
-struct MusicBus;
-#[derive(NodeLabel, PartialEq, Eq, Debug, Hash, Clone)]
-struct EffectsBus;
-#[derive(NodeLabel, PartialEq, Eq, Debug, Hash, Clone)]
-struct UiBus;
+/// Seconds the reverb takes to come and go when the listener walks in or out of a zone.
+const ROOM_FADE: f32 = 0.4;
+/// Seconds between two looks of a sound for what is in its way.
+const MUFFLE_LOOK: f32 = 0.1;
+/// Seconds a sound takes to get dull behind a wall, and clear again.
+const MUFFLE_FADE: f32 = 0.25;
+/// What is this close to the listener or the sound is not in the way.
+#[cfg(feature = "avian3d")]
+const MUFFLE_NEAR: f32 = 0.6;
+/// The highest frequency a sound fully behind a wall keeps.
+const MUFFLED_HZ: f32 = 900.0;
+/// With this as the highest frequency nothing is taken away.
+const CLEAR_HZ: f32 = 20_480.0;
+/// How much quieter a sound fully behind a wall is.
+const MUFFLED_QUIETER: f32 = 0.5;
+/// The slot of the bus sounds go to whose own bus is gone.
+const FALLBACK: usize = 2;
 
+/// The sounds of the bus in this slot that have no place.
 #[derive(PoolLabel, PartialEq, Eq, Debug, Hash, Clone)]
-struct InMaster;
+struct Flat(u32);
+/// The sounds of the bus in this slot that have a place in the world.
 #[derive(PoolLabel, PartialEq, Eq, Debug, Hash, Clone)]
-struct InMusic;
-#[derive(PoolLabel, PartialEq, Eq, Debug, Hash, Clone)]
-struct InEffects;
-#[derive(PoolLabel, PartialEq, Eq, Debug, Hash, Clone)]
-struct InUi;
-/// Sounds with a place, they go to the effects bus.
-#[derive(PoolLabel, PartialEq, Eq, Debug, Hash, Clone)]
-struct InWorld;
+struct Spatial(u32);
+
+/// Sends what the placed sounds of a bus play to the reverb.
+#[derive(Component)]
+struct Wet(usize);
+
+/// One bus of the mixer.
+struct Channel {
+    bus: AudioBus,
+    /// Its volume node, everything of the bus runs through it.
+    node: Entity,
+    /// The slot of the bus it plays into, `None` for the master and one not yet wired.
+    parent: Option<usize>,
+    /// The volume the world gives it.
+    volume: f32,
+    /// The world still has it. A bus that is gone keeps its slot, sounds may still play in it.
+    alive: bool,
+}
+
+/// The buses: the four every world has in the order of [`AudioBus::ALL`], then those of the world.
+#[derive(Resource)]
+struct Mixer {
+    channels: Vec<Channel>,
+    reverb: Entity,
+    world: Option<AssetId<MgeWorld>>,
+}
+
+impl Mixer {
+    fn slot(&self, bus: &AudioBus) -> usize {
+        let found = (self.channels.iter()).position(|channel| channel.alive && channel.bus == *bus);
+        found.unwrap_or(FALLBACK)
+    }
+
+    /// How loud each bus is on its own, and what reaches the master of what plays into it.
+    fn levels(&self, settings: &AudioSettings, heard: f32) -> (Vec<f32>, Vec<f32>) {
+        let own: Vec<f32> = (self.channels.iter().enumerate())
+            .map(|(slot, channel)| {
+                let level = gain(settings.of(&channel.bus)) * channel.volume;
+                if slot == 0 { level * heard } else { level }
+            })
+            .collect();
+        let below = (0..own.len())
+            .map(|slot| {
+                let (mut level, mut at) = (1.0, slot);
+                // a ring cannot be, but nothing here trusts that
+                for _ in 0..own.len() {
+                    if at == 0 {
+                        break;
+                    }
+                    level *= own[at];
+                    at = self.channels[at].parent.unwrap_or(0);
+                }
+                level
+            })
+            .collect();
+        (own, below)
+    }
+}
+
+/// The reverb the listener is in, as it is heard right now.
+#[derive(Resource, Default)]
+struct Room {
+    /// How much of it is heard, 0 outside of every zone.
+    weight: f32,
+    level: f32,
+    room: f32,
+    damping: f32,
+}
+
+/// A sound with a place that walls make dull.
+#[derive(Component)]
+struct Muffled {
+    strength: f32,
+    /// 0 clear to 1 fully behind a wall.
+    now: f32,
+    aim: f32,
+    wait: f32,
+    fresh: bool,
+}
+
+impl Muffled {
+    fn new(strength: f32) -> Self {
+        Self {
+            strength: strength.clamp(0.0, 1.0),
+            now: 0.0,
+            aim: 0.0,
+            wait: 0.0,
+            fresh: true,
+        }
+    }
+}
 
 /// A sound cue with its files.
 #[derive(Asset, TypePath)]
@@ -118,7 +215,7 @@ pub struct AudioPlugin;
 
 impl Plugin for AudioPlugin {
     fn build(&self, app: &mut App) {
-        // the graph is ours: four buses, one pool each
+        // the graph is ours: a volume and two pools for every bus, one reverb
         app.insert_resource(AudioGraphTemplate::Empty)
             .add_plugins(SeedlingPlugins)
             .init_asset::<MgeCue>()
@@ -126,53 +223,147 @@ impl Plugin for AudioPlugin {
             .init_resource::<Orders>()
             .init_resource::<Cues>()
             .init_resource::<Music>()
+            .init_resource::<Room>()
             .add_systems(PreStartup, graph)
-            .add_systems(PreUpdate, collect)
-            .add_systems(PostUpdate, (sources, play, fade, volumes, listen).chain())
+            .add_systems(PreUpdate, (collect, mix))
+            .add_systems(PostUpdate, (sources, play, fade, rooms, volumes, listen).chain())
             .add_observer(anim_sounds);
         #[cfg(feature = "ui")]
         app.add_systems(PostUpdate, ui_click.before(play));
+        let after = bevy::transform::TransformSystems::Propagate;
+        app.add_systems(PostUpdate, muffle.after(fade).after(after));
     }
 }
 
-fn graph(mut commands: Commands) {
+/// The two pools of a bus. Its placed sounds pass the send to the reverb.
+fn pools(commands: &mut Commands, slot: usize, node: Entity, reverb: Entity) {
+    let label = slot as u32;
     commands
-        .spawn((MainBus, VolumeNode::default()))
-        .chain_node(LimiterNode::new(0.003, 0.15))
-        .connect(AudioGraphOutput);
-    commands
-        .spawn((MusicBus, VolumeNode::default()))
-        .connect(MainBus);
-    commands
-        .spawn((EffectsBus, VolumeNode::default()))
-        .connect(MainBus);
-    commands
-        .spawn((UiBus, VolumeNode::default()))
-        .connect(MainBus);
+        .spawn((SamplerPool(Flat(label)), sample_effects![VolumeNode::default()]))
+        .connect(node);
     commands
         .spawn((
-            SamplerPool(InMaster),
-            sample_effects![VolumeNode::default()],
-        ))
-        .connect(MainBus);
-    commands
-        .spawn((SamplerPool(InMusic), sample_effects![VolumeNode::default()]))
-        .connect(MusicBus);
-    commands
-        .spawn((
-            SamplerPool(InEffects),
-            sample_effects![VolumeNode::default()],
-        ))
-        .connect(EffectsBus);
-    commands
-        .spawn((SamplerPool(InUi), sample_effects![VolumeNode::default()]))
-        .connect(UiBus);
-    commands
-        .spawn((
-            SamplerPool(InWorld),
+            SamplerPool(Spatial(label)),
             sample_effects![VolumeNode::default(), SpatialBasicNode::default()],
         ))
-        .connect(EffectsBus);
+        .chain_node((SendNode::new(Volume::SILENT, reverb), Wet(slot)))
+        .connect(node);
+}
+
+fn graph(mut commands: Commands) {
+    let master = commands.spawn((MainBus, VolumeNode::default())).id();
+    commands
+        .entity(master)
+        .chain_node(LimiterNode::new(0.003, 0.15))
+        .connect(AudioGraphOutput);
+    // only what the rooms add comes out of it
+    let reverb = commands.spawn(FreeverbNode::default()).id();
+    commands.entity(reverb).connect(master);
+    let mut channels = Vec::new();
+    for (slot, bus) in AudioBus::ALL.into_iter().enumerate() {
+        let node = if slot == 0 {
+            master
+        } else {
+            let node = commands.spawn(VolumeNode::default()).id();
+            commands.entity(node).connect(master);
+            node
+        };
+        pools(&mut commands, slot, node, reverb);
+        channels.push(Channel {
+            bus,
+            node,
+            parent: (slot > 0).then_some(0),
+            volume: 1.0,
+            alive: true,
+        });
+    }
+    debug_assert!(channels[FALLBACK].bus == AudioBus::Effects);
+    commands.insert_resource(Mixer {
+        channels,
+        reverb,
+        world: None,
+    });
+}
+
+/// Brings the buses to what the world defines, again whenever the world changes.
+fn mix(
+    active: Option<Res<ActiveWorld>>,
+    worlds: Res<Assets<MgeWorld>>,
+    mut changes: MessageReader<AssetEvent<MgeWorld>>,
+    mut mixer: ResMut<Mixer>,
+    mut commands: Commands,
+) {
+    let Some(active) = active else {
+        return;
+    };
+    let id = active.0.id();
+    let changed = changes.read().any(|change| match change {
+        AssetEvent::Modified { id: changed } => *changed == id,
+        _ => false,
+    });
+    if mixer.world == Some(id) && !changed {
+        return;
+    }
+    let Some(world) = worlds.get(id) else {
+        return;
+    };
+    mixer.world = Some(id);
+    let audio = &world.def.audio;
+    if let Some(problem) = audio.problem() {
+        warn!("the audio buses of the world: {problem}");
+    }
+    let built_in = AudioBus::ALL.len();
+    let mixer = &mut *mixer;
+    for channel in mixer.channels.iter_mut().skip(built_in) {
+        channel.alive = false;
+    }
+    for def in &audio.buses {
+        if def.name.is_empty() || AudioBus::ALL.iter().any(|bus| bus.label() == def.name) {
+            continue;
+        }
+        let bus = AudioBus::Named(def.name.clone());
+        let volume = def.volume.max(0.0);
+        match mixer.channels.iter_mut().find(|channel| channel.bus == bus) {
+            // the first of a name counts
+            Some(channel) if channel.alive => {}
+            Some(channel) => {
+                channel.alive = true;
+                channel.volume = volume;
+            }
+            None => {
+                let node = commands.spawn(VolumeNode::default()).id();
+                pools(&mut commands, mixer.channels.len(), node, mixer.reverb);
+                mixer.channels.push(Channel {
+                    bus,
+                    node,
+                    parent: None,
+                    volume,
+                    alive: true,
+                });
+            }
+        }
+    }
+    for slot in built_in..mixer.channels.len() {
+        let channel = &mixer.channels[slot];
+        // one that is gone plays on into what it played into
+        if !channel.alive && channel.parent.is_some() {
+            continue;
+        }
+        let above = audio.parent(&channel.bus).unwrap_or(AudioBus::Master);
+        let above = match mixer.slot(&above) {
+            parent if parent == slot => 0,
+            parent => parent,
+        };
+        if channel.parent == Some(above) {
+            continue;
+        }
+        let node = channel.node;
+        if let Some(old) = channel.parent {
+            commands.entity(node).disconnect(mixer.channels[old].node);
+        }
+        commands.entity(node).connect(mixer.channels[above].node);
+        mixer.channels[slot].parent = Some(above);
+    }
 }
 
 /// Loads the cues the world lists, again whenever the world changes.
@@ -242,12 +433,16 @@ enum Step {
 }
 
 enum Place {
-    Flat(AudioBus),
-    At(Vec3),
+    Flat,
+    At {
+        position: Vec3,
+        occlusion: f32,
+    },
     /// Around the entity it is a child of.
     Around {
         reference: f32,
         max: f32,
+        occlusion: f32,
     },
 }
 
@@ -280,6 +475,7 @@ struct Desk<'w, 's> {
     active: Option<Res<'w, ActiveWorld>>,
     time: Res<'w, Time<Real>>,
     music: ResMut<'w, Music>,
+    mixer: Res<'w, Mixer>,
     sounding: Query<'w, 's, (), With<Sounding>>,
     sources: Query<'w, 's, &'static AudioSource>,
     voices: Query<'w, 's, (Entity, &'static ChildOf), With<Voice>>,
@@ -340,7 +536,7 @@ impl Desk<'_, '_> {
             file: file.clone(),
             volume: variation.volume,
             pitch: variation.pitch,
-            bus: cue.def.bus,
+            bus: cue.def.bus.clone(),
         })
     }
 
@@ -355,6 +551,7 @@ impl Desk<'_, '_> {
         place: Place,
         fade_in: Option<f32>,
     ) {
+        let slot = self.mixer.slot(&take.bus) as u32;
         let mut player = SamplePlayer::new(take.file)
             .with_volume(Volume::Linear((take.volume * volume).max(0.0)));
         if looping {
@@ -375,24 +572,25 @@ impl Desk<'_, '_> {
         };
         let mut entity = self.commands.entity(entity);
         // everything at once: the backend picks the pool when the player arrives
-        match place {
-            Place::Flat(AudioBus::Master) => {
-                entity.try_insert((base, InMaster, sample_effects![level]))
+        let muffled = match place {
+            Place::Flat => {
+                entity.try_insert((base, Flat(slot), sample_effects![level]));
+                0.0
             }
-            Place::Flat(AudioBus::Music) => {
-                entity.try_insert((base, InMusic, sample_effects![level]))
+            Place::At { position, occlusion } => {
+                entity.try_insert((
+                    base,
+                    Spatial(slot),
+                    Transform::from_translation(position),
+                    sample_effects![level, SpatialBasicNode::default()],
+                ));
+                occlusion
             }
-            Place::Flat(AudioBus::Effects) => {
-                entity.try_insert((base, InEffects, sample_effects![level]))
-            }
-            Place::Flat(AudioBus::Ui) => entity.try_insert((base, InUi, sample_effects![level])),
-            Place::At(position) => entity.try_insert((
-                base,
-                InWorld,
-                Transform::from_translation(position),
-                sample_effects![level, SpatialBasicNode::default()],
-            )),
-            Place::Around { reference, max } => {
+            Place::Around {
+                reference,
+                max,
+                occlusion,
+            } => {
                 let reference = reference.max(0.01);
                 let spatial = SpatialBasicNode {
                     distance_attenuation: DistanceAttenuation {
@@ -405,12 +603,16 @@ impl Desk<'_, '_> {
                 };
                 entity.try_insert((
                     base,
-                    InWorld,
+                    Spatial(slot),
                     Transform::default(),
                     sample_effects![level, spatial],
-                ))
+                ));
+                occlusion
             }
         };
+        if muffled > 0.0 {
+            entity.try_insert(Muffled::new(muffled));
+        }
         if let Some(seconds) = fade_in {
             entity.try_insert(Fade {
                 from: Some(0.0),
@@ -458,7 +660,7 @@ impl Desk<'_, '_> {
                         return Done::Yes;
                     }
                 };
-                let take = match self.take(found, entity.to_bits(), fresh) {
+                let mut take = match self.take(found, entity.to_bits(), fresh) {
                     Step::Ready(take) => take,
                     Step::Wait => return Done::Wait,
                     Step::Dropped => {
@@ -466,9 +668,15 @@ impl Desk<'_, '_> {
                         return Done::Yes;
                     }
                 };
+                if let Some(bus) = &options.bus {
+                    take.bus = bus.clone();
+                }
                 let place = match options.position {
-                    Some(position) => Place::At(position),
-                    None => Place::Flat(options.bus.unwrap_or(take.bus)),
+                    Some(position) => Place::At {
+                        position,
+                        occlusion: options.occlusion,
+                    },
+                    None => Place::Flat,
                 };
                 let (volume, pitch, looping) = (options.volume, options.pitch, options.looping);
                 self.start(*entity, take, volume, pitch, looping, place, None);
@@ -503,10 +711,13 @@ impl Desk<'_, '_> {
                 if let Some(old) = self.music.entity.take() {
                     self.end(old, *fade);
                 }
-                if let Some((entity, take)) = next {
+                if let Some((entity, mut take)) = next {
                     let fade_in = (*fade > 0.0).then_some(*fade);
-                    let place = Place::Flat(AudioBus::Music);
-                    self.start(entity, take, 1.0, 1.0, true, place, fade_in);
+                    // a piece on a bus of its own stays there, everything else is music
+                    if !matches!(take.bus, AudioBus::Named(_)) {
+                        take.bus = AudioBus::Music;
+                    }
+                    self.start(entity, take, 1.0, 1.0, true, Place::Flat, fade_in);
                     self.music.entity = Some(entity);
                 }
                 self.music.sound = sound.clone();
@@ -548,9 +759,10 @@ impl Desk<'_, '_> {
                     Place::Around {
                         reference: source.reference_distance,
                         max: source.max_distance,
+                        occlusion: source.occlusion,
                     }
                 } else {
-                    Place::Flat(take.bus)
+                    Place::Flat
                 };
                 self.start(voice, take, source.volume, 1.0, source.looping, place, None);
             }
@@ -663,23 +875,54 @@ fn fade(
     }
 }
 
-type Buses = Or<(With<MainBus>, With<MusicBus>, With<EffectsBus>, With<UiBus>)>;
+/// Finds the reverb zone the listener is in and moves the reverb towards it.
+fn rooms(
+    time: Res<Time<Real>>,
+    ears: Query<&GlobalTransform, With<SpatialListener3D>>,
+    zones: Query<(&ReverbZone, &GlobalTransform)>,
+    mut room: ResMut<Room>,
+) {
+    let mut best: Option<(f32, &ReverbZone)> = None;
+    if let Some(ear) = ears.iter().next() {
+        let point = ear.translation();
+        for (zone, place) in &zones {
+            let weight = zone.weight(place, point);
+            if weight > 0.0 && best.is_none_or(|(most, _)| weight > most) {
+                best = Some((weight, zone));
+            }
+        }
+    }
+    let step = (time.delta_secs() / ROOM_FADE).min(1.0);
+    let towards = |now: f32, aim: f32| now + (aim - now).clamp(-step, step);
+    let room = room.bypass_change_detection();
+    match best {
+        Some((weight, zone)) => {
+            let def = &zone.def;
+            if room.weight <= 0.0 {
+                // nothing is heard of it yet, it may jump
+                (room.room, room.damping, room.level) = (def.room, def.damping, def.level);
+            } else {
+                room.room = towards(room.room, def.room);
+                room.damping = towards(room.damping, def.damping);
+                room.level = towards(room.level, def.level);
+            }
+            room.weight = towards(room.weight, weight);
+        }
+        None => room.weight = towards(room.weight, 0.0),
+    }
+}
 
 /// Brings the buses to the settings, and to silence in the background.
 fn volumes(
     settings: Res<AudioSettings>,
     time: Res<Time<Real>>,
     windows: Query<&Window>,
+    mixer: Res<Mixer>,
+    room: Res<Room>,
     mut heard: Local<Option<f32>>,
-    mut buses: Query<
-        (
-            &mut VolumeNode,
-            Has<MainBus>,
-            Has<MusicBus>,
-            Has<EffectsBus>,
-        ),
-        Buses,
-    >,
+    mut nodes: Query<&mut VolumeNode>,
+    mut sends: Query<(&mut SendNode, &Wet)>,
+    mut reverbs: Query<&mut FreeverbNode>,
 ) {
     let away = settings.mute_in_background
         && !windows.is_empty()
@@ -687,20 +930,108 @@ fn volumes(
     let heard = heard.get_or_insert(1.0);
     let step = time.delta_secs() / BACKGROUND_FADE;
     *heard += (f32::from(u8::from(!away)) - *heard).clamp(-step, step);
-    for (mut node, main, music, effects) in &mut buses {
-        let level = if main {
-            gain(settings.master) * *heard
-        } else if music {
-            gain(settings.music)
-        } else if effects {
-            gain(settings.effects)
-        } else {
-            gain(settings.ui)
+    let (own, below) = mixer.levels(&settings, *heard);
+    for (channel, level) in mixer.channels.iter().zip(own) {
+        let Ok(mut node) = nodes.get_mut(channel.node) else {
+            continue;
         };
         let volume = Volume::Linear(level);
         if node.volume != volume {
             node.volume = volume;
         }
+    }
+    // the reverb plays into the master, so a send carries what the buses on the way there would do
+    let wet = room.weight * room.level.max(0.0);
+    for (mut send, slot) in &mut sends {
+        let volume = Volume::Linear(wet * below.get(slot.0).copied().unwrap_or(1.0));
+        if send.send_volume != volume {
+            send.send_volume = volume;
+        }
+    }
+    if let Ok(mut reverb) = reverbs.get_mut(mixer.reverb) {
+        let (size, damping) = (room.room.clamp(0.0, 1.0), room.damping.clamp(0.0, 1.0));
+        if (reverb.room_size - size).abs() > 1e-3 {
+            reverb.room_size = size;
+        }
+        if (reverb.damping - damping).abs() > 1e-3 {
+            reverb.damping = damping;
+        }
+    }
+}
+
+#[cfg(feature = "avian3d")]
+type Walls<'w, 's> = Option<crate::cast::Casts<'w, 's>>;
+#[cfg(not(feature = "avian3d"))]
+type Walls<'w, 's> = Query<'w, 's, (), With<Muffled>>;
+
+/// Whether something stands between the listener and a sound. Without physics nothing does.
+#[cfg(feature = "avian3d")]
+fn blocked(walls: &Walls, holder: Option<Entity>, from: Vec3, to: Vec3) -> bool {
+    let Some(walls) = walls else {
+        return false;
+    };
+    let reach = from.distance(to);
+    let Ok(direction) = Dir3::new(to - from) else {
+        return false;
+    };
+    let mut filter = crate::cast::CastFilter::default();
+    filter.ignore.extend(holder);
+    let hits = walls.raycast_all(from, direction, reach, &filter);
+    // who listens and what sounds are not in the way themselves
+    (hits.iter()).any(|hit| hit.distance > MUFFLE_NEAR && hit.distance < reach - MUFFLE_NEAR)
+}
+
+#[cfg(not(feature = "avian3d"))]
+fn blocked(_: &Walls, _: Option<Entity>, _: Vec3, _: Vec3) -> bool {
+    false
+}
+
+/// How dull and how quiet a sound is that is `share` behind a wall.
+fn muffling(share: f32) -> (f32, f32) {
+    let share = share.clamp(0.0, 1.0);
+    (CLEAR_HZ * (MUFFLED_HZ / CLEAR_HZ).powf(share), 1.0 - MUFFLED_QUIETER * share)
+}
+
+/// Makes sounds dull that have something between them and the listener.
+fn muffle(
+    time: Res<Time<Real>>,
+    ears: Query<&GlobalTransform, With<SpatialListener3D>>,
+    mut voices: Query<(Entity, &GlobalTransform, &mut Muffled, &SampleEffects, Option<&ChildOf>)>,
+    mut spatial: Query<&mut SpatialBasicNode>,
+    walls: Walls,
+) {
+    let Some(ear) = ears.iter().next().map(GlobalTransform::translation) else {
+        return;
+    };
+    let delta = time.delta_secs();
+    for (entity, place, mut muffled, effects, parent) in &mut voices {
+        let muffled = muffled.bypass_change_detection();
+        muffled.wait -= delta;
+        if muffled.wait <= 0.0 {
+            // not every sound looks in the same frame
+            let turn = if muffled.fresh { (entity.index_u32() % 8) as f32 / 8.0 } else { 1.0 };
+            muffled.wait = MUFFLE_LOOK * turn.max(0.125);
+            let holder = parent.map(ChildOf::parent);
+            let behind = blocked(&walls, holder, ear, place.translation());
+            muffled.aim = if behind { muffled.strength } else { 0.0 };
+        }
+        let before = muffled.now;
+        if std::mem::take(&mut muffled.fresh) {
+            // a sound that starts behind a wall starts dull
+            muffled.now = muffled.aim;
+        } else {
+            let step = delta / MUFFLE_FADE;
+            muffled.now += (muffled.aim - muffled.now).clamp(-step, step);
+        }
+        if muffled.now == before {
+            continue;
+        }
+        let Ok(mut node) = spatial.get_effect_mut(effects) else {
+            continue;
+        };
+        let (cutoff, volume) = muffling(muffled.now);
+        node.muffle_cutoff_hz = cutoff;
+        node.volume = Volume::Linear(volume);
     }
 }
 
@@ -748,5 +1079,69 @@ fn anim_sounds(event: On<AnimEvent>, places: Query<&GlobalTransform>, mut audio:
 fn ui_click(mut actions: MessageReader<crate::ui::UiAction>, mut audio: super::Audio) {
     if actions.read().count() > 0 {
         audio.play_optional("ui_click");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mixer(buses: &[(AudioBus, Option<usize>, f32)]) -> Mixer {
+        Mixer {
+            channels: (buses.iter())
+                .map(|(bus, parent, volume)| Channel {
+                    bus: bus.clone(),
+                    node: Entity::PLACEHOLDER,
+                    parent: *parent,
+                    volume: *volume,
+                    alive: true,
+                })
+                .collect(),
+            reverb: Entity::PLACEHOLDER,
+            world: None,
+        }
+    }
+
+    #[test]
+    fn a_send_carries_the_buses_above_it() {
+        let voices = AudioBus::Named("voices".to_owned());
+        let radio = AudioBus::Named("radio".to_owned());
+        let mut mixer = mixer(&[
+            (AudioBus::Master, None, 1.0),
+            (AudioBus::Music, Some(0), 1.0),
+            (AudioBus::Effects, Some(0), 1.0),
+            (AudioBus::Ui, Some(0), 1.0),
+            (voices.clone(), Some(2), 0.5),
+            (radio.clone(), Some(4), 0.5),
+        ]);
+        assert_eq!(mixer.slot(&radio), 5);
+        let mut settings = AudioSettings::default();
+        settings.set(&AudioBus::Master, 1.0);
+        settings.set(&AudioBus::Effects, 1.0);
+        let (own, below) = mixer.levels(&settings, 0.5);
+        // the master is quieter in the background, nothing else is
+        assert_eq!((own[0], own[2], own[4], own[5]), (0.5, 1.0, 0.5, 0.5));
+        // what plays into the radio passes the radio, the voices and the effects
+        assert_eq!((below[0], below[2], below[4], below[5]), (1.0, 1.0, 0.5, 0.25));
+        settings.set(&voices, 0.0);
+        let (_, below) = mixer.levels(&settings, 1.0);
+        assert_eq!((below[4], below[5]), (0.0, 0.0));
+        // a bus the world no longer has gives its sounds to the effects
+        mixer.channels[5].alive = false;
+        assert_eq!(mixer.slot(&radio), FALLBACK);
+        assert_eq!(mixer.slot(&AudioBus::Named("nobody".to_owned())), FALLBACK);
+        // a ring does not hang
+        mixer.channels[4].parent = Some(5);
+        mixer.channels[5].parent = Some(4);
+        let _ = mixer.levels(&settings, 1.0);
+    }
+
+    #[test]
+    fn a_wall_takes_the_height_and_half_the_volume() {
+        assert_eq!(muffling(0.0), (CLEAR_HZ, 1.0));
+        let (cutoff, volume) = muffling(1.0);
+        assert!((cutoff - MUFFLED_HZ).abs() < 0.5 && (volume - 0.5).abs() < 1e-6);
+        let (cutoff, volume) = muffling(0.5);
+        assert!(cutoff > MUFFLED_HZ && cutoff < CLEAR_HZ / 2.0 && volume == 0.75);
     }
 }

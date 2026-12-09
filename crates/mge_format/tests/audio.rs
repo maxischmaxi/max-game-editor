@@ -75,3 +75,75 @@ fn cues_report_their_files() {
     entity.visit_refs(&mut |file| seen.push(file.as_str().to_owned()));
     assert_eq!(seen, ["audio/song.cue.ron"]);
 }
+
+#[test]
+fn buses_of_a_world_round_trip() {
+    let bus = |name: &str, parent: AudioBus| AudioBusDef {
+        name: name.to_owned(),
+        parent,
+        volume: 0.8,
+    };
+    let named = |name: &str| AudioBus::Named(name.to_owned());
+    let world = WorldDef {
+        audio: AudioDef {
+            buses: vec![
+                bus("voices", AudioBus::Master),
+                bus("radio", named("voices")),
+                bus("weather", AudioBus::Effects),
+            ],
+        },
+        ..Default::default()
+    };
+    assert_eq!(WorldDef::from_ron(&world.to_ron().unwrap()).unwrap(), world);
+    assert_eq!(WorldDef::from_bytes(&world.to_bytes().unwrap()).unwrap(), world);
+    assert_eq!(world.audio.problem(), None);
+    assert_eq!(world.audio.parent(&AudioBus::Master), None);
+    assert_eq!(world.audio.parent(&AudioBus::Music), Some(AudioBus::Master));
+    assert_eq!(world.audio.parent(&named("radio")), Some(named("voices")));
+    assert_eq!(world.audio.parent(&named("voices")), Some(AudioBus::Master));
+    assert_eq!(world.audio.known(&named("radio")), named("radio"));
+    assert_eq!(world.audio.known(&named("nothing")), AudioBus::Effects);
+
+    // a cue names the bus of a world, an old one one of the four
+    let cue: CueDef = ron::from_str("(bus: Named(\"radio\"))").unwrap();
+    assert_eq!(cue.bus, named("radio"));
+    assert_eq!(CueDef::decode(&cue.to_bytes().unwrap()).unwrap(), cue);
+    let old: CueDef = ron::from_str("(bus: Music)").unwrap();
+    assert_eq!(old.bus, AudioBus::Music);
+    // a world from before has no buses of its own
+    let old: WorldDef = ron::from_str("(name: \"old\")").unwrap();
+    assert!(old.audio.buses.is_empty());
+}
+
+#[test]
+fn buses_that_cannot_be_are_named_and_still_play() {
+    let bus = |name: &str, parent: &str| AudioBusDef {
+        name: name.to_owned(),
+        parent: AudioBus::Named(parent.to_owned()),
+        volume: 1.0,
+    };
+    let named = |name: &str| AudioBus::Named(name.to_owned());
+    let ring = AudioDef {
+        buses: vec![bus("a", "b"), bus("b", "c"), bus("c", "a")],
+    };
+    assert!(ring.problem().unwrap().contains("plays into itself"));
+    for name in ["a", "b", "c"] {
+        assert_eq!(ring.parent(&named(name)), Some(AudioBus::Master), "{name}");
+    }
+    let lost = AudioDef {
+        buses: vec![bus("a", "gone")],
+    };
+    assert!(lost.problem().is_some());
+    assert_eq!(lost.parent(&named("a")), Some(AudioBus::Master));
+    let own = AudioDef {
+        buses: vec![AudioBusDef {
+            name: "music".to_owned(),
+            ..Default::default()
+        }],
+    };
+    assert!(own.problem().unwrap().contains("already"));
+    let twice = AudioDef {
+        buses: vec![AudioBusDef { name: "x".to_owned(), ..Default::default() }; 2],
+    };
+    assert!(twice.problem().unwrap().contains("two buses"));
+}

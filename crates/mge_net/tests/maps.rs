@@ -38,6 +38,7 @@ fn write_world(name: &str) -> PathBuf {
         languages: vec!["en".into()],
         fallback_fonts: Vec::new(),
         compress_textures: true,
+        audio: Default::default(),
     };
     let ground = EntityDef::new(EntityId(1), "ground");
     let mut lamp = EntityDef::new(EntityId(LAMP), "lamp");

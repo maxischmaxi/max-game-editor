@@ -984,7 +984,7 @@ fn entity_icon(entity: &EntityDef) -> &'static str {
         icon::IMAGE
     } else if has(|c| matches!(c, ComponentDef::Mesh { .. } | ComponentDef::Model { .. })) {
         icon::CUBE
-    } else if has(|c| matches!(c, ComponentDef::AudioSource { .. })) {
+    } else if has(|c| matches!(c, ComponentDef::AudioSource { .. } | ComponentDef::ReverbZone { .. })) {
         icon::SPEAKER_HIGH
     } else if has(|c| matches!(c, ComponentDef::ParticleEmitter { .. })) {
         icon::SPARKLE

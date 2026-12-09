@@ -295,6 +295,7 @@ impl Pack {
                 languages: vec![mge_format::DEFAULT_LANGUAGE.into()],
                 fallback_fonts: Vec::new(),
                 compress_textures: true,
+                audio: Default::default(),
             },
             texts: Vec::new(),
             tiles: Vec::new(),

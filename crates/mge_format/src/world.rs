@@ -33,6 +33,8 @@ pub struct WorldDef {
     pub fallback_fonts: Vec<AssetRef>,
     /// An export packs the textures of materials into blocks the gpu reads.
     pub compress_textures: bool,
+    /// The buses the sound is mixed on.
+    pub audio: crate::AudioDef,
 }
 
 impl Default for WorldDef {
@@ -48,6 +50,7 @@ impl Default for WorldDef {
             languages: vec![crate::DEFAULT_LANGUAGE.to_owned()],
             fallback_fonts: Vec::new(),
             compress_textures: true,
+            audio: crate::AudioDef::default(),
         }
     }
 }
@@ -84,5 +87,5 @@ fn find<'a>(refs: &'a [NamedRef], name: &str) -> Option<&'a AssetRef> {
 
 impl Document for WorldDef {
     const KIND: DocumentKind = DocumentKind::World;
-    const OLDEST_BINARY: u32 = 8;
+    const OLDEST_BINARY: u32 = 12;
 }

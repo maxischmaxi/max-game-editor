@@ -1,5 +1,5 @@
-//! Plays a cue, a placed sound and two pieces of music that fade into each
-//! other, without a window: `cargo run -p mge_runtime --example audio --features audio`.
+//! Plays a cue on a bus of its own, a placed sound in a room with reverb and
+//! two pieces of music that fade into each other, without a window: `cargo run -p mge_runtime --example audio --features audio`.
 
 use std::f32::consts::TAU;
 use std::path::Path;
@@ -8,7 +8,7 @@ use std::time::Duration;
 use bevy::app::ScheduleRunnerPlugin;
 use bevy::log::LogPlugin;
 use bevy::prelude::*;
-use mge_runtime::format::{AssetRef, CueDef, Document, NamedRef, WorldDef};
+use mge_runtime::format::{AssetRef, AudioBusDef, AudioDef, CueDef, Document, NamedRef, WorldDef};
 use mge_runtime::prelude::*;
 
 /// A short tone as a 16 bit mono wav file.
@@ -57,6 +57,7 @@ fn main() {
             AssetRef::new("audio/blip_1.wav"),
             AssetRef::new("audio/blip_2.wav"),
         ],
+        bus: AudioBus::Named("blips".into()),
         ..default()
     };
     std::fs::write(folder.join("audio/blip.cue.ron"), cue.to_ron().unwrap()).unwrap();
@@ -66,6 +67,14 @@ fn main() {
             name: "blip".into(),
             path: AssetRef::new("audio/blip.cue.ron"),
         }],
+        // a bus of the game, it plays into the effects
+        audio: AudioDef {
+            buses: vec![AudioBusDef {
+                name: "blips".into(),
+                volume: 0.8,
+                ..default()
+            }],
+        },
         ..default()
     };
     std::fs::write(folder.join("audio.world.ron"), world.to_ron().unwrap()).unwrap();
@@ -89,6 +98,9 @@ fn main() {
             Startup,
             |server: Res<AssetServer>, mut commands: Commands| {
                 commands.insert_resource(ActiveWorld(server.load("audio.world.ron")));
+                // who listens stands in a hall, what has a place in it echoes
+                commands.spawn((AudioListener, Transform::default()));
+                commands.spawn((ReverbZone::new(ReverbZoneDef::default()), Transform::default()));
             },
         )
         .add_systems(Update, perform)

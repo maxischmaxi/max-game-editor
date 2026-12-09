@@ -412,9 +412,9 @@ pub mod prelude {
     pub use crate::interact::{Clicked, HoverEnded, HoverStarted};
     pub use crate::interact::{Hover, Hovered3d, Interactable, InteractionEnabled};
     pub use crate::audio::{
-        Audio, AudioListener, AudioSettings, AudioSource, AudioSourcesEnabled, PlayOptions,
+        Audio, AudioListener, AudioSettings, AudioSource, AudioSourcesEnabled, PlayOptions, ReverbZone,
     };
-    pub use crate::format::AudioBus;
+    pub use crate::format::{AudioBus, AudioBusDef, AudioDef, ReverbZoneDef};
     pub use crate::particles::{
         EffectAlive, EffectFinished, Effects, MgeEffect, ParticleBudget, ParticleCount, ParticlesPaused,
         ParticleEffect, ParticleSystems,

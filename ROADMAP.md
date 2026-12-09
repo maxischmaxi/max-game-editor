@@ -159,7 +159,7 @@ graphics memory drops through compression.
 - [x] behavior trees with a blackboard (`crates/mge_runtime/src/behavior.rs`): a `behavior` component points at a `.behavior.ron` file and can start with its own values; rows, parallels, repeat, cooldown, time limit, checks on keys, wait, move to, pick a place, face, set, shoot, and actions the game answers (`BehaviorAction`, `finish`); the workspace "AI" draws the tree, `doc create|update|open --kind behavior` writes one from outside
 - [x] perception (`crates/mge_runtime/src/perception.rs`): a `perception` component sees entities with its tags inside a cone and with nothing in between, hears a `Noise` (shots make one), remembers for a while, and writes who and where into keys of the behavior tree; `Spotted`, `Lost`, `Heard`
 - [x] avoidance and a navmesh that changes (`crates/mge_runtime/src/nav.rs`): agents look `avoidance` seconds ahead and step aside of whom they would run into; a `nav obstacle` is a box that is cut out of the mesh while the game runs, it may move, appear and go, and agents find a new way
-- [ ] freely defined audio buses, reverb zones, occlusion
+- [x] audio buses, reverb zones, occlusion (`crates/mge_runtime/src/audio/`): a world names buses of its own that play into each other, each with a volume and a slider in the settings of the player; inside a `reverb zone` what has a place echoes; what stands between a placed sound and who listens muffles it (needs the physics)
 - [ ] joints, ragdolls, vehicles
 - [ ] profiler view in the editor
 

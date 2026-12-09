@@ -346,6 +346,9 @@ impl Spawner<'_, '_> {
                     .entity(entity)
                     .insert(crate::nav::NavObstacle::new(*def));
             }
+            ComponentDef::ReverbZone(def) => {
+                self.commands.entity(entity).insert(crate::audio::ReverbZone::new(*def));
+            }
             // only the bake reads these
             ComponentDef::NavModifier(_) => {}
             ComponentDef::Path(def) => {
@@ -674,6 +677,9 @@ pub fn patch_entity(commands: &mut EntityCommands, def: &EntityDef) {
             }
             ComponentDef::NavObstacle(def) => {
                 commands.insert(crate::nav::NavObstacle::new(*def));
+            }
+            ComponentDef::ReverbZone(def) => {
+                commands.insert(crate::audio::ReverbZone::new(*def));
             }
             ComponentDef::Perception(def) => {
                 let def = def.clone();

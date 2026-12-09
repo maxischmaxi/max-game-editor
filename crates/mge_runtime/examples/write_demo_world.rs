@@ -659,6 +659,7 @@ fn main() {
         languages: vec!["en".into()],
         fallback_fonts: Vec::new(),
         compress_textures: true,
+        audio: Default::default(),
     };
     write(&root, "demo.world.ron", world.to_ron());
     write(&root, "maps/level.map.ron", level().to_ron());

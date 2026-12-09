@@ -421,6 +421,7 @@ impl Deps {
             | ComponentDef::SpriteAnimator(_)
             | ComponentDef::NavModifier(_)
             | ComponentDef::NavObstacle(_)
+            | ComponentDef::ReverbZone(_)
             | ComponentDef::Path(_)
             | ComponentDef::PathFollower(_)
             | ComponentDef::NavAgent(_)

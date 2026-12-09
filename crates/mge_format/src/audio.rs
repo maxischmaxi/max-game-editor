@@ -4,26 +4,117 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AssetRef, Document, DocumentKind};
 
-/// The volume group a sound belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+/// The volume group a sound belongs to: one of the four every game has, or
+/// one the world defines in its [`AudioDef`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum AudioBus {
     Master,
     Music,
     #[default]
     Effects,
     Ui,
+    /// A bus of the world by its name. One the world does not have is the effects bus.
+    Named(String),
 }
 
 impl AudioBus {
+    /// The buses every game has.
     pub const ALL: [AudioBus; 4] = [Self::Master, Self::Music, Self::Effects, Self::Ui];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(&self) -> &str {
         match self {
             Self::Master => "Master",
             Self::Music => "Music",
             Self::Effects => "Effects",
             Self::Ui => "Ui",
+            Self::Named(name) => name,
         }
+    }
+}
+
+/// A bus a world adds to the four every game has.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioBusDef {
+    pub name: String,
+    /// The bus it plays into, whose volume it follows.
+    pub parent: AudioBus,
+    /// How loud it is before anybody touched a slider, as a factor.
+    pub volume: f32,
+}
+
+impl Default for AudioBusDef {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            parent: AudioBus::Effects,
+            volume: 1.0,
+        }
+    }
+}
+
+/// How the sound of a world is mixed.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioDef {
+    pub buses: Vec<AudioBusDef>,
+}
+
+impl AudioDef {
+    /// The bus of this name, the first when a name is there twice.
+    pub fn bus(&self, name: &str) -> Option<&AudioBusDef> {
+        self.buses.iter().find(|bus| bus.name == name)
+    }
+
+    /// A bus as the mixer knows it: a name the world does not have is the effects bus.
+    pub fn known(&self, bus: &AudioBus) -> AudioBus {
+        match bus {
+            AudioBus::Named(name) if self.bus(name).is_none() => AudioBus::Effects,
+            known => known.clone(),
+        }
+    }
+
+    /// What `bus` plays into, `None` for the master. A bus whose parents
+    /// lead back to itself, or to nowhere, plays into the master.
+    pub fn parent(&self, bus: &AudioBus) -> Option<AudioBus> {
+        let name = match bus {
+            AudioBus::Master => return None,
+            AudioBus::Music | AudioBus::Effects | AudioBus::Ui => return Some(AudioBus::Master),
+            AudioBus::Named(name) => name,
+        };
+        let parent = self.bus(name).map_or(AudioBus::Effects, |bus| bus.parent.clone());
+        // walk up, more steps than there are buses is a ring
+        let mut above = parent.clone();
+        for _ in 0..=self.buses.len() {
+            match &above {
+                AudioBus::Named(next) => match self.bus(next) {
+                    Some(next) => above = next.parent.clone(),
+                    None => return Some(AudioBus::Master),
+                },
+                _ => return Some(parent),
+            }
+        }
+        Some(AudioBus::Master)
+    }
+
+    /// What is wrong with the buses, for whoever edits them.
+    pub fn problem(&self) -> Option<String> {
+        for (index, bus) in self.buses.iter().enumerate() {
+            if bus.name.trim().is_empty() {
+                return Some("a bus has no name".to_owned());
+            }
+            if AudioBus::ALL.iter().any(|own| own.label().eq_ignore_ascii_case(&bus.name)) {
+                return Some(format!("every game has a bus \"{}\" already", bus.name));
+            }
+            if self.buses[..index].iter().any(|other| other.name == bus.name) {
+                return Some(format!("two buses are named \"{}\"", bus.name));
+            }
+            let named = AudioBus::Named(bus.name.clone());
+            if self.parent(&named) != Some(bus.parent.clone()) {
+                return Some(format!("the bus \"{}\" plays into itself or into a bus that is not there", bus.name));
+            }
+        }
+        None
     }
 }
 
@@ -84,6 +175,8 @@ pub struct AudioSourceDef {
     pub reference_distance: f32,
     /// Silent from here on.
     pub max_distance: f32,
+    /// How much of a wall between it and the listener is heard, 0 for nothing.
+    pub occlusion: f32,
 }
 
 impl Default for AudioSourceDef {
@@ -96,6 +189,34 @@ impl Default for AudioSourceDef {
             spatial: true,
             reference_distance: 5.0,
             max_distance: 50.0,
+            occlusion: 1.0,
+        }
+    }
+}
+
+/// A box in which sounds with a place reverberate, for who listens inside of it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReverbZoneDef {
+    pub size: bevy_math::Vec3,
+    /// Metres from its walls inwards over which the reverb comes in.
+    pub fade: f32,
+    /// How large the room sounds, 0 to 1.
+    pub room: f32,
+    /// How much of the highs the walls swallow, 0 to 1.
+    pub damping: f32,
+    /// How loud the reverb is next to the sound itself.
+    pub level: f32,
+}
+
+impl Default for ReverbZoneDef {
+    fn default() -> Self {
+        Self {
+            size: bevy_math::Vec3::new(10.0, 4.0, 10.0),
+            fade: 2.0,
+            room: 0.6,
+            damping: 0.5,
+            level: 0.5,
         }
     }
 }

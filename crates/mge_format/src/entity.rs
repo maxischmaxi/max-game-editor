@@ -102,6 +102,7 @@ pub enum ComponentDef {
     NavModifier(crate::NavModifierDef),
     /// Cuts a hole into the navigation mesh while the game runs.
     NavObstacle(crate::NavObstacleDef),
+    ReverbZone(crate::ReverbZoneDef),
     /// Makes the entity walk the navigation mesh.
     NavAgent(crate::NavAgentDef),
     /// Lets the entity see and hear others.

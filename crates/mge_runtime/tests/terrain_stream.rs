@@ -64,6 +64,7 @@ fn write_world(name: &str, load_distance: f32) -> PathBuf {
         languages: vec!["en".into()],
         fallback_fonts: Vec::new(),
         compress_textures: true,
+        audio: Default::default(),
     };
     write("test.world.ron", world.to_ron().unwrap().into_bytes());
     root

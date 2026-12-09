@@ -140,6 +140,13 @@ fn sample_world() -> WorldDef {
         languages: vec!["en".into(), "de".into()],
         fallback_fonts: vec![],
         compress_textures: true,
+        audio: AudioDef {
+            buses: vec![AudioBusDef {
+                name: "voices".into(),
+                parent: AudioBus::Master,
+                volume: 0.9,
+            }],
+        },
     }
 }
 
@@ -441,6 +448,10 @@ fn navmeshes_round_trip() {
     }));
     blocker.components.push(ComponentDef::NavAgent(NavAgentDef::default()));
     blocker.components.push(ComponentDef::NavObstacle(mge_format::NavObstacleDef::default()));
+    blocker.components.push(ComponentDef::ReverbZone(mge_format::ReverbZoneDef {
+        room: 0.9,
+        ..Default::default()
+    }));
     blocker.components.push(ComponentDef::Perception(mge_format::PerceptionDef {
         tags: vec!["player".to_owned(), "prey".to_owned()],
         target_key: "enemy".to_owned(),

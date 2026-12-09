@@ -1914,6 +1914,72 @@ impl Project {
         self.cues.iter().position(|doc| doc.name == name)
     }
 
+    /// Adds a bus to the world that plays into the effects, and says where it is.
+    pub fn add_bus(&mut self) -> usize {
+        let buses = &mut self.world.audio.buses;
+        let taken = |name: &str| buses.iter().any(|bus| bus.name == name);
+        let mut name = "bus".to_owned();
+        let mut number = 2;
+        while taken(&name) {
+            name = format!("bus {number}");
+            number += 1;
+        }
+        buses.push(mge_format::AudioBusDef {
+            name,
+            ..Default::default()
+        });
+        self.world_dirty = true;
+        self.world.audio.buses.len() - 1
+    }
+
+    /// Renames a bus of the world. The cues on it and the buses that play into it follow.
+    pub fn rename_bus(&mut self, at: usize, name: &str) -> Result<()> {
+        let name = name.trim();
+        let old = self.world.audio.buses[at].name.clone();
+        if name == old {
+            return Ok(());
+        }
+        let mut tried = self.world.audio.clone();
+        tried.buses[at].name = name.to_owned();
+        let from = mge_format::AudioBus::Named(old);
+        let to = mge_format::AudioBus::Named(name.to_owned());
+        for bus in &mut tried.buses {
+            if bus.parent == from {
+                bus.parent = to.clone();
+            }
+        }
+        if let Some(problem) = tried.problem() {
+            return Err(problem.into());
+        }
+        self.world.audio = tried;
+        self.world_dirty = true;
+        self.move_cues(&from, &to);
+        Ok(())
+    }
+
+    /// Takes a bus out of the world. What played into it plays into the bus above it.
+    pub fn remove_bus(&mut self, at: usize) {
+        let gone = self.world.audio.buses.remove(at);
+        let from = mge_format::AudioBus::Named(gone.name);
+        for bus in &mut self.world.audio.buses {
+            if bus.parent == from {
+                bus.parent = gone.parent.clone();
+            }
+        }
+        self.world_dirty = true;
+        self.move_cues(&from, &gone.parent);
+    }
+
+    fn move_cues(&mut self, from: &mge_format::AudioBus, to: &mge_format::AudioBus) {
+        for doc in &mut self.cues {
+            if doc.def.bus == *from {
+                doc.checkpoint(false);
+                doc.def.bus = to.clone();
+                doc.dirty = true;
+            }
+        }
+    }
+
     /// The cue stored in this file.
     pub fn cue_at(&self, path: &AssetRef) -> Option<usize> {
         self.cues.iter().position(|doc| doc.path == *path)
@@ -3718,4 +3784,39 @@ mod tests {
         drop(project);
         fs::remove_dir_all(&dir).unwrap();
     }
+    #[test]
+    fn a_bus_takes_its_cues_along() {
+        use mge_format::AudioBus;
+        let (mut editor, root) = crate::anim::tests::editor("buses");
+        let project = &mut editor.project;
+        let voices = project.add_bus();
+        project.rename_bus(voices, "voices").unwrap();
+        let shouts = project.add_bus();
+        project.rename_bus(shouts, "shouts").unwrap();
+        project.world.audio.buses[shouts].parent = AudioBus::Named("voices".into());
+        let cue = project.add_cue("shout", Vec::new()).unwrap();
+        project.cues[cue].def.bus = AudioBus::Named("shouts".into());
+
+        // a name that is taken, or one of the built in buses, is refused
+        assert!(project.rename_bus(shouts, "voices").is_err());
+        assert!(project.rename_bus(shouts, "Music").is_err());
+        assert!(project.rename_bus(shouts, " ").is_err());
+        assert_eq!(project.world.audio.buses[shouts].name, "shouts");
+
+        project.rename_bus(voices, "speech").unwrap();
+        assert_eq!(project.world.audio.buses[shouts].parent, AudioBus::Named("speech".into()));
+        project.rename_bus(shouts, "yells").unwrap();
+        assert_eq!(project.cues[cue].def.bus, AudioBus::Named("yells".into()));
+
+        // what played into a bus that goes plays into what it played into
+        project.remove_bus(voices);
+        assert_eq!(project.world.audio.buses.len(), 1);
+        assert_eq!(project.world.audio.buses[0].parent, AudioBus::Effects);
+        project.remove_bus(0);
+        assert_eq!(project.cues[cue].def.bus, AudioBus::Effects);
+        assert!(project.world.audio.problem().is_none());
+        assert!(project.world_dirty);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
 }

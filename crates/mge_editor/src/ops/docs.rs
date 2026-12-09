@@ -78,11 +78,11 @@ pub const OPS: &[OpSpec] = &[
         title: "Open a document",
         description: "Makes a map or a prefab the open document, the one edits without `doc` \
                       go to and the window shows. An animator or a behavior tree, named by its \
-                      path, is shown in its workspace.",
+                      path, is shown in its workspace, a cue in the inspector.",
         input_schema: || {
             object(
                 json!({
-                    "kind": {"type": "string", "enum": ["map", "prefab", "animator", "behavior"]},
+                    "kind": {"type": "string", "enum": ["map", "prefab", "animator", "behavior", "cue"]},
                     "name": {"type": "string"},
                 }),
                 &["kind", "name"],
@@ -387,9 +387,21 @@ fn open(ctx: &mut Ctx, args: Value) -> OpResult {
             json!({"doc": format!("{}:{}", args.kind, args.name)}),
         ));
     }
+    if args.kind == "cue" {
+        // a cue has no workspace of its own, it is shown where the selection is
+        if ctx.editor.project.cue(&args.name).is_none() {
+            return Err(OpError::not_found(format!("there is no cue {}", args.name)));
+        }
+        ctx.editor.selected_cue = Some(args.name.clone());
+        ctx.editor.selected_material = None;
+        return Ok(Reply::said(
+            format!("{} is shown", args.name),
+            json!({"doc": format!("cue:{}", args.name)}),
+        ));
+    }
     if args.kind != "map" && args.kind != "prefab" {
         return Err(OpError::invalid(
-            "only a map, a prefab, an animator or a behavior tree can be opened",
+            "only a map, a prefab, an animator, a behavior tree or a cue can be opened",
         ));
     }
     let doc = format!("{}:{}", args.kind, args.name);

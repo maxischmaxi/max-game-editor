@@ -508,6 +508,7 @@ fn a_map_gives_a_tree_to_an_entity() {
         languages: vec!["en".into()],
         fallback_fonts: Vec::new(),
         compress_textures: true,
+        audio: Default::default(),
     };
     write(&root, "test.world.ron", world.to_ron().unwrap());
 

@@ -133,6 +133,7 @@ impl References for ComponentDef {
             | ComponentDef::FollowCamera(_)
             | ComponentDef::NavModifier(_)
             | ComponentDef::NavObstacle(_)
+            | ComponentDef::ReverbZone(_)
             | ComponentDef::NavAgent(_)
             | ComponentDef::Perception(_)
             | ComponentDef::Path(_)

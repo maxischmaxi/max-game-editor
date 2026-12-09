@@ -5,12 +5,13 @@
 mod backend;
 mod cue;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use bevy::asset::AssetPath;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use mge_format::{AudioBus, AudioSourceDef};
+use mge_format::{AudioBus, AudioSourceDef, ReverbZoneDef};
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "audio")]
@@ -25,6 +26,8 @@ pub struct AudioSettings {
     pub music: f32,
     pub effects: f32,
     pub ui: f32,
+    /// The buses the world defines, by name. One that is not here is at 1.
+    pub buses: BTreeMap<String, f32>,
     /// Fades everything out while no window has the focus.
     pub mute_in_background: bool,
 }
@@ -36,6 +39,7 @@ impl Default for AudioSettings {
             music: 0.7,
             effects: 1.0,
             ui: 1.0,
+            buses: BTreeMap::new(),
             mute_in_background: true,
         }
     }
@@ -55,12 +59,27 @@ impl AudioSettings {
         crate::platform::write_text(path, &text)
     }
 
-    pub fn of(&self, bus: AudioBus) -> f32 {
+    pub fn of(&self, bus: &AudioBus) -> f32 {
         match bus {
             AudioBus::Master => self.master,
             AudioBus::Music => self.music,
             AudioBus::Effects => self.effects,
             AudioBus::Ui => self.ui,
+            AudioBus::Named(name) => self.buses.get(name).copied().unwrap_or(1.0),
+        }
+    }
+
+    /// Moves the slider of a bus.
+    pub fn set(&mut self, bus: &AudioBus, slider: f32) {
+        let slider = slider.clamp(0.0, 1.0);
+        match bus {
+            AudioBus::Master => self.master = slider,
+            AudioBus::Music => self.music = slider,
+            AudioBus::Effects => self.effects = slider,
+            AudioBus::Ui => self.ui = slider,
+            AudioBus::Named(name) => {
+                self.buses.insert(name.clone(), slider);
+            }
         }
     }
 }
@@ -78,7 +97,7 @@ pub fn gain(slider: f32) -> f32 {
     decibels(QUIET * (1.0 - (slider - PIVOT) / (1.0 - PIVOT)))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PlayOptions {
     pub volume: f32,
     pub pitch: f32,
@@ -87,6 +106,8 @@ pub struct PlayOptions {
     pub looping: bool,
     /// Overrides the bus of the cue.
     pub bus: Option<AudioBus>,
+    /// How much of a sound with a place is lost behind a wall, 0 to 1.
+    pub occlusion: f32,
 }
 
 impl Default for PlayOptions {
@@ -97,6 +118,7 @@ impl Default for PlayOptions {
             position: None,
             looping: false,
             bus: None,
+            occlusion: 1.0,
         }
     }
 }
@@ -115,6 +137,8 @@ pub struct AudioSource {
     pub reference_distance: f32,
     /// Silent beyond this distance.
     pub max_distance: f32,
+    /// How much of it is lost behind a wall, 0 to 1.
+    pub occlusion: f32,
 }
 
 impl AudioSource {
@@ -127,6 +151,37 @@ impl AudioSource {
             spatial: def.spatial,
             reference_distance: def.reference_distance,
             max_distance: def.max_distance,
+            occlusion: def.occlusion,
+        }
+    }
+}
+
+/// A box that sounds like a room: who listens inside hears the sounds of the
+/// world with its reverb. Of several the one the listener is deepest in counts.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+#[require(Transform)]
+pub struct ReverbZone {
+    pub def: ReverbZoneDef,
+}
+
+impl ReverbZone {
+    pub fn new(def: ReverbZoneDef) -> Self {
+        Self { def }
+    }
+
+    /// How much of the zone is heard at `point`: 1 inside of the box, less
+    /// over its `fade` metres around it, 0 beyond.
+    pub fn weight(&self, place: &GlobalTransform, point: Vec3) -> f32 {
+        let (scale, _, _) = place.to_scale_rotation_translation();
+        let local = place.affine().inverse().transform_point3(point);
+        let half = self.def.size.abs() * 0.5;
+        let outside = ((local.abs() - half).max(Vec3::ZERO) * scale.abs()).length();
+        if outside <= 0.0 {
+            1.0
+        } else if self.def.fade <= 0.0 {
+            0.0
+        } else {
+            (1.0 - outside / self.def.fade).max(0.0)
         }
     }
 }
@@ -272,6 +327,31 @@ mod tests {
     }
 
     #[test]
+    fn a_reverb_zone_fades_out_around_its_box() {
+        let zone = ReverbZone::new(ReverbZoneDef {
+            size: Vec3::new(4.0, 2.0, 4.0),
+            fade: 2.0,
+            ..default()
+        });
+        let place = GlobalTransform::from(Transform::from_xyz(10.0, 0.0, 0.0));
+        assert_eq!(zone.weight(&place, Vec3::new(10.0, 0.0, 0.0)), 1.0);
+        assert_eq!(zone.weight(&place, Vec3::new(11.9, 0.9, -1.9)), 1.0);
+        let half = zone.weight(&place, Vec3::new(13.0, 0.0, 0.0));
+        assert!((half - 0.5).abs() < 1e-4, "{half}");
+        assert_eq!(zone.weight(&place, Vec3::new(14.5, 0.0, 0.0)), 0.0);
+        // a zone that is scaled and turned fades over the same metres
+        let turn = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let big = Transform::from_xyz(10.0, 0.0, 0.0).with_scale(Vec3::new(2.0, 1.0, 1.0)).with_rotation(turn);
+        let place = GlobalTransform::from(big);
+        // its x, 8 m long now, lies along z
+        assert_eq!(zone.weight(&place, Vec3::new(10.0, 0.0, 3.9)), 1.0);
+        let half = zone.weight(&place, Vec3::new(10.0, 0.0, 5.0));
+        assert!((half - 0.5).abs() < 1e-4, "{half}");
+        let sharp = ReverbZone::new(ReverbZoneDef { fade: 0.0, ..zone.def });
+        assert_eq!(sharp.weight(&place, Vec3::new(10.0, 0.0, 4.1)), 0.0);
+    }
+
+    #[test]
     fn settings_survive_a_round_trip() {
         let folder = std::env::temp_dir().join(format!("mge_audio_{}", std::process::id()));
         let file = folder.join("deep").join("audio.ron");
@@ -284,8 +364,11 @@ mod tests {
             music: 0.0,
             effects: 0.9,
             ui: 0.25,
+            buses: BTreeMap::from([("voices".to_owned(), 0.5)]),
             mute_in_background: false,
         };
+        assert_eq!(settings.of(&AudioBus::Named("voices".to_owned())), 0.5);
+        assert_eq!(settings.of(&AudioBus::Named("steps".to_owned())), 1.0);
         settings.save(&file).unwrap();
         assert_eq!(AudioSettings::load_or_default(&file), settings);
         std::fs::write(&file, "no settings").unwrap();

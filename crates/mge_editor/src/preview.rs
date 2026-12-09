@@ -815,6 +815,8 @@ enum Mark {
     Decal,
     /// A reflection probe, with the sides of its box.
     Probe(Vec3),
+    /// A reverb zone, with the sides of its box and how far around it fades.
+    Zone(Vec3, f32),
 }
 
 /// Radius within which a click takes the mark of a point.
@@ -836,6 +838,9 @@ fn mark_of(entity: &EntityDef) -> Option<(Mark, Color)> {
         ComponentDef::Decal(_) => Some((Mark::Decal, Color::srgb(0.95, 0.6, 0.35))),
         ComponentDef::ReflectionProbe(probe) => {
             Some((Mark::Probe(probe.size), Color::srgb(0.6, 0.85, 0.95)))
+        }
+        ComponentDef::ReverbZone(zone) => {
+            Some((Mark::Zone(zone.size, zone.fade), Color::srgb(0.45, 0.9, 0.6)))
         }
         ComponentDef::AudioSource(source) => {
             let reach = (source.spatial).then_some((source.reference_distance, source.max_distance));
@@ -967,6 +972,16 @@ fn draw_markers(
             if editor.selection == Some(entity.id) {
                 let pose = Isometry3d::new(position, transform.rotation());
                 gizmos.primitive_3d(&Cuboid::from_size(size.max(Vec3::splat(0.01))), pose, accent);
+            }
+        } else if let Mark::Zone(size, fade) = mark {
+            gizmos.sphere(Isometry3d::from_translation(position), 0.15, color);
+            // where it is fully heard, and where it is gone, when it is the one worked on
+            if editor.selection == Some(entity.id) {
+                let pose = Isometry3d::new(position, transform.rotation());
+                let size = (size * transform.scale().abs()).max(Vec3::splat(0.01));
+                gizmos.primitive_3d(&Cuboid::from_size(size), pose, accent);
+                let around = Cuboid::from_size(size + Vec3::splat(fade.max(0.0) * 2.0));
+                gizmos.primitive_3d(&around, pose, accent.with_alpha(0.35));
             }
         } else if mark == Mark::Effect {
             gizmos.sphere(Isometry3d::from_translation(position), 0.15, color);

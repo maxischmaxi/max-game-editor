@@ -878,7 +878,7 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
     ui.menu_button(
         theme::with_icon(theme::icon::PLUS, "Add Component", theme::TEXT),
         |ui| {
-            let options: [(&str, fn() -> ComponentDef); 28] = [
+            let options: [(&str, fn() -> ComponentDef); 29] = [
                 ("sprite animator", || {
                     ComponentDef::SpriteAnimator(mge_format::SpriteAnimatorDef::default())
                 }),
@@ -944,6 +944,9 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                     ComponentDef::AudioSource(mge_format::AudioSourceDef::default())
                 }),
                 ("audio listener", || ComponentDef::AudioListener),
+                ("reverb zone", || {
+                    ComponentDef::ReverbZone(mge_format::ReverbZoneDef::default())
+                }),
                 ("particle emitter", || {
                     ComponentDef::ParticleEmitter(mge_format::ParticleEmitterDef::default())
                 }),
@@ -1088,6 +1091,7 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
         ComponentDef::Lod(lod) => lod_ui(ui, lod, catalog),
         ComponentDef::DepthOfField(dof) => dof_ui(ui, dof),
         ComponentDef::AudioSource(source) => audio_source_ui(ui, source, catalog),
+        ComponentDef::ReverbZone(zone) => reverb_zone_ui(ui, zone),
         ComponentDef::ParticleEmitter(emitter) => particle_emitter_ui(ui, emitter, catalog),
         ComponentDef::AudioListener => {
             ui.weak("Sounds are heard from here. Without one the camera hears.");
@@ -1286,6 +1290,26 @@ fn nav_agent_ui(ui: &mut egui::Ui, agent: &mut mge_format::NavAgentDef, catalog:
     let hint = "Seconds it looks ahead to step out of the way of other agents, 0 for not at all.";
     row_hint(ui, "avoidance", hint, |ui| {
         drag(ui, &mut agent.avoidance, 0.05, 0.0);
+    });
+}
+
+fn reverb_zone_ui(ui: &mut egui::Ui, zone: &mut mge_format::ReverbZoneDef) {
+    let hint = "Inside this box the sounds of the map reverberate. Flat sounds like music and the ui never do.";
+    row_hint(ui, "size", hint, |ui| {
+        vec3(ui, &mut zone.size, 0.05);
+        zone.size = zone.size.max(Vec3::splat(0.01));
+    });
+    row_hint(ui, "fade", "Metres around the box over which the reverb fades in.", |ui| {
+        drag(ui, &mut zone.fade, 0.05, 0.0);
+    });
+    row_hint(ui, "room", "How large it sounds: a cupboard at 0, a cathedral at 1.", |ui| {
+        fill(ui, theme::Slider::new(&mut zone.room, 0.0..=1.0).fixed_decimals(2));
+    });
+    row_hint(ui, "damping", "How fast the heights of the reverb die, stone at 0, curtains at 1.", |ui| {
+        fill(ui, theme::Slider::new(&mut zone.damping, 0.0..=1.0).fixed_decimals(2));
+    });
+    row_hint(ui, "level", "How loud the reverb is next to the sound itself.", |ui| {
+        fill(ui, theme::Slider::new(&mut zone.level, 0.0..=2.0).fixed_decimals(2));
     });
 }
 
@@ -1602,6 +1626,13 @@ fn audio_source_ui(ui: &mut egui::Ui, source: &mut mge_format::AudioSourceDef, c
             drag(ui, &mut source.max_distance, 0.1, 0.01);
         });
         source.max_distance = source.max_distance.max(source.reference_distance);
+        let hint = "How much a wall between it and the listener dulls it, 0 for a sound that goes through everything.";
+        row_hint(ui, "occlusion", hint, |ui| {
+            fill(
+                ui,
+                theme::Slider::new(&mut source.occlusion, 0.0..=1.0).fixed_decimals(2),
+            );
+        });
     }
     row(ui, "", |ui| {
         let Some(sound) = &source.sound else {
@@ -2107,6 +2138,7 @@ fn component_name(component: &ComponentDef) -> &str {
         ComponentDef::Trigger(_) => "trigger",
         ComponentDef::AudioSource(_) => "audio source",
         ComponentDef::AudioListener => "audio listener",
+        ComponentDef::ReverbZone(_) => "reverb zone",
         ComponentDef::ParticleEmitter(_) => "particle emitter",
         ComponentDef::CharacterController(_) => "character controller",
         ComponentDef::FollowCamera(_) => "follow camera",

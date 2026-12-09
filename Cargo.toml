@@ -27,7 +27,7 @@ avian2d = "0.8"
 # same version avian builds on
 parry3d = "0.31"
 bevy_egui = "0.43"
-bevy_seedling = "0.9"
+bevy_seedling = { version = "0.9", features = ["effects"] }
 egui_dock = "0.21"
 egui-phosphor = "0.14"
 rfd = "0.18"
