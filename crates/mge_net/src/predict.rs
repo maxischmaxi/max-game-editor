@@ -23,7 +23,7 @@
 use std::collections::VecDeque;
 
 use bevy::prelude::*;
-use mge_runtime::combat::{DamageElsewhere, Rewind, WeaponIntent};
+use mge_runtime::combat::{DamageElsewhere, Loadout, Rewind, WeaponIntent, WeaponState};
 use avian3d::prelude::{AngularVelocity, LinearVelocity};
 use mge_runtime::controller::{
     Carry, CharacterController, CharacterSim, CharacterSnapshot, CharacterState, CharacterTick,
@@ -72,6 +72,33 @@ pub struct CharacterSync {
     pub state: CharacterSnapshot,
     /// What it stands on when that has a [`NetId`], and where on it.
     pub ground: Option<Footing>,
+    /// The weapon in its hand after the input, none without one.
+    pub rounds: Option<Rounds>,
+}
+
+/// Where the weapon in the hand of a character is in its cycle.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Rounds {
+    /// Shots left in the magazine.
+    pub ammo: u32,
+    /// Seconds until the reload is done.
+    pub reloading: f32,
+}
+
+impl Rounds {
+    fn of(state: &WeaponState) -> Self {
+        Self {
+            ammo: state.ammo,
+            reloading: state.reloading,
+        }
+    }
+}
+
+/// The weapon a character holds: itself, or the active one of its loadout.
+fn held(entity: Entity, loadouts: &Query<&Loadout>) -> Entity {
+    (loadouts.get(entity).ok())
+        .and_then(Loadout::weapon)
+        .unwrap_or(entity)
 }
 
 /// Where on a floor of the network a character stands.
@@ -220,6 +247,8 @@ pub struct Prediction {
     pub error: f32,
     /// Inputs the server has not answered yet.
     pub pending: u32,
+    /// How often the server counted the shots of the weapon otherwise.
+    pub rounds: u32,
 }
 
 /// What a client did since the server last answered.
@@ -228,6 +257,8 @@ pub(crate) struct Trail {
     next: u32,
     steps: VecDeque<Step>,
     seen: Option<CharacterSync>,
+    /// The answer whose weapon was compared last.
+    counted: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -241,6 +272,10 @@ struct Step {
     carried: Option<(Pose, Pose)>,
     /// Where the others were shown in this step.
     others: Vec<(Vec3, CharacterControllerDef)>,
+    /// The weapon after the step.
+    rounds: Option<Rounds>,
+    /// The shots of the weapon after the step.
+    shots: u32,
 }
 
 /// How far `me` at `at` has to go to be out of `other` at `there`, none when
@@ -374,12 +409,101 @@ pub(crate) fn plugin(app: &mut App) {
                 .before(CharacterTick),
         )
         .add_systems(
+            FixedPostUpdate,
+            (
+                count_rounds.run_if(server),
+                (note_rounds, correct_rounds).chain().run_if(client),
+            )
+                .run_if(has_physics),
+        )
+        .add_systems(
             PostUpdate,
             remember
                 .in_set(NetSet::Collect)
                 .run_if(server)
                 .run_if(|clock: Res<Clock>| clock.due),
         );
+}
+
+/// Server: the weapons after they fired with the inputs of this step.
+fn count_rounds(
+    mut characters: Query<(Entity, &mut CharacterSync), With<NetCharacter>>,
+    loadouts: Query<&Loadout>,
+    weapons: Query<&WeaponState>,
+) {
+    for (entity, mut sync) in &mut characters {
+        let rounds = weapons.get(held(entity, &loadouts)).ok().map(Rounds::of);
+        if sync.rounds != rounds {
+            sync.rounds = rounds;
+        }
+    }
+}
+
+/// Client: what its own weapon did in the step it just predicted.
+fn note_rounds(
+    mut own: Query<(Entity, &mut Trail), With<Predicted>>,
+    loadouts: Query<&Loadout>,
+    weapons: Query<&WeaponState>,
+) {
+    for (entity, mut trail) in &mut own {
+        let state = weapons.get(held(entity, &loadouts)).ok();
+        let next = trail.next;
+        if let Some(step) = trail.steps.back_mut()
+            && step.number == next
+        {
+            step.rounds = state.map(Rounds::of);
+            step.shots = state.map_or(0, |state| state.shots);
+        }
+    }
+}
+
+/// Client: where the server counted otherwise its count is taken, less the
+/// shots it has not seen yet. A reload the server runs goes on for the steps
+/// it has not seen, one the client began in them stays.
+fn correct_rounds(
+    time: Res<Time<Fixed>>,
+    mut own: Query<(Entity, &CharacterSync, &mut Trail), With<Predicted>>,
+    loadouts: Query<&Loadout>,
+    mut weapons: Query<&mut WeaponState>,
+    mut stats: ResMut<Prediction>,
+) {
+    for (entity, sync, mut trail) in &mut own {
+        let Some(said) = sync.rounds else {
+            continue;
+        };
+        if trail.counted == Some(sync.input) {
+            continue;
+        }
+        trail.counted = Some(sync.input);
+        let Some(step) = (trail.steps.iter()).find(|step| step.number == sync.input) else {
+            continue;
+        };
+        let Some(ours) = step.rounds else {
+            continue;
+        };
+        // a step apart is not worth putting right
+        let tick = time.timestep().as_secs_f32();
+        if ours.ammo == said.ammo && (ours.reloading - said.reloading).abs() <= tick * 1.5 {
+            continue;
+        }
+        let Ok(mut state) = weapons.get_mut(held(entity, &loadouts)) else {
+            continue;
+        };
+        let unseen = state.shots.wrapping_sub(step.shots);
+        let since = (trail.next - sync.input) as f32 * tick;
+        state.ammo = said.ammo.saturating_sub(unseen);
+        state.reloading = match said.reloading > 0.0 {
+            true => (said.reloading - since).max(0.0),
+            false if ours.reloading > 0.0 => 0.0,
+            false => state.reloading,
+        };
+        // what the steps after it counted is not known any more, the steps
+        // from now on are compared again
+        for later in trail.steps.iter_mut().filter(|later| later.number > sync.input) {
+            later.rounds = None;
+        }
+        stats.rounds += 1;
+    }
 }
 
 /// This app is a client and not also the server.
@@ -574,6 +698,7 @@ fn drive(
             input: inbox.applied,
             state,
             ground,
+            rounds: sync.rounds,
         };
         if *sync != next {
             *sync = next;
@@ -780,6 +905,8 @@ fn predict(
             floor: floor_of(&sim, &ids, entity),
             carried,
             others: others.clone(),
+            rounds: None,
+            shots: 0,
         });
         if trail.steps.len() > TRAIL {
             trail.steps.pop_front();

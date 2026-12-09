@@ -422,3 +422,50 @@ fn a_platform_carries_who_stands_on_it_without_corrections() {
     let stats = stats(&one);
     assert!(stats.corrections <= 2, "{stats:?}");
 }
+
+#[test]
+fn the_magazine_is_counted_like_the_server_counts_it() {
+    let mut server = server();
+    let mut one = client(&mut server, 1, 150);
+    let there = character(&mut server, Some(1), Vec3::ZERO);
+    run(&mut server, &mut [&mut one], 90);
+    let here = spawned(&one, 1);
+    let ammo = |app: &App, entity| app.world().get::<WeaponState>(entity).unwrap().ammo;
+    let aim = |app: &mut App, fire| {
+        *app.world_mut().get_mut::<WeaponIntent>(here).unwrap() = WeaponIntent {
+            fire,
+            reload: false,
+            origin: Vec3::Y,
+            direction: Vec3::X,
+        };
+    };
+
+    // it shoots and sees it at once, the server agrees later
+    aim(&mut one, true);
+    run(&mut server, &mut [&mut one], 3);
+    assert!(ammo(&one, here) < ammo(&server, there), "not at once");
+    run(&mut server, &mut [&mut one], 20);
+    aim(&mut one, false);
+    run(&mut server, &mut [&mut one], 40);
+    assert_eq!(ammo(&one, here), ammo(&server, there));
+    assert!(ammo(&one, here) < 30, "{}", ammo(&one, here));
+    assert_eq!(stats(&one).rounds, 0, "{:?}", stats(&one));
+
+    // the server takes some, while the client goes on shooting
+    aim(&mut one, true);
+    run(&mut server, &mut [&mut one], 4);
+    server.world_mut().get_mut::<WeaponState>(there).unwrap().ammo -= 5;
+    run(&mut server, &mut [&mut one], 6);
+    aim(&mut one, false);
+    run(&mut server, &mut [&mut one], 40);
+    // the client is ahead by what the server has not seen: the same reload
+    // ends there a little earlier, after it both have a full magazine
+    run(&mut server, &mut [&mut one], 120);
+    let state = |app: &App, entity| *app.world().get::<WeaponState>(entity).unwrap();
+    let (ours, theirs) = (state(&one, here), state(&server, there));
+    assert_eq!((ours.ammo, theirs.ammo), (30, 30), "{ours:?} {theirs:?}");
+    assert_eq!(ours.reloading, theirs.reloading);
+    // the second when the server began the reload earlier, it was empty earlier
+    let stats = stats(&one);
+    assert!((1..=2).contains(&stats.rounds), "{stats:?}");
+}
