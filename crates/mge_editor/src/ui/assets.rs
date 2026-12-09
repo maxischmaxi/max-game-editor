@@ -447,12 +447,7 @@ fn sidebar(ui: &mut egui::Ui, editor: &mut Editor) {
             for kind in Kind::ALL {
                 let count = browser.counts[kind as usize];
                 let on = browser.filter.kind == Some(kind);
-                let text = format!("{}s", kind.label());
-                let text = if kind == Kind::Other {
-                    kind.label()
-                } else {
-                    &text
-                };
+                let text = kind.label();
                 let row = theme::list_row_detail(
                     ui,
                     on,
