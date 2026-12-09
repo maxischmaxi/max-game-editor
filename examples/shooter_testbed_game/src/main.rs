@@ -175,6 +175,7 @@ fn main() {
     // finds the project before the asset plugin starts
     app.add_plugins(LaunchPlugin {
         fallback: cfg!(feature = "dev").then_some(project),
+        ..default()
     });
     match window {
         false => app.add_plugins(HeadlessPlugins::default().set(LaunchPlugin::asset_plugin())),

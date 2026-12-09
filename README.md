@@ -28,6 +28,14 @@ cargo run -p mge_runtime --example basic_3d --features avian3d
 More examples are in `crates/mge_runtime/examples`, each says in its first
 lines what it shows and which features it needs.
 
+## Documentation
+
+The pages in `docs/` and a reference of every operation:
+
+```sh
+cargo run -p mge_editor -- docs-site target/docs   # then open target/docs/index.html
+```
+
 ## Commands and agents
 
 Everything the editor does to a project is also an operation with a name: one

@@ -282,6 +282,7 @@ pub mod window;
 mod graphics;
 mod ik;
 pub mod launch;
+pub mod mods;
 mod look;
 pub mod platform;
 mod lod;
@@ -442,6 +443,7 @@ pub mod prelude {
         UiValuesOverride, UiWorldCamera, handle_rebind_actions, publish_bindings,
     };
     pub use crate::launch::{Launch, LaunchError, LaunchFailed, LaunchPlugin, Manifest};
+    pub use crate::mods::{Mod, ModInfo, Mods};
     pub use crate::server::HeadlessPlugins;
     #[cfg(feature = "window")]
     pub use crate::window::WindowIconPlugin;

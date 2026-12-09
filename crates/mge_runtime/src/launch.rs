@@ -271,6 +271,9 @@ pub struct LaunchPlugin {
     /// Project folder of a game that is being developed, for a start without
     /// the variables. A build never needs it.
     pub fallback: Option<PathBuf>,
+    /// Lays the mods of the player over the data, see [`crate::mods`]. Not
+    /// in a page, it cannot look into folders.
+    pub mods: bool,
 }
 
 impl LaunchPlugin {
@@ -290,8 +293,23 @@ impl Plugin for LaunchPlugin {
         let exe_folder = exe_folder();
         let exe_folder = exe_folder.as_deref();
         let var = |name: &str| crate::platform::var(name);
+        let mut mods = None;
         let launch = match Launch::detect_in(var, exe_folder, self.fallback.as_deref()) {
-            Ok((launch, manifest)) => {
+            Ok((launch, mut manifest)) => {
+                if self.mods && cfg!(not(target_arch = "wasm32")) {
+                    let found = crate::mods::Mods::detect(var, launch.project.as_deref());
+                    for (folder, error) in &found.broken {
+                        warn!("the mod in {} is broken: {error}", folder.display());
+                    }
+                    for found in &found.active {
+                        info!("mod {} {}", found.info.name, found.info.version);
+                    }
+                    // what scans the list finds the files the mods add
+                    if let Some(manifest) = &mut manifest {
+                        manifest.files.extend(found.files());
+                    }
+                    mods = Some(found);
+                }
                 if let Some(manifest) = manifest {
                     app.insert_resource(manifest);
                 }
@@ -313,9 +331,56 @@ impl Plugin for LaunchPlugin {
         let folder = (launch.project.clone())
             .or_else(|| exe_folder.map(Path::to_path_buf))
             .unwrap_or_default();
-        let folder = folder.to_string_lossy();
-        app.register_asset_source(SOURCE, AssetSourceBuilder::platform_default(&folder, None));
+        match mods {
+            #[cfg(not(target_arch = "wasm32"))]
+            Some(mods) if !mods.active.is_empty() => {
+                let reader = crate::mods::LayeredReader::new(&folder, &mods);
+                let reader = std::sync::Arc::new(reader);
+                let path = folder.to_string_lossy().into_owned();
+                let source = AssetSourceBuilder::new(move || Box::new(Shared(reader.clone())))
+                    .with_writer(bevy::asset::io::AssetSource::get_default_writer(path));
+                app.register_asset_source(SOURCE, source);
+                app.insert_resource(mods);
+            }
+            mods => {
+                let folder = folder.to_string_lossy();
+                app.register_asset_source(SOURCE, AssetSourceBuilder::platform_default(&folder, None));
+                app.insert_resource(mods.unwrap_or_default());
+            }
+        }
         app.insert_resource(launch);
+    }
+}
+
+/// One reader of the mods for every reader the asset server asks for.
+#[cfg(not(target_arch = "wasm32"))]
+struct Shared(std::sync::Arc<crate::mods::LayeredReader>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl bevy::asset::io::AssetReader for Shared {
+    async fn read<'a>(
+        &'a self,
+        path: &'a Path,
+    ) -> Result<impl bevy::asset::io::Reader + 'a, bevy::asset::io::AssetReaderError> {
+        self.0.read(path).await
+    }
+    async fn read_meta<'a>(
+        &'a self,
+        path: &'a Path,
+    ) -> Result<impl bevy::asset::io::Reader + 'a, bevy::asset::io::AssetReaderError> {
+        self.0.read_meta(path).await
+    }
+    async fn read_directory<'a>(
+        &'a self,
+        path: &'a Path,
+    ) -> Result<Box<bevy::asset::io::PathStream>, bevy::asset::io::AssetReaderError> {
+        self.0.read_directory(path).await
+    }
+    async fn is_directory<'a>(
+        &'a self,
+        path: &'a Path,
+    ) -> Result<bool, bevy::asset::io::AssetReaderError> {
+        self.0.is_directory(path).await
     }
 }
 

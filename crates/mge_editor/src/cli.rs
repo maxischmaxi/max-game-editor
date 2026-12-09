@@ -48,6 +48,22 @@ pub fn try_run(args: &[String]) -> Option<i32> {
         println!("{}", overview());
         return Some(0);
     }
+    if first == "docs-site" {
+        let Some(folder) = args.get(2) else {
+            eprintln!("mge_editor docs-site <folder>: writes the documentation site");
+            return Some(USAGE);
+        };
+        return Some(match crate::docs_site::write(Path::new(folder)) {
+            Ok(pages) => {
+                println!("{pages} pages in {folder}, open {folder}/index.html");
+                0
+            }
+            Err(error) => {
+                eprintln!("{folder}: {error}");
+                FAILED
+            }
+        });
+    }
     if first == "mcp" {
         return Some(crate::mcp::run(&args[2..]));
     }
@@ -334,7 +350,7 @@ fn arguments(spec: &OpSpec, words: &[String]) -> Result<(Value, Options), Failur
 }
 
 /// The types a property of a schema allows.
-fn kinds_of(property: &Value) -> Vec<&str> {
+pub(crate) fn kinds_of(property: &Value) -> Vec<&str> {
     match &property["type"] {
         Value::String(kind) => vec![kind.as_str()],
         Value::Array(kinds) => kinds.iter().filter_map(Value::as_str).collect(),
@@ -410,7 +426,8 @@ fn overview() -> String {
         "mge_editor                          the launcher\n\
          mge_editor <project>                the editor on a project\n\
          mge_editor <group> <command> […]    one operation on a project, without a window\n\
-         mge_editor mcp                      the operations as tools for an agent, see mcp --help\n\n\
+         mge_editor mcp                      the operations as tools for an agent, see mcp --help\n\
+         mge_editor docs-site <folder>       writes the documentation site\n\n\
          groups:\n",
     );
     for group in ops::groups() {

@@ -92,6 +92,33 @@ pub const OPS: &[OpSpec] = &[
         run: export,
     },
     OpSpec {
+        name: "export_mod",
+        group: "project",
+        verb: "export-mod",
+        title: "Export the project as a mod",
+        description: "Writes the project as a mod of a game: exported like a build, then only the files that \
+                      differ from the data of the game (or that it lacks) are kept, with a mod.ron that names the \
+                      mod. Players put the folder into `mods` next to the data folder of the game, a game that \
+                      takes mods lays it over its data.",
+        input_schema: || {
+            object(
+                json!({
+                    "path": {"type": "string", "description": "The folder of the mod, absolute or relative to the project. What is in it is replaced."},
+                    "base": {"type": "string", "description": "The data folder of the game the mod is for, the `data` folder of a build. Without it every file is kept."},
+                    "name": {"type": "string", "description": "Name of the mod, default: the name of its folder."},
+                    "version": {"type": "string", "description": "Version of the mod, default 0.1.0."},
+                    "description": {"type": "string"},
+                    "order": {"type": "integer", "description": "Mods with a larger order lie over those with a smaller one."}
+                }),
+                &["path"],
+            )
+        },
+        live_only: false,
+        read_only: false,
+        destructive: false,
+        run: export_mod,
+    },
+    OpSpec {
         name: "nav_bake",
         group: "map",
         verb: "bake-nav",
@@ -327,6 +354,66 @@ fn export(ctx: &mut Ctx, args: Value) -> Outcome {
                 }),
             )),
             Err(error) => Err(OpError::failed(format!("export failed: {error}"))),
+        })
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExportMod {
+    path: String,
+    base: Option<String>,
+    name: Option<String>,
+    version: Option<String>,
+    description: Option<String>,
+    order: Option<i32>,
+}
+
+fn export_mod(ctx: &mut Ctx, args: Value) -> Outcome {
+    let args: ExportMod = match parse(args) {
+        Ok(args) => args,
+        Err(error) => return Outcome::Done(Err(error)),
+    };
+    let root = &ctx.editor.project.root;
+    let target = anchored(root, &args.path);
+    if crate::project::same_file(&target, root) || root.starts_with(&target) {
+        return Outcome::Done(Err(OpError::invalid(
+            "the mod needs a folder of its own, not the project",
+        )));
+    }
+    let base = args.base.as_deref().map(|base| anchored(root, base));
+    if let Some(base) = base.as_ref().filter(|base| !base.is_dir()) {
+        return Outcome::Done(Err(OpError::invalid(format!(
+            "{} is no folder",
+            base.display()
+        ))));
+    }
+    let name = (args.name.clone())
+        .or_else(|| (target.file_name()).map(|name| name.to_string_lossy().into_owned()))
+        .unwrap_or_default();
+    let info = mge_runtime::mods::ModInfo {
+        name,
+        version: args.version.unwrap_or_else(|| "0.1.0".to_owned()),
+        description: args.description.unwrap_or_default(),
+        order: args.order.unwrap_or(0),
+    };
+    let snapshot = Snapshot::of(&ctx.editor.project);
+    let folder = target.clone();
+    let job = Job::pooled("Exporting the mod", Priority::Background, move |context| {
+        crate::export::write_mod(snapshot, &folder, base.as_deref(), &info, context.progress())
+    });
+    Outcome::Pending(Box::new(move |_| {
+        Some(match job.poll()? {
+            Ok(report) => Ok(Reply::said(
+                format!(
+                    "{} files of the mod in {}, {} the same as the game",
+                    report.kept.len(),
+                    target.display(),
+                    report.dropped
+                ),
+                json!({"path": target, "files": report.kept, "unchanged": report.dropped}),
+            )),
+            Err(error) => Err(OpError::failed(format!("the mod could not be written: {error}"))),
         })
     }))
 }

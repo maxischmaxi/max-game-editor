@@ -204,6 +204,7 @@ fn main() {
         // finds the project before the asset plugin starts
         .add_plugins(LaunchPlugin {
             fallback: cfg!(feature = "dev").then_some(project),
+            ..default()
         })
         .add_plugins((
             {plugins}

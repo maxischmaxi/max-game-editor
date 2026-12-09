@@ -885,6 +885,72 @@ fn export_dialog(mut editor: ResMut<Editor>, mut dialog: ResMut<ExportDialog>) {
     }
 }
 
+/// What [`write_mod`] kept.
+pub struct ModReport {
+    /// The files of the mod, relative, with `/`.
+    pub kept: Vec<String>,
+    /// How many exported files were the same as those of the game.
+    pub dropped: usize,
+}
+
+/// Exports the project into `folder` as a mod of the game whose data is
+/// `base`: what is the same as there is left out, `mod.ron` names the mod.
+/// A folder that holds something else than a mod is not touched.
+pub fn write_mod(
+    snapshot: Snapshot,
+    folder: &Path,
+    base: Option<&Path>,
+    info: &mge_runtime::mods::ModInfo,
+    progress: &Progress,
+) -> std::result::Result<ModReport, String> {
+    use mge_runtime::mods::MOD_FILE;
+    let failed = |error: std::io::Error| error.to_string();
+    if folder.exists() {
+        let empty = fs::read_dir(folder).map_err(failed)?.next().is_none();
+        if !empty && !folder.join(MOD_FILE).is_file() {
+            return Err(format!(
+                "{} holds files and no {MOD_FILE}, it is not replaced",
+                folder.display()
+            ));
+        }
+        fs::remove_dir_all(folder).map_err(failed)?;
+    }
+    snapshot.run(folder, progress).map_err(|error| error.to_string())?;
+    let mut kept = Vec::new();
+    let mut dropped = 0;
+    for entry in crate::zip::folder(folder, "").map_err(failed)? {
+        let same = base.is_some_and(|base| {
+            let theirs = base.join(&entry.name);
+            fs::metadata(&theirs).is_ok_and(|meta| meta.len() == fs::metadata(&entry.file).map_or(u64::MAX, |own| own.len()))
+                && fs::read(&theirs).ok() == fs::read(&entry.file).ok()
+        });
+        if same {
+            fs::remove_file(&entry.file).map_err(failed)?;
+            dropped += 1;
+        } else {
+            kept.push(entry.name);
+        }
+    }
+    remove_empty_folders(folder);
+    let text = ron::ser::to_string_pretty(info, ron::ser::PrettyConfig::default())
+        .map_err(|error| error.to_string())?;
+    fs::write(folder.join(MOD_FILE), text).map_err(failed)?;
+    kept.sort();
+    Ok(ModReport { kept, dropped })
+}
+
+/// Removes the folders below `folder` that hold nothing.
+fn remove_empty_folders(folder: &Path) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            remove_empty_folders(&path);
+            // fails on folders that still hold files, as it should
+            let _ = fs::remove_dir(&path);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use mge_format::{SpriteDef, StandardMaterialDef};
@@ -937,6 +1003,48 @@ mod tests {
         let map = MapDef::from_bytes(&fs::read(target.join(map.as_str())).unwrap()).unwrap();
         assert_eq!(map, editor.map().def);
         assert!(target.join(material.to_binary().as_str()).exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_mod_keeps_only_what_differs_from_the_game() {
+        use mge_runtime::mods::{MOD_FILE, ModInfo, Mods};
+
+        let base = std::env::temp_dir().join(format!("mge_export_mod_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (root, game, mod_folder) = (base.join("project"), base.join("game"), base.join("mod"));
+        let mut project = Project::open(&root).unwrap();
+        let index = project.add_table("generators").unwrap();
+        export(&project, &game).unwrap();
+        crate::table_edit::add_row(&mut project.tables[index], None);
+
+        let info = ModInfo {
+            name: "More generators".to_owned(),
+            order: 3,
+            ..ModInfo::default()
+        };
+        let report = write_mod(
+            Snapshot::of(&project),
+            &mod_folder,
+            Some(&game),
+            &info,
+            &Progress::default(),
+        )
+        .unwrap();
+        // the world is the same, only the table changed
+        assert_eq!(report.kept.len(), 1, "{:?}", report.kept);
+        assert!(report.kept[0].ends_with(".table.bin"));
+        assert!(report.dropped >= 1);
+        let found = Mods::of([mod_folder.clone()]);
+        assert_eq!(found.active[0].info, info);
+
+        // a folder that is not a mod is never replaced
+        let other = base.join("other");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("keep.txt"), b"mine").unwrap();
+        let refused = write_mod(Snapshot::of(&project), &other, None, &info, &Progress::default());
+        assert!(refused.is_err());
+        assert!(other.join("keep.txt").is_file() && !other.join(MOD_FILE).exists());
         let _ = fs::remove_dir_all(&base);
     }
 

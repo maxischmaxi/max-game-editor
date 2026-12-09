@@ -43,6 +43,7 @@ hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 getrandom = "0.4"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 
 [features]
 # spans of every system for a profiler, see tools/bench.sh

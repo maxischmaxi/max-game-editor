@@ -16,6 +16,7 @@ mod camera;
 mod cli;
 mod collider;
 mod decal_edit;
+mod docs_site;
 mod export;
 mod fbx;
 mod game_config;
