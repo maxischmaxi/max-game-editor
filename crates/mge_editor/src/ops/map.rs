@@ -303,8 +303,9 @@ pub const OPS: &[OpSpec] = &[
         "tiles",
         "paint",
         "Set tiles of a tilemap layer",
-        "Sets cells of the tilemap layer an entity carries. One step of undo. Tile 0 \
-         clears a cell.",
+        "Sets cells of the tilemap layer an entity carries. One step of undo. Tile 65535 \
+         clears a cell. With autotile the cells take the tiles of that autotile set of the \
+         layer, chosen by their neighbours, and the tile numbers given are not used.",
         || {
             object(
                 json!({
@@ -323,6 +324,14 @@ pub const OPS: &[OpSpec] = &[
                         "maxItems": 5,
                         "description": "Fills a rectangle: [x, y, width, height, tile].",
                     },
+                    "fill": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "minItems": 3,
+                        "maxItems": 3,
+                        "description": "Fills the area of one tile joined to a cell: [x, y, tile]. Open space is only filled when walls close it in.",
+                    },
+                    "autotile": {"type": "integer", "minimum": 0, "description": "Index of an autotile set of the layer."},
                 }),
                 &["id"],
             )
@@ -987,6 +996,8 @@ struct Tiles {
     #[serde(default)]
     cells: Vec<[i64; 3]>,
     rect: Option<[i64; 5]>,
+    fill: Option<[i64; 3]>,
+    autotile: Option<usize>,
 }
 
 fn tiles_paint(ctx: &mut Ctx, args: Value) -> OpResult {
@@ -1023,8 +1034,29 @@ fn tiles_paint(ctx: &mut Ctx, args: Value) -> OpResult {
             }
         }
     }
+    if let Some([x, y, tile]) = args.fill {
+        let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) else {
+            return Err(OpError::invalid("the fill starts at no cell"));
+        };
+        let area = mge_format::flood(layer, IVec2::new(x, y));
+        if area.is_empty() {
+            return Err(OpError::invalid(format!(
+                "the area at [{x}, {y}] is open or larger than {} cells",
+                mge_format::FILL_LIMIT
+            )));
+        }
+        wanted.extend(area.iter().map(|cell| [i64::from(cell.x), i64::from(cell.y), tile]));
+    }
     if wanted.is_empty() {
-        return Err(OpError::invalid("name cells or a rect"));
+        return Err(OpError::invalid("name cells, a rect or a fill"));
+    }
+    if let Some(set) = args.autotile
+        && set >= layer.autotiles.len()
+    {
+        return Err(OpError::invalid(format!(
+            "the layer has {} autotile sets",
+            layer.autotiles.len()
+        )));
     }
     if wanted.len() > MOST_CELLS {
         return Err(OpError::invalid(format!(
@@ -1042,14 +1074,20 @@ fn tiles_paint(ctx: &mut Ctx, args: Value) -> OpResult {
         };
         last.insert((x, y), tile);
     }
-    let cells: Vec<(IVec2, u16, u16)> = last
-        .into_iter()
-        .filter_map(|((x, y), tile)| {
-            let cell = IVec2::new(x, y);
-            let before = layer.tile(cell);
-            (before != tile).then_some((cell, before, tile))
-        })
-        .collect();
+    let cells: Vec<(IVec2, u16, u16)> = match args.autotile {
+        Some(set) => {
+            let cells: Vec<IVec2> = last.keys().map(|(x, y)| IVec2::new(*x, *y)).collect();
+            layer.ink(&cells, mge_format::TileInk::Autotile(set))
+        }
+        None => last
+            .into_iter()
+            .filter_map(|((x, y), tile)| {
+                let cell = IVec2::new(x, y);
+                let before = layer.tile(cell);
+                (before != tile).then_some((cell, before, tile))
+            })
+            .collect(),
+    };
     let count = cells.len();
     if count > 0 {
         editor.apply(Edit::Tiles { entity: id, cells }, false);
@@ -1068,6 +1106,40 @@ mod tests {
         OpError,
         tests::{editor, run},
     };
+
+    #[test]
+    fn tiles_fill_and_join_up() {
+        let (mut editor, root) = editor("tiles_fill");
+        let layer = json!({"TilemapLayer": {
+            "tileset": "tiles.png", "tile_size": [16, 16], "world_tile_size": [1.0, 1.0],
+            "chunk_size": 8, "autotiles": [{"name": "ground", "tiles": (100..116).collect::<Vec<u16>>()}],
+        }});
+        let id = run(&mut editor, "entity_create", json!({"name": "tiles", "components": [layer]}))
+            .unwrap()
+            .structured["id"]
+            .as_u64()
+            .unwrap();
+        // a box of walls, then the inside filled
+        let walls = run(&mut editor, "tiles_paint", json!({"id": id, "rect": [0, 0, 5, 5, 1]}));
+        assert_eq!(walls.unwrap().structured["changed"], 25);
+        run(&mut editor, "tiles_paint", json!({"id": id, "rect": [1, 1, 3, 3, 65535]})).unwrap();
+        let fill = run(&mut editor, "tiles_paint", json!({"id": id, "fill": [2, 2, 7]}));
+        assert_eq!(fill.unwrap().structured["changed"], 9);
+        let open = run(&mut editor, "tiles_paint", json!({"id": id, "fill": [-4, 0, 7]}));
+        assert_eq!(open.err().unwrap().code, OpError::INVALID);
+
+        let ground = run(
+            &mut editor,
+            "tiles_paint",
+            json!({"id": id, "rect": [10, 0, 3, 1, 0], "autotile": 0}),
+        );
+        assert_eq!(ground.unwrap().structured["changed"], 3);
+        let layer = editor.layer_of(mge_format::EntityId(id)).unwrap();
+        assert_eq!(layer.tile(bevy::math::IVec2::new(11, 0)), 100 + 2 + 8);
+        let wrong = run(&mut editor, "tiles_paint", json!({"id": id, "cells": [[0, 0, 0]], "autotile": 3}));
+        assert_eq!(wrong.err().unwrap().code, OpError::INVALID);
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn a_map_is_set_with_patches() {

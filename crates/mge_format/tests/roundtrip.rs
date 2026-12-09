@@ -93,6 +93,7 @@ fn sample_map() -> MapDef {
                 position: IVec2::new(-1, 0),
                 tiles: vec![0, 3, EMPTY_TILE, 7],
             }],
+            autotiles: vec![AutotileDef::from_first("ground", 16)],
         }),
         ComponentDef::Sprite(SpriteDef {
             image: "assets/player.png".into(),

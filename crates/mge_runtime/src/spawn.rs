@@ -399,6 +399,11 @@ impl Spawner<'_, '_> {
                 camera.target = def.target.and_then(|target| ids.get(&target).copied());
                 self.commands.entity(entity).insert(camera);
             }
+            ComponentDef::Follow2d(def) => {
+                let mut camera = crate::follow2d::Follow2d::new(*def);
+                camera.target = def.target.and_then(|target| ids.get(&target).copied());
+                self.commands.entity(entity).insert(camera);
+            }
             ComponentDef::PrefabInstance(instance) => {
                 self.commands
                     .entity(entity)
@@ -801,6 +806,17 @@ pub fn patch_entity(commands: &mut EntityCommands, def: &EntityDef) {
                     }
                 });
             }
+            ComponentDef::Follow2d(def) => {
+                let def = *def;
+                commands.queue(move |mut entity: EntityWorldMut| {
+                    match entity.get_mut::<crate::follow2d::Follow2d>() {
+                        Some(mut camera) => camera.def = def,
+                        None => {
+                            entity.insert(crate::follow2d::Follow2d::new(def));
+                        }
+                    }
+                });
+            }
             _ => {}
         }
     }
@@ -1092,6 +1108,7 @@ fn respawned(entities: &[EntityDef], wanted: &[EntityId]) -> HashSet<EntityId> {
                         ComponentDef::Game(_)
                             | ComponentDef::Behavior(_)
                             | ComponentDef::FollowCamera(_)
+                            | ComponentDef::Follow2d(_)
                             | ComponentDef::PathFollower(_)
                             | ComponentDef::Joint(_)
                             | ComponentDef::Vehicle(_)

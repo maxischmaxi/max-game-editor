@@ -504,6 +504,7 @@ fn level_2d() -> MapDef {
             world_tile_size: Vec2::ONE,
             chunk_size: CHUNK,
             chunks,
+            autotiles: Vec::new(),
         })],
     );
     let ground_size = Vec2::new(4.0, 1.0) * CHUNK as f32;

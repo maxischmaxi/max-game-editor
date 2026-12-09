@@ -131,6 +131,7 @@ impl References for ComponentDef {
             | ComponentDef::Trigger(_)
             | ComponentDef::CharacterController(_)
             | ComponentDef::FollowCamera(_)
+            | ComponentDef::Follow2d(_)
             | ComponentDef::NavModifier(_)
             | ComponentDef::NavObstacle(_)
             | ComponentDef::ReverbZone(_)

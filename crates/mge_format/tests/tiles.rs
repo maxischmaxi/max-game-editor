@@ -8,6 +8,7 @@ fn layer() -> TilemapLayerDef {
         world_tile_size: Vec2::ONE,
         chunk_size: 4,
         chunks: vec![],
+        autotiles: Vec::new(),
     }
 }
 

@@ -433,6 +433,7 @@ impl Deps {
             | ComponentDef::Perception(_)
             | ComponentDef::CharacterController(_)
             | ComponentDef::FollowCamera(_)
+            | ComponentDef::Follow2d(_)
             | ComponentDef::Light(_)
             | ComponentDef::Camera(_)
             | ComponentDef::RigidBody(_)

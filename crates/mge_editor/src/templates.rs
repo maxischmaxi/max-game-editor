@@ -969,6 +969,7 @@ fn tilemap(chunks: Vec<TileChunkDef>) -> Vec<ComponentDef> {
         world_tile_size: Vec2::ONE,
         chunk_size: CHUNK,
         chunks,
+        autotiles: Vec::new(),
     })]
 }
 

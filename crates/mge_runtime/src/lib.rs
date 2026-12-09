@@ -256,6 +256,7 @@ mod dof;
 #[cfg(feature = "avian3d")]
 mod feet;
 pub mod follow;
+pub mod follow2d;
 pub mod joint;
 pub mod ragdoll;
 pub mod vehicle;
@@ -402,6 +403,7 @@ pub mod prelude {
     pub use crate::follow::{
         CameraInput, FollowCamera, FollowCameraDef, FollowMode, FollowPaused, camera_relative,
     };
+    pub use crate::follow2d::{Follow2d, Follow2dDef};
     #[cfg(feature = "avian3d")]
     pub use crate::feet::FootIk;
     pub use crate::graphics::{
@@ -688,6 +690,7 @@ impl Plugin for MgePlugin {
         #[cfg(feature = "avian3d")]
         combat::plugin(app);
         follow::plugin(app);
+        follow2d::plugin(app);
         joint::plugin(app);
         vehicle::plugin(app);
         ragdoll::plugin(app);

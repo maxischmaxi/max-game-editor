@@ -168,7 +168,7 @@ graphics memory drops through compression.
 - [x] gpu particles, trails, sub emitters
 - [x] material node graph: a material of the kind `graph` is made of nodes (inputs of the mesh, values, parameters, textures, math, fresnel, noise) linked in the panel `Material graph`; the graph becomes the fragment shader of the material when it loads
 - [x] the inspector of engine components driven by reflection: the fields of reflection probes, perception, depth of field, navigation agents and obstacles and reverb zones are shown from their types, the doc comment is the hint and attributes (`mge_format::inspect`) pick the widget; components with variants or pictures in the viewport keep their own panels
-- [ ] 2d: follow and pixel perfect camera, tilemap rectangle, fill and autotiling
+- [x] 2d: follow and pixel perfect camera (`Follow2d`: dead zone, smoothing, bounds, whole screen pixels for every pixel of the pictures), tilemap rectangle, fill and autotiling (tools pen, rectangle and fill in the tile palette, autotile sets of 16 tiles per layer, also through `tiles paint`)
 - [ ] reimport and import settings per asset, undo panel, project switch without restart
 - [ ] macOS packaging, a documentation site, an interface for mods and plugins
 

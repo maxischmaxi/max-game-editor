@@ -10,13 +10,13 @@ use mge_format::{
     AssetRef, BodyKind, CameraDef, ColliderAssetDef, ColliderDef, ColliderShape, ComponentDef,
     DepthOfFieldDef, EMPTY_TILE, EntityDef, EntityId, LightDef, LightKind, LodAssetDef, LodDef, LookDef, MapKind,
     InteractCursor, InteractShape, InteractableDef, MarkerDef, MarkerShape, MassDef, MeshDef, MeshShape, ModelDef, OverridePatch, PrefabInstanceDef, PrefabOverride, TriggerDef,
-    PropertyValue, Rgba, RigidBodyDef, SchemaDef, SpriteDef, TilemapLayerDef, TransformDef,
+    PropertyValue, Rgba, RigidBodyDef, SchemaDef, SpriteDef, TileInk, TilemapLayerDef, TransformDef, AutotileDef,
 };
 
 use super::{fields, material, reflect::reflect_ui};
 use crate::{
     project::{MapDoc, Project},
-    state::Editor,
+    state::{Editor, TileTool},
     theme,
 };
 
@@ -430,6 +430,7 @@ fn light(entity: &EntityDef) -> EntityDef {
             world_tile_size: layer.world_tile_size,
             chunk_size: layer.chunk_size,
             chunks: Vec::new(),
+            autotiles: layer.autotiles.clone(),
         }),
         other => other.clone(),
     };
@@ -458,10 +459,16 @@ fn tile_palette(ui: &mut egui::Ui, editor: &mut Editor) {
             editor.tile_brush = None;
         }
         if ui
-            .selectable_label(editor.tile_brush == Some(EMPTY_TILE), "erase")
+            .selectable_label(editor.tile_brush == Some(TileInk::Tile(EMPTY_TILE)), "erase")
             .clicked()
         {
-            editor.tile_brush = Some(EMPTY_TILE);
+            editor.tile_brush = Some(TileInk::Tile(EMPTY_TILE));
+        }
+        ui.separator();
+        for (tool, name) in [(TileTool::Pen, "pen"), (TileTool::Rectangle, "rectangle"), (TileTool::Fill, "fill")] {
+            if ui.selectable_label(editor.tile_tool == tool, name).clicked() {
+                editor.tile_tool = tool;
+            }
         }
     });
     let Some(palette) = editor.palette else {
@@ -490,15 +497,88 @@ fn tile_palette(ui: &mut egui::Ui, editor: &mut Editor) {
                     let min = egui::pos2(x as f32 * step.x, y as f32 * step.y);
                     let image = egui::Image::new(texture).uv(egui::Rect::from_min_size(min, step));
                     let button =
-                        egui::Button::image(image).selected(editor.tile_brush == Some(tile));
-                    if ui.add(button).clicked() {
-                        editor.tile_brush = Some(tile);
+                        egui::Button::image(image).selected(editor.tile_brush == Some(TileInk::Tile(tile)));
+                    let response = ui.add(button);
+                    if response.clicked() {
+                        editor.tile_brush = Some(TileInk::Tile(tile));
                     }
+                    response.context_menu(|ui| {
+                        if ui.button("New autotile set from here").clicked() {
+                            new_autotile(editor, tile);
+                            ui.close();
+                        }
+                    });
                 }
                 ui.end_row();
             }
         });
-    ui.weak("Hold the left button in the viewport to paint");
+    autotile_sets(ui, editor);
+    ui.weak(match editor.tile_tool {
+        TileTool::Pen => "Hold the left button in the viewport to paint",
+        TileTool::Rectangle => "Drag in the viewport to fill a rectangle",
+        TileTool::Fill => "Click in the viewport to fill the area of one tile",
+    });
+}
+
+/// The autotile sets of the layer: choose one as ink, rename or drop it.
+fn autotile_sets(ui: &mut egui::Ui, editor: &mut Editor) {
+    let Some(sets) = editor.selected_layer().map(|layer| layer.autotiles.clone()) else {
+        return;
+    };
+    if sets.is_empty() {
+        ui.weak("Right click a tile for an autotile set of the 16 tiles from it on");
+        return;
+    }
+    let mut after = sets.clone();
+    let mut drop = None;
+    theme::section(ui, "Autotiles");
+    for (index, set) in after.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            let ink = TileInk::Autotile(index);
+            if ui.selectable_label(editor.tile_brush == Some(ink), "use").clicked() {
+                editor.tile_brush = Some(ink);
+            }
+            ui.add(egui::TextEdit::singleline(&mut set.name).desired_width(90.0));
+            let mut first = set.tiles[0];
+            if ui.add(DragValue::new(&mut first).prefix("from ")).changed() {
+                *set = AutotileDef { name: set.name.clone(), ..AutotileDef::from_first("", first) };
+            }
+            if ui.small_button("✕").on_hover_text("Drop the set, its tiles stay").clicked() {
+                drop = Some(index);
+            }
+        });
+    }
+    ui.weak("A set is 16 tiles in a row of the tileset: alone, then joined up, right, up and right, down and so on");
+    if let Some(index) = drop {
+        after.remove(index);
+        if matches!(editor.tile_brush, Some(TileInk::Autotile(_))) {
+            editor.tile_brush = None;
+        }
+    }
+    if after != sets {
+        set_autotiles(editor, after);
+    }
+}
+
+fn new_autotile(editor: &mut Editor, first: u16) {
+    let Some(mut sets) = editor.selected_layer().map(|layer| layer.autotiles.clone()) else {
+        return;
+    };
+    sets.push(AutotileDef::from_first(format!("set {}", sets.len() + 1), first));
+    editor.tile_brush = Some(TileInk::Autotile(sets.len() - 1));
+    set_autotiles(editor, sets);
+}
+
+fn set_autotiles(editor: &mut Editor, sets: Vec<AutotileDef>) {
+    let Some(mut entity) = editor.selection.and_then(|id| editor.entity(id)).cloned() else {
+        return;
+    };
+    for component in &mut entity.components {
+        if let ComponentDef::TilemapLayer(layer) = component {
+            layer.autotiles = sets.clone();
+        }
+    }
+    editor.set_entity(entity, true);
 }
 
 fn map_settings(ui: &mut egui::Ui, editor: &mut Editor) {
@@ -882,7 +962,7 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
     ui.menu_button(
         theme::with_icon(theme::icon::PLUS, "Add Component", theme::TEXT),
         |ui| {
-            let options: [(&str, fn() -> ComponentDef); 32] = [
+            let options: [(&str, fn() -> ComponentDef); 33] = [
                 ("sprite animator", || {
                     ComponentDef::SpriteAnimator(mge_format::SpriteAnimatorDef::default())
                 }),
@@ -962,6 +1042,9 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                 }),
                 ("follow camera", || {
                     ComponentDef::FollowCamera(mge_format::FollowCameraDef::default())
+                }),
+                ("2d follow camera", || {
+                    ComponentDef::Follow2d(mge_format::Follow2dDef::default())
                 }),
                 ("navigation agent", || {
                     ComponentDef::NavAgent(mge_format::NavAgentDef::default())
@@ -1070,6 +1153,16 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
     grid(ui, "component", |ui| match component {
         ComponentDef::CharacterController(_) => {}
         ComponentDef::FollowCamera(camera) => follow_camera_ui(ui, camera, catalog),
+        ComponentDef::Follow2d(camera) => {
+            if !catalog.camera {
+                row(ui, "", |ui| {
+                    ui.colored_label(theme::WARN, "needs an orthographic camera on this entity");
+                });
+            }
+            row(ui, "target", |ui| fields::entity_field(ui, &mut camera.target, catalog));
+            let hide: &[&str] = if camera.bounded { &[] } else { &["low", "high"] };
+            reflect_ui(ui, camera, hide);
+        }
         ComponentDef::NavAgent(agent) => {
             // a character controller walks at its own speed
             if catalog.walks {
@@ -1803,6 +1896,7 @@ pub(super) fn new_tilemap(tileset: &str) -> TilemapLayerDef {
         world_tile_size: Vec2::ONE,
         chunk_size: 32,
         chunks: Vec::new(),
+        autotiles: Vec::new(),
     }
 }
 
@@ -2276,6 +2370,7 @@ fn component_name(component: &ComponentDef) -> &str {
         ComponentDef::ParticleEmitter(_) => "particle emitter",
         ComponentDef::CharacterController(_) => "character controller",
         ComponentDef::FollowCamera(_) => "follow camera",
+        ComponentDef::Follow2d(_) => "2d follow camera",
         ComponentDef::NavAgent(_) => "navigation agent",
         ComponentDef::Perception(_) => "perception",
         ComponentDef::NavModifier(_) => "navigation modifier",

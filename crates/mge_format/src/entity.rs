@@ -56,6 +56,7 @@ impl EntityDef {
                     }
                 }
                 ComponentDef::FollowCamera(camera) => visit(&mut camera.target),
+                ComponentDef::Follow2d(camera) => visit(&mut camera.target),
                 ComponentDef::PathFollower(follower) => visit(&mut follower.path),
                 ComponentDef::Joint(joint) => visit(&mut joint.other),
                 ComponentDef::Vehicle(vehicle) => {
@@ -104,6 +105,8 @@ pub enum ComponentDef {
     CharacterController(crate::CharacterControllerDef),
     /// Makes the camera on the same entity follow another entity.
     FollowCamera(crate::FollowCameraDef),
+    /// Makes the camera on the same entity of a 2d map follow another entity.
+    Follow2d(crate::Follow2dDef),
     /// Changes the navigation mesh inside a box.
     NavModifier(crate::NavModifierDef),
     /// Cuts a hole into the navigation mesh while the game runs.
@@ -348,6 +351,9 @@ pub struct TilemapLayerDef {
     pub chunk_size: u32,
     #[serde(default)]
     pub chunks: Vec<TileChunkDef>,
+    /// Sets of tiles that join up with their neighbours.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub autotiles: Vec<crate::AutotileDef>,
 }
 
 impl TilemapLayerDef {

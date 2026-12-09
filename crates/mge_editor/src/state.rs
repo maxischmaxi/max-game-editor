@@ -7,7 +7,7 @@ use bevy_egui::egui;
 use mge_format::{
     AssetRef, BodyLight, CameraDef, ColliderDef, ComponentDef, DepthOfFieldDef, EntityDef,
     EntityId, MapKind, MapSettings, MaterialDef, PrefabInstanceDef, SkyBodyKind, SkyDef,
-    TerrainDef, TilemapLayerDef, next_entity_id,
+    TerrainDef, TileInk, TilemapLayerDef, next_entity_id,
 };
 use mge_runtime::terrain::{TerrainField, brush};
 use mge_runtime::with_overrides;
@@ -39,6 +39,17 @@ pub enum Sync {
     Respawn,
     /// Respawn the map.
     Rebuild,
+}
+
+/// How the brush puts tiles on a layer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TileTool {
+    /// Every cell the cursor passes while the button is held.
+    Pen,
+    /// The cells between where the button went down and where it came up.
+    Rectangle,
+    /// The cells joined to the clicked one that hold the same tile.
+    Fill,
 }
 
 /// Tileset of the selected tile layer in a form egui can draw.
@@ -84,8 +95,11 @@ pub struct Editor {
     pub preview_dof: bool,
     /// Fog, hdr and bloom of the sky in the viewport.
     pub sky_effects: bool,
-    /// Tile the brush places, `None` while tiles are not painted.
-    pub tile_brush: Option<u16>,
+    /// What the brush places, `None` while tiles are not painted.
+    pub tile_brush: Option<TileInk>,
+    pub tile_tool: TileTool,
+    /// Corners of the rectangle being dragged in tile cells.
+    pub tile_drag: Option<(IVec2, IVec2)>,
     pub palette: Option<Palette>,
     pub selection: Option<EntityId>,
     /// Entities picked along with the selection, only valid while it is one of them.
@@ -554,6 +568,8 @@ impl Editor {
             preview_dof: false,
             sky_effects: true,
             tile_brush: None,
+            tile_tool: TileTool::Pen,
+            tile_drag: None,
             palette: None,
             selection: None,
             picked: BTreeSet::new(),
@@ -685,7 +701,12 @@ impl Editor {
 
     /// Tile layer of the selected entity.
     pub fn selected_layer(&self) -> Option<&TilemapLayerDef> {
-        let entity = self.entity(self.selection?)?;
+        self.layer_of(self.selection?)
+    }
+
+    /// Tile layer of an entity.
+    pub fn layer_of(&self, id: EntityId) -> Option<&TilemapLayerDef> {
+        let entity = self.entity(id)?;
         entity
             .components
             .iter()
@@ -700,21 +721,21 @@ impl Editor {
         self.tile_brush.is_some() && self.selected_layer().is_some()
     }
 
-    /// Places a tile on the selected layer.
-    pub fn paint_tile(&mut self, cell: IVec2, tile: u16) {
+    /// Puts `ink` on the cells of the selected layer. A stroke of the pen
+    /// joins the step of undo before it, a rectangle or fill is its own.
+    pub fn ink_tiles(&mut self, cells: &[IVec2], ink: TileInk, stroke: bool) {
         let Some(entity) = self.selection else {
             return;
         };
-        let Some(before) = self
+        let Some(cells) = self
             .selected_layer()
             .filter(|layer| layer.chunk_size > 0)
-            .map(|layer| layer.tile(cell))
+            .map(|layer| layer.ink(cells, ink))
         else {
             return;
         };
-        if before != tile {
-            let cells = vec![(cell, before, tile)];
-            self.apply(Edit::Tiles { entity, cells }, true);
+        if !cells.is_empty() {
+            self.apply(Edit::Tiles { entity, cells }, stroke);
         }
     }
 
@@ -2694,20 +2715,33 @@ mod tests {
             world_tile_size: Vec2::ONE,
             chunk_size: 32,
             chunks: Vec::new(),
+            autotiles: Vec::new(),
         };
         let id = editor.add_entity("tiles", None, vec![ComponentDef::TilemapLayer(layer)]);
         editor.select(Some(id));
         editor.sync = Sync::None;
 
-        editor.paint_tile(IVec2::new(-1, 40), 3);
+        editor.ink_tiles(&[IVec2::new(-1, 40)], TileInk::Tile(3), true);
         assert_eq!(editor.sync, Sync::Tiles);
         assert_eq!(editor.selected_layer().unwrap().tile(IVec2::new(-1, 40)), 3);
 
         // painting the same tile again changes nothing
         editor.sync = Sync::None;
-        editor.paint_tile(IVec2::new(-1, 40), 3);
+        editor.ink_tiles(&[IVec2::new(-1, 40)], TileInk::Tile(3), true);
         assert_eq!(editor.sync, Sync::None);
 
+        editor.undo();
+        assert!(editor.selected_layer().unwrap().chunks.is_empty());
+
+        // a rectangle of autotiles is one step of undo
+        let mut entity = editor.entity(id).unwrap().clone();
+        if let ComponentDef::TilemapLayer(layer) = &mut entity.components[0] {
+            layer.autotiles.push(mge_format::AutotileDef::from_first("ground", 100));
+        }
+        editor.set_entity(entity, false);
+        let cells = mge_format::rectangle(IVec2::ZERO, IVec2::new(2, 1));
+        editor.ink_tiles(&cells, TileInk::Autotile(0), false);
+        assert_eq!(editor.selected_layer().unwrap().tile(IVec2::X), 100 + 1 + 2 + 8);
         editor.undo();
         assert!(editor.selected_layer().unwrap().chunks.is_empty());
         let _ = std::fs::remove_dir_all(&root);

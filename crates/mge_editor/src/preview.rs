@@ -19,7 +19,7 @@ use bevy::{
 use bevy_egui::{EguiContexts, EguiTextureHandle};
 use mge_format::{
     AssetRef, BakedGeometry, BakedShape, ColliderDef, ColliderShape, ComponentDef, EntityDef, EntityId,
-    LightDef, LightKind, MarkerShape, Rgba, ShapeOrigin, SkyDef, TerrainDef, TransformDef,
+    LightDef, LightKind, MarkerShape, Rgba, ShapeOrigin, SkyDef, TerrainDef, TransformDef, flood, rectangle,
 };
 use mge_runtime::{
     MapReady, MapRespawned, MapRoot, MapSky, MapSkyShader, MgeColliders, MgeEntity, MgeMap,
@@ -30,7 +30,7 @@ use mge_runtime::{
 use crate::{
     PROJECT_SOURCE,
     camera::ViewportCamera,
-    state::{Editor, Palette, Sync},
+    state::{Editor, Palette, Sync, TileTool},
 };
 
 /// Cursor travel in pixels up to which a press and release counts as a click.
@@ -511,7 +511,8 @@ fn commit_gizmo(
 }
 
 /// Selects the entity under the cursor on a click into the viewport.
-/// Places the brush tile under the cursor while the left button is held.
+/// Places the brush tiles with the chosen tool: the pen while the left
+/// button is held, a rectangle from press to release, a fill on a click.
 fn paint(
     mut editor: ResMut<Editor>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -519,20 +520,16 @@ fn paint(
     camera: Single<(&Camera, &GlobalTransform), With<ViewportCamera>>,
     index: Res<LiveIndex>,
     transforms: Query<&GlobalTransform>,
+    mut gizmos: Gizmos,
     mut stroke: Local<bool>,
 ) {
-    let (Some(tile), true) = (editor.tile_brush, editor.painting()) else {
+    let (Some(ink), true) = (editor.tile_brush, editor.painting()) else {
         *stroke = false;
+        editor.tile_drag = None;
         return;
     };
     if mouse.just_pressed(MouseButton::Left) {
         *stroke = editor.viewport_hovered;
-    }
-    if !mouse.pressed(MouseButton::Left) {
-        *stroke = false;
-    }
-    if !*stroke {
-        return;
     }
     let Some(world_tile_size) = editor.selected_layer().map(|layer| layer.world_tile_size) else {
         return;
@@ -545,22 +542,54 @@ fn paint(
         return;
     };
     let (camera, camera_transform) = *camera;
-    let Some(ray) = window
+    let cell = window
         .cursor_position()
         .and_then(|cursor| camera.viewport_to_world(camera_transform, cursor).ok())
-    else {
-        return;
-    };
-    let plane = InfinitePlane3d::new(layer.back());
-    let Some(distance) = ray.intersect_plane(layer.translation(), plane) else {
-        return;
-    };
-    let local = layer
-        .affine()
-        .inverse()
-        .transform_point3(ray.get_point(distance));
-    let cell = (local.truncate() / world_tile_size).floor().as_ivec2();
-    editor.paint_tile(cell, tile);
+        .and_then(|ray| {
+            let plane = InfinitePlane3d::new(layer.back());
+            let distance = ray.intersect_plane(layer.translation(), plane)?;
+            let local = layer.affine().inverse().transform_point3(ray.get_point(distance));
+            Some((local.truncate() / world_tile_size).floor().as_ivec2())
+        });
+    let released = mouse.just_released(MouseButton::Left);
+    match editor.tile_tool {
+        TileTool::Pen => {
+            if let (true, true, Some(cell)) = (*stroke, mouse.pressed(MouseButton::Left), cell) {
+                editor.ink_tiles(&[cell], ink, true);
+            }
+        }
+        TileTool::Fill => {
+            if let (true, true, Some(cell)) = (*stroke, mouse.just_pressed(MouseButton::Left), cell) {
+                let cells = editor.selected_layer().map(|layer| flood(layer, cell)).unwrap_or_default();
+                editor.ink_tiles(&cells, ink, false);
+            }
+        }
+        TileTool::Rectangle => {
+            if let (true, Some(cell)) = (*stroke, cell) {
+                let corner = editor.tile_drag.map_or(cell, |(corner, _)| corner);
+                editor.tile_drag = Some((corner, cell));
+            }
+            if let Some((a, b)) = editor.tile_drag {
+                // the outline of the rectangle on the layer
+                let (low, high) = (a.min(b).as_vec2(), (a.max(b) + IVec2::ONE).as_vec2());
+                let size = (high - low) * world_tile_size;
+                let centre = (low + high) * 0.5 * world_tile_size;
+                let place = layer.affine() * Affine3A::from_translation(centre.extend(0.0));
+                let (scale, rotation, translation) = place.to_scale_rotation_translation();
+                let isometry = Isometry3d::new(translation, rotation);
+                gizmos.rect(isometry, size * scale.truncate(), Color::srgb(1.0, 0.8, 0.2));
+                if released || !mouse.pressed(MouseButton::Left) {
+                    editor.tile_drag = None;
+                    if *stroke {
+                        editor.ink_tiles(&rectangle(a, b), ink, false);
+                    }
+                }
+            }
+        }
+    }
+    if !mouse.pressed(MouseButton::Left) {
+        *stroke = false;
+    }
 }
 
 /// Hands the tileset of the selected layer to egui for the tile palette.

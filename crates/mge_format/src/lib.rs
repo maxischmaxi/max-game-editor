@@ -37,6 +37,7 @@ mod table;
 mod terrain;
 mod sprite_sheet;
 mod text;
+mod tiles;
 mod ui;
 mod world;
 
@@ -65,6 +66,7 @@ pub use water::*;
 pub use physics::*;
 pub use probe::*;
 pub use refs::*;
+pub use tiles::*;
 pub use rig::*;
 pub use schema::*;
 pub use sky::*;
