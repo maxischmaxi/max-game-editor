@@ -73,7 +73,8 @@ Game:
 
 - [x] upgrades as a table of modifiers, autobuyers that also buy while the player is away, stars as a second prestige layer, a building per generator on a marker of the map that grows with the number owned
 - [x] new widgets in the hud: tabs for the pages, a text field for the save as text; export, prestige and ascension were played by a script in a window, typing into the field and the import were not
-- [ ] open: the map has no workers that walk, an autobuyer takes about 40% of the money before it settles
+- [x] autobuyers spend a tenth of what comes in, no longer a tenth of the money every frame: a pile saved up stays the player's (`max-incremental` `Budget`, `a_pile_saved_up_is_left_to_the_player`)
+- [ ] open: the map has no workers that walk
 
 Engine:
 
