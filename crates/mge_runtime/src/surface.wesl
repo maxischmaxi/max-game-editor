@@ -11,11 +11,20 @@
 // textures: base color, emissive, metallic roughness, occlusion, normal, detail color, detail normal
 
 import bevy_pbr::render::{
-    forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::view,
     pbr_types,
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::alpha_discard,
+};
+@if(PREPASS_PIPELINE)
+import bevy_pbr::{
+    prepass::io::{VertexOutput, FragmentOutput},
+    deferred::functions::deferred_output,
+};
+@else
+import bevy_pbr::render::{
+    forward_io::{VertexOutput, FragmentOutput},
+    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
@@ -357,8 +366,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         pbr_input.material.base_color,
     );
 
+    // the deferred pass only fills the gbuffer, the light comes later
+@if(PREPASS_PIPELINE) {
+    return deferred_output(in, pbr_input);
+}
+@else {
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
+}
 }

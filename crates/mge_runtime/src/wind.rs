@@ -60,6 +60,11 @@ impl MaterialExtension for WindExt {
     fn prepass_vertex_shader() -> ShaderRef {
         PREPASS_SHADER.into()
     }
+
+    // sways in the gbuffer like in the picture
+    fn deferred_vertex_shader() -> ShaderRef {
+        PREPASS_SHADER.into()
+    }
 }
 
 /// The wind that blows, taken from the map that is shown. Of several maps

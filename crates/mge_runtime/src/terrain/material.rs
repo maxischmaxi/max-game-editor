@@ -84,6 +84,10 @@ impl MaterialExtension for TerrainExt {
     fn fragment_shader() -> ShaderRef {
         SHADER.into()
     }
+
+    fn deferred_fragment_shader() -> ShaderRef {
+        SHADER.into()
+    }
 }
 
 /// The material of a terrain and what it was built from.

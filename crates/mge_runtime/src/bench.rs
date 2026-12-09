@@ -229,6 +229,10 @@ pub fn graphics_toggles(config: &BenchConfig, settings: &mut GraphicsSettings) {
             "no_auto_exposure" => settings.effects.auto_exposure = false,
             "no_volumetric_fog" => settings.effects.volumetric_fog = false,
             "no_probes" => settings.effects.reflection_probes = false,
+            "ssr" => {
+                settings.effects.screen_reflections = true;
+                settings.anti_aliasing = AntiAliasing::Taa;
+            }
             _ => {}
         }
     }

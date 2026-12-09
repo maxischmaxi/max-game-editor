@@ -154,7 +154,10 @@ simulated ping without visible rubberbanding.
   - a switch in the graphics settings (`effects.reflection_probes`), off on the low preset and on webgl2
   - the gizmos and the grid of the editor draw on a layer of their own (`EDITOR_LAYER` in `camera.rs`) and stay out of the pictures
   - a view is lit by at most 8 probes (bevy); nothing takes a picture anew when another entity is edited, `ReflectionProbe::rebake` does; what moves is in the picture where it stood
-- [ ] reflections on screen: bevy's need deferred drawing, the materials of the engine draw forward, so they come with the probes or not at all
+- [x] reflections on screen: the switch `effects.screen_reflections` draws the scene deferred and mirrors what is on screen in smooth surfaces (`ScreenSpaceReflections`, down to roughness 0)
+  - the materials of the engine have a deferred path: terrain, surface shader, custom shaders and node graphs fill the gbuffer with the same shader (`@if(PREPASS_PIPELINE)` → `deferred_output`), wind sways in it too
+  - for the whole app, a material is prepared for one way of drawing; switching prepares all of them anew, cameras outside the options get the deferred pass so they still draw
+  - not with msaa and not on webgl2, off by default; `examples/reflections.rs` shows it, `ssr` in the bench
 - [x] occlusion culling: a third way to draw (`DrawCalls::Culled`, "Draw calls" in the graphics settings), meshes behind others are left out on the gpu; it brings indirect drawing and a depth prepass
   - not the default, measured it is slower where little hides little: the test map 290 fps direct, 251 indirect, 177 culled; the open stress world 129, 123, 86. A map of rooms or streets is where it can pay
   - not on the web

@@ -36,9 +36,14 @@ use bevy::platform::time::Instant;
 
 use bevy::anti_alias::fxaa::Fxaa;
 use bevy::anti_alias::taa::TemporalAntiAliasing;
-use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass};
+use bevy::core_pipeline::prepass::{
+    DeferredPrepass, DepthPrepass, MotionVectorPrepass, NormalPrepass,
+};
 use bevy::light::ShadowFilteringMethod;
-use bevy::pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel};
+use bevy::pbr::{
+    DefaultOpaqueRendererMethod, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel,
+    ScreenSpaceReflections,
+};
 use bevy::prelude::*;
 use bevy::render::camera::{MipBias, TemporalJitter};
 use bevy::window::{
@@ -262,6 +267,9 @@ pub struct EffectSettings {
     pub environment_light: bool,
     /// Whether the reflection probes of a map take their pictures and light.
     pub reflection_probes: bool,
+    /// Whether smooth surfaces mirror what is on screen. Draws the scene
+    /// deferred, so not with msaa.
+    pub screen_reflections: bool,
 }
 
 impl Default for EffectSettings {
@@ -280,6 +288,7 @@ impl Default for EffectSettings {
             volumetric_fog: true,
             environment_light: true,
             reflection_probes: true,
+            screen_reflections: false,
         }
     }
 }
@@ -376,6 +385,8 @@ pub struct Capabilities {
     pub volumetric_fog: bool,
     /// Probes that light with a picture of what is around them.
     pub reflection_probes: bool,
+    /// Deferred drawing and what mirrors the screen with it.
+    pub screen_reflections: bool,
     /// [`ShadowFiltering::Temporal`].
     pub shadows_filtering_high: bool,
     /// Cascades a directional light can have.
@@ -395,6 +406,7 @@ impl Capabilities {
         auto_exposure: true,
         volumetric_fog: true,
         reflection_probes: true,
+        screen_reflections: true,
         shadows_filtering_high: true,
         shadow_cascades: 4,
         local_shadows: None,
@@ -411,6 +423,7 @@ impl Capabilities {
         auto_exposure: false,
         volumetric_fog: false,
         reflection_probes: false,
+        screen_reflections: false,
         shadows_filtering_high: false,
         shadow_cascades: 1,
         local_shadows: Some(1),
@@ -598,6 +611,7 @@ impl GraphicsSettings {
         effects.auto_exposure &= can.auto_exposure;
         effects.volumetric_fog &= can.volumetric_fog;
         effects.reflection_probes &= can.reflection_probes;
+        effects.screen_reflections &= can.screen_reflections;
         self
     }
 
@@ -641,6 +655,7 @@ impl GraphicsSettings {
         // the anti-aliasing that was picked stays, the effect gives way
         if self.anti_aliasing.is_msaa() {
             effects.ambient_occlusion = AmbientOcclusion::Off;
+            effects.screen_reflections = false;
         }
     }
 
@@ -741,6 +756,7 @@ struct GraphicsPrepasses {
     depth: bool,
     normal: bool,
     motion: bool,
+    deferred: bool,
 }
 
 pub(crate) fn plugin(app: &mut App, settings: GraphicsSettings, config: GraphicsConfig) {
@@ -748,7 +764,8 @@ pub(crate) fn plugin(app: &mut App, settings: GraphicsSettings, config: Graphics
         .insert_resource(config)
         .add_systems(
             PostUpdate,
-            (resources, display, cameras)
+            (resources, display, cameras, deferred, other_cameras)
+                .chain()
                 .run_if(|config: Res<GraphicsConfig>| config.enabled)
                 .before(crate::render::RenderSettingsSystems),
         )
@@ -898,6 +915,7 @@ struct CameraOptions {
     anti_aliasing: AntiAliasing,
     filtering: ShadowFiltering,
     ambient_occlusion: AmbientOcclusion,
+    reflections: bool,
 }
 
 type GraphicsCameras<'w, 's> = Query<
@@ -912,8 +930,14 @@ type GraphicsCameras<'w, 's> = Query<
         Has<TemporalAntiAliasing>,
         Option<&'static ShadowFilteringMethod>,
         Option<&'static ScreenSpaceAmbientOcclusion>,
+        Has<ScreenSpaceReflections>,
         Option<&'static GraphicsPrepasses>,
-        (Has<DepthPrepass>, Has<NormalPrepass>, Has<MotionVectorPrepass>),
+        (
+            Has<DepthPrepass>,
+            Has<NormalPrepass>,
+            Has<MotionVectorPrepass>,
+            Has<DeferredPrepass>,
+        ),
     ),
     Without<NoGraphicsSettings>,
 >;
@@ -934,6 +958,7 @@ fn cameras(
             anti_aliasing: settings.anti_aliasing,
             filtering: settings.shadows.filtering,
             ambient_occlusion: settings.effects.ambient_occlusion,
+            reflections: settings.effects.screen_reflections,
         }
     } else {
         *last
@@ -945,7 +970,9 @@ fn cameras(
     if !changed && !custom {
         return;
     }
-    for (entity, camera, marked, msaa, fxaa, taa, filtering, occlusion, owned, has) in &cameras {
+    for (entity, camera, marked, msaa, fxaa, taa, filtering, occlusion, mirrors, owned, has) in
+        &cameras
+    {
         if !config.all_cameras && marked.is_none() {
             continue;
         }
@@ -1002,19 +1029,43 @@ fn cameras(
             (None, None) => {}
         }
 
+        match (now.reflections, mirrors) {
+            (true, false) => {
+                camera.try_insert(ScreenSpaceReflections {
+                    // bevy leaves the smoothest surfaces to the probes, here they mirror most
+                    min_perceptual_roughness: 0.0..0.0,
+                    ..default()
+                });
+            }
+            (false, true) => {
+                camera.try_remove::<ScreenSpaceReflections>();
+            }
+            _ => {}
+        }
+
         // the effects bring their prepasses, a prepass the game added stays
         let before = owned.copied().unwrap_or_default();
         let needs = GraphicsPrepasses {
-            depth: wants_taa || quality.is_some(),
+            depth: wants_taa || quality.is_some() || now.reflections,
             normal: quality.is_some(),
             motion: wants_taa,
+            deferred: now.reflections,
         };
-        let (depth, normal, motion) = has;
+        let (depth, normal, motion, deferred) = has;
         let after = GraphicsPrepasses {
             depth: needs.depth && (before.depth || !depth),
             normal: needs.normal && (before.normal || !normal),
             motion: needs.motion && (before.motion || !motion),
+            deferred: needs.deferred && (before.deferred || !deferred),
         };
+        // reflections ask for these themselves, they are put on here first
+        // so that they are known as the options'
+        if after.depth && !depth {
+            camera.try_insert(DepthPrepass);
+        }
+        if after.deferred && !deferred {
+            camera.try_insert(DeferredPrepass);
+        }
         if before.depth && !after.depth {
             camera.try_remove::<DepthPrepass>();
         }
@@ -1024,12 +1075,128 @@ fn cameras(
         if before.motion && !after.motion {
             camera.try_remove::<MotionVectorPrepass>();
         }
+        if before.deferred && !after.deferred {
+            camera.try_remove::<DeferredPrepass>();
+        }
         if after == GraphicsPrepasses::default() {
             if owned.is_some() {
                 camera.try_remove::<GraphicsPrepasses>();
             }
         } else if after != before {
             camera.try_insert(after);
+        }
+    }
+}
+
+/// Whether the scene is drawn deferred, for screen reflections. That holds
+/// for the whole app, a material is prepared for one way of drawing.
+fn wants_deferred(settings: &GraphicsSettings, config: &GraphicsConfig) -> bool {
+    config.cameras && settings.clone().clamped().effects.screen_reflections
+}
+
+/// Switches how opaque materials draw and has every material prepared anew.
+fn deferred(
+    settings: Res<GraphicsSettings>,
+    config: Res<GraphicsConfig>,
+    mut last: Local<bool>,
+    mut method: Option<ResMut<DefaultOpaqueRendererMethod>>,
+    mut materials: MaterialsToPrepare,
+) {
+    if !settings.is_changed() && !config.is_changed() {
+        return;
+    }
+    let now = wants_deferred(&settings, &config);
+    if now == *last {
+        return;
+    }
+    *last = now;
+    let Some(method) = &mut method else {
+        return;
+    };
+    if now {
+        method.set_to_deferred();
+    } else {
+        method.set_to_forward();
+    }
+    materials.touch();
+}
+
+/// Every kind of material whose opaque ones can draw deferred.
+#[derive(bevy::ecs::system::SystemParam)]
+struct MaterialsToPrepare<'w> {
+    standard: Option<ResMut<'w, Assets<StandardMaterial>>>,
+    terrain: Option<ResMut<'w, Assets<crate::terrain::MgeTerrainMaterial>>>,
+    shader: Option<ResMut<'w, Assets<crate::shader_material::MgeShaderMaterial>>>,
+    wind: Option<ResMut<'w, Assets<crate::wind::WindMaterial>>>,
+}
+
+impl MaterialsToPrepare<'_> {
+    /// Marks every material changed, which prepares it again.
+    fn touch(&mut self) {
+        fn all<A: Asset>(assets: &mut Option<ResMut<Assets<A>>>) {
+            if let Some(assets) = assets {
+                for _ in assets.iter_mut() {}
+            }
+        }
+        all(&mut self.standard);
+        all(&mut self.terrain);
+        all(&mut self.shader);
+        all(&mut self.wind);
+    }
+}
+
+/// Deferred materials are only drawn by cameras with the deferred prepass,
+/// those the options leave alone get it here while the scene draws deferred.
+#[derive(Component, Debug, Clone, Copy)]
+struct DeferredForAll {
+    depth: bool,
+}
+
+type OtherCameras<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        Has<NoGraphicsSettings>,
+        Has<GraphicsCamera>,
+        Has<DeferredPrepass>,
+        Has<DepthPrepass>,
+        Option<&'static DeferredForAll>,
+    ),
+    With<Camera3d>,
+>;
+
+fn other_cameras(
+    settings: Res<GraphicsSettings>,
+    config: Res<GraphicsConfig>,
+    added: Query<(), Added<Camera3d>>,
+    cameras: OtherCameras,
+    mut commands: Commands,
+) {
+    if !settings.is_changed() && !config.is_changed() && added.is_empty() {
+        return;
+    }
+    let deferred = wants_deferred(&settings, &config);
+    for (entity, unset, marked, has_deferred, has_depth, ours) in &cameras {
+        let handled = !unset && (config.all_cameras || marked);
+        let wanted = deferred && !handled;
+        let Ok(mut camera) = commands.get_entity(entity) else {
+            continue;
+        };
+        match (wanted, ours) {
+            (true, None) if !has_deferred => {
+                camera.try_insert((DeferredPrepass, DeferredForAll { depth: !has_depth }));
+                if !has_depth {
+                    camera.try_insert(DepthPrepass);
+                }
+            }
+            (false, Some(ours)) => {
+                camera.try_remove::<(DeferredPrepass, DeferredForAll)>();
+                if ours.depth {
+                    camera.try_remove::<DepthPrepass>();
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -1283,6 +1450,49 @@ mod tests {
         assert!(world.get::<DirectionalLight>(light).unwrap().shadow_maps_enabled);
         // a light that never cast shadows does not start to
         assert!(!world.get::<DirectionalLight>(unlit).unwrap().shadow_maps_enabled);
+    }
+
+    #[test]
+    fn screen_reflections_draw_every_camera_deferred() {
+        let mut settings = GraphicsSettings {
+            anti_aliasing: AntiAliasing::Taa,
+            ..default()
+        };
+        settings.effects.screen_reflections = true;
+        let mut app = app(settings, GraphicsConfig::default());
+        app.init_resource::<DefaultOpaqueRendererMethod>();
+        let world = app.world_mut();
+        let camera = world.spawn(Camera3d::default()).id();
+        let own = world.spawn((Camera3d::default(), NoGraphicsSettings)).id();
+        app.update();
+        app.update();
+        let world = app.world();
+        assert!(world.get::<ScreenSpaceReflections>(camera).is_some());
+        assert!(world.get::<DeferredPrepass>(camera).is_some());
+        // deferred materials are drawn by no camera without the pass
+        assert!(world.get::<DeferredPrepass>(own).is_some());
+        assert!(world.get::<ScreenSpaceReflections>(own).is_none());
+        assert_eq!(
+            format!("{:?}", world.resource::<DefaultOpaqueRendererMethod>()),
+            format!("{:?}", DefaultOpaqueRendererMethod::deferred())
+        );
+
+        // msaa cannot go deferred, everything goes back to forward
+        app.world_mut()
+            .resource_mut::<GraphicsSettings>()
+            .anti_aliasing = AntiAliasing::Msaa4;
+        app.update();
+        app.update();
+        let world = app.world();
+        for camera in [camera, own] {
+            assert!(world.get::<ScreenSpaceReflections>(camera).is_none());
+            assert!(world.get::<DeferredPrepass>(camera).is_none());
+            assert!(world.get::<DepthPrepass>(camera).is_none());
+        }
+        assert_eq!(
+            format!("{:?}", world.resource::<DefaultOpaqueRendererMethod>()),
+            format!("{:?}", DefaultOpaqueRendererMethod::forward())
+        );
     }
 
     #[test]

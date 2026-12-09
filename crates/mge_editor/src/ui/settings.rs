@@ -585,6 +585,14 @@ const ENTRIES: &[Entry] = &[
     ),
     graphics!(
         "Effects",
+        effects.screen_reflections,
+        "Screen reflections",
+        "Smooth surfaces mirror what is on screen. Draws the scene deferred, so it turns multisampling off.",
+        "ssr screen space reflections mirror deferred water floor",
+        |ui, s| toggle(ui, &mut s.graphics.effects.screen_reflections)
+    ),
+    graphics!(
+        "Effects",
         effects.fog,
         "Fog",
         "Fog and haze of the sky.",

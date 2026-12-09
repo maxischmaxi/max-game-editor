@@ -177,12 +177,13 @@ impl MaterialExtension for MgeShaderExt {
         let Some(fragment) = descriptor.fragment.as_mut() else {
             return Ok(());
         };
-        // prepass and shadow passes keep the standard shaders
-        let prepass = fragment
-            .shader_defs
-            .iter()
-            .any(|def| matches!(def, ShaderDefVal::Bool(name, _) if name == "PREPASS_PIPELINE"));
-        if prepass {
+        // depth, normal and shadow passes keep the standard shaders, the
+        // deferred pass needs the material's own to fill the gbuffer
+        let has = |wanted: &str| {
+            (fragment.shader_defs.iter())
+                .any(|def| matches!(def, ShaderDefVal::Bool(name, _) if name == wanted))
+        };
+        if has("PREPASS_PIPELINE") && !has("DEFERRED_PREPASS") {
             return Ok(());
         }
         if let Ok(shaders) = SHADERS.read()
