@@ -45,6 +45,9 @@ const TOLERANCE: f32 = 0.02;
 const TRAIL: usize = 256;
 /// How far from its body a client may say it shoots from.
 const ARM: f32 = 4.0;
+/// Seconds a client may say it saw the others ago: enough for a slow
+/// connection, further back it could choose a moment that suits it.
+const LOOK_BACK: f32 = 1.0;
 
 /// Makes the server step this character from what its owner sends, and the
 /// owner predict it. Without a [`NetOwner`], or owned by the host, it is
@@ -211,7 +214,10 @@ fn step_among(
             return;
         };
         if let Some(by) = apart(me, at, other, *there) {
-            sim.shove(entity, by, ignore);
+            // never further than both run in a step: who is deep inside the
+            // other comes out over a few steps and gains no speed by it
+            let most = (me.sprint_speed + other.sprint_speed) * dt;
+            sim.shove(entity, by.clamp_length_max(most), ignore);
         }
     }
 }
@@ -340,6 +346,7 @@ fn drive(
     time: Res<Time>,
     server: Res<NetServer>,
     tick: Res<NetTick>,
+    config: Res<NetConfig>,
     past: Res<Past>,
     mut sim: CharacterSim,
     mut characters: Query<Driven, With<NetCharacter>>,
@@ -354,6 +361,7 @@ fn drive(
         .collect();
     let colliders: Vec<Entity> = bodies.iter().map(|(_, collider, _)| *collider).collect();
     let now = tick.0 as f32;
+    let oldest = now - LOOK_BACK / config.step();
     for (entity, owner, mut inbox, mut sync, mut walk, mut weapon, mut rewind, controller) in
         &mut characters
     {
@@ -401,7 +409,7 @@ fn drive(
                 inbox.applied = number;
                 stepped = true;
                 let intent = input.walk();
-                let around = others(view.min(now), &sim);
+                let around = others(view.clamp(oldest, now), &sim);
                 step_among(
                     &mut sim, entity, &me, intent, dt, false, &colliders, &around,
                 );
@@ -469,7 +477,7 @@ fn drive(
         let Ok((.., mut rewind, _)) = characters.get_mut(shooter) else {
             continue;
         };
-        let view = view.min(now);
+        let view = view.clamp(oldest, now);
         for (target, place) in &places {
             if *target == shooter {
                 continue;

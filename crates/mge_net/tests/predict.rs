@@ -308,3 +308,64 @@ fn players_bump_into_each_other_without_being_put_right() {
         assert_eq!(stats.corrections, 0, "{stats:?}");
     }
 }
+
+#[test]
+fn a_client_cannot_choose_when_it_saw_the_others() {
+    let mut server = server();
+    let mut one = client(&mut server, 1, 100);
+    let a = character(&mut server, Some(1), Vec3::new(-3.0, 0.0, 0.0));
+    let b = character(&mut server, None, Vec3::ZERO);
+    run(&mut server, &mut [&mut one], 60);
+    // the other was far away a while ago: a cheat says it saw it then
+    let mut to = place(&server, b);
+    to.z = 20.0;
+    CharacterController::teleport(&mut server.world_mut().commands(), b, to);
+    server.world_mut().flush();
+    run(&mut server, &mut [&mut one], 30);
+    let tick = |app: &App| app.world().resource::<NetTick>().0 as f32;
+    let away = tick(&server);
+    run(&mut server, &mut [&mut one], 150);
+    to.z = 0.0;
+    CharacterController::teleport(&mut server.world_mut().commands(), b, to);
+    server.world_mut().flush();
+    run(&mut server, &mut [&mut one], 30);
+    assert!(tick(&server) - away > 50.0, "{} ticks", tick(&server) - away);
+    one.add_systems(FixedFirst, move |mut view: ResMut<NetView>| {
+        view.shown = away;
+    });
+    let here = spawned(&one, 1);
+    walk(&mut one, here, Vec3::X);
+    let mut closest = f32::INFINITY;
+    for _ in 0..120 {
+        run(&mut server, &mut [&mut one], 1);
+        closest = closest.min(place(&server, a).distance(place(&server, b)));
+    }
+    let radius = CharacterControllerDef::default().radius;
+    assert!(closest > radius * 2.0 - 0.05, "it walked through: {closest}");
+}
+
+#[test]
+fn who_is_deep_inside_another_comes_out_no_faster_than_it_runs() {
+    let mut server = server();
+    let mut one = client(&mut server, 1, 100);
+    let a = character(&mut server, Some(1), Vec3::new(-3.0, 0.0, 0.0));
+    let b = character(&mut server, None, Vec3::new(3.0, 0.0, 0.0));
+    run(&mut server, &mut [&mut one], 60);
+    // put on top of each other, as an old view of a cheat would have it
+    let to = place(&server, a) + Vec3::X * 0.05;
+    CharacterController::teleport(&mut server.world_mut().commands(), b, to);
+    server.world_mut().flush();
+    let def = CharacterControllerDef::default();
+    let most = def.sprint_speed * 2.0 * TICK;
+    let mut last = place(&server, a);
+    let mut widest = 0.0_f32;
+    for _ in 0..60 {
+        run(&mut server, &mut [&mut one], 1);
+        let now = place(&server, a);
+        widest = widest.max(now.with_y(0.0).distance(last.with_y(0.0)));
+        last = now;
+    }
+    assert!(widest <= most + 1e-3, "a step of {widest}, at most {most}");
+    let apart = place(&server, a).distance(place(&server, b));
+    assert!(apart > def.radius * 2.0 - 0.05, "still inside: {apart}");
+}
