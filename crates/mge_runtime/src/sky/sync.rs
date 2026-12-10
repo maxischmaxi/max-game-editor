@@ -1,6 +1,6 @@
 //! Lights and ambient light following the sky.
 
-use bevy::{light::DirectionalLightTexture, prelude::*};
+use bevy::{light::DirectionalLightTexture, math::DVec3, prelude::*};
 use mge_format::{BodyLight, EntityId, MAX_SKY_BODIES, SkyBodyKind, SkyDef, SkyState};
 
 use super::clouds::{SHADOW_CELLS, SkyClouds};
@@ -149,10 +149,12 @@ impl CloudLight<'_> {
         let size = clouds.current.map_or(1.0, |def| def.shadow_size.max(1.0));
         let cell = f64::from(size) / f64::from(SHADOW_CELLS);
         // the drift seen from the light, wrapped by whole tiles
-        let wrap = |v: f64| (v * cell).rem_euclid(f64::from(size)) as f32;
-        let drift = Vec3::new(wrap(clouds.drift.x), 0.0, wrap(clouds.drift.y));
-        let local = rotation.inverse() * drift;
-        let local = Vec3::new(local.x.rem_euclid(size), local.y.rem_euclid(size), 0.0);
+        // the tile repeats along the axes of the light, not of the world: the
+        // drift turns into the light first and is wrapped there
+        let turn = rotation.inverse().as_dquat();
+        let local = turn * DVec3::new(clouds.drift.x * cell, 0.0, clouds.drift.y * cell);
+        let wrap = |v: f64| v.rem_euclid(f64::from(size)) as f32;
+        let local = Vec3::new(wrap(local.x), wrap(local.y), 0.0);
         Transform {
             translation: rotation * local,
             rotation,

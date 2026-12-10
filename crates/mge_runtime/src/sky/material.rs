@@ -127,9 +127,9 @@ impl SkyMotion {
         self.seconds = (self.seconds + step) % PHASE_WRAP;
         if let Some(clouds) = sky.clouds {
             let by = heading(clouds.direction) * f64::from(clouds.speed) * step / 60.0;
-            self.clouds = (self.clouds + by) % DRIFT_WRAP;
-            self.clouds_morph =
-                (self.clouds_morph + f64::from(clouds.morph) * CLOUD_MORPH * step) % PHASE_WRAP;
+            // never wrapped here, `set_clouds` hands the shader one period
+            self.clouds += by;
+            self.clouds_morph += f64::from(clouds.morph) * CLOUD_MORPH * step;
         }
         let night = &sky.night;
         let towards = heading(night.direction);
@@ -276,10 +276,8 @@ impl SkyUniform {
         );
         let color = linear_of(clouds.color);
         self.clouds_b = Vec4::new(color.red, color.green, color.blue, 0.0);
-        self.clouds_c = motion
-            .clouds
-            .as_vec2()
-            .extend(motion.clouds_morph as f32)
+        // the drift in the plane of the clouds, within a period of their noise
+        self.clouds_c = super::clouds::cloud_offset(&clouds, motion.clouds, motion.clouds_morph)
             .extend(clouds.direction);
         self.clouds_d = Vec4::new(
             clouds.darkness.clamp(0.0, 1.0),
@@ -556,7 +554,9 @@ mod tests {
         motion.clouds_morph = 0.5;
         let uniform = SkyUniform::new(&sky, &state, &motion);
         assert_eq!(uniform.clouds_a.w, 1.0);
-        assert_eq!(uniform.clouds_c, Vec4::new(1.0, 2.0, 0.5, 0.6));
+        let offset = crate::sky::clouds::cloud_offset(&CloudsDef::default(), motion.clouds, 0.5);
+        assert_eq!(uniform.clouds_c, offset.extend(0.6));
+        assert_eq!(uniform.clouds_c.z, 0.5);
         assert_eq!(uniform.clouds_d, Vec4::new(0.0, 0.0, 0.5, 1.0));
     }
 

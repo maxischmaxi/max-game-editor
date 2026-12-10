@@ -280,6 +280,30 @@ fn fill(value: &mut Value, ids: &[Value]) -> Result<(), OpError> {
     }
 }
 
+/// Ops that may take time, they do not run in a batch.
+const WAITS: &[&str] = &[
+    "save",
+    "asset_import",
+    "asset_reimport",
+    "game_build",
+    "game_refresh_schema",
+    "game_run",
+    "game_stop",
+    "job_wait",
+    "export",
+    "export_mod",
+    "nav_bake",
+    "light_rebake",
+    "light_volume_fit",
+    "release_build",
+    "anim_retarget",
+    "screenshot",
+    "camera_focus",
+    "collider_generate",
+    "lod_generate",
+    "impostor_bake",
+];
+
 fn batch(ctx: &mut Ctx, args: Value) -> OpResult {
     let args: Batch = parse(args)?;
     if ctx.batch {
@@ -295,9 +319,15 @@ fn batch(ctx: &mut Ctx, args: Value) -> OpResult {
     let mut lines = Vec::new();
     let mut failed = None;
     for (index, mut call) in args.ops.into_iter().enumerate() {
-        let outcome = match fill(&mut call.args, &ids) {
-            Ok(()) => start(ctx, &call.op, call.args),
-            Err(error) => Outcome::Done(Err(error)),
+        // refused before it runs: a waiting op starts its work at once, a bake
+        // or a file written would stay even though the batch fails
+        let outcome = if WAITS.contains(&call.op.as_str()) {
+            Outcome::Pending(Box::new(|_| None))
+        } else {
+            match fill(&mut call.args, &ids) {
+                Ok(()) => start(ctx, &call.op, call.args),
+                Err(error) => Outcome::Done(Err(error)),
+            }
         };
         let result = match outcome {
             Outcome::Done(result) => result,
@@ -319,12 +349,9 @@ fn batch(ctx: &mut Ctx, args: Value) -> OpResult {
         }
     }
     ctx.batch = false;
-    let recorded = ctx.editor.end_group();
     if let Some((index, op, error)) = failed {
-        if recorded {
-            // nothing of a failed batch stays, not as a step to redo either
-            ctx.editor.drop_step();
-        }
+        // nothing of a failed batch stays, not as a step to redo either
+        ctx.editor.drop_group();
         return Err(OpError {
             code: error.code,
             message: format!(
@@ -333,6 +360,7 @@ fn batch(ctx: &mut Ctx, args: Value) -> OpResult {
             ),
         });
     }
+    ctx.editor.end_group();
     Ok(Reply::said(
         super::capped(lines.join("\n")),
         json!({"results": results}),
@@ -443,6 +471,64 @@ mod tests {
         assert!(editor.entity(EntityId(ids[0])).is_none());
         assert!(run(&mut editor, "history_go", json!({"stamp": 1})).is_err());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_failed_batch_over_two_maps_leaves_both_as_they_were() {
+        let (mut editor, root) = editor("failed_batch_maps");
+        run(&mut editor, "entity_create", json!({"name": "kept"})).unwrap();
+        let first = editor.map().name.clone();
+        run(&mut editor, "map_create", json!({"name": "second"})).unwrap();
+        run(&mut editor, "entity_create", json!({"doc": "map:second", "name": "kept too"})).unwrap();
+        let before: Vec<_> = editor.project.maps.iter().map(|map| map.def.clone()).collect();
+        let error = run(
+            &mut editor,
+            "batch",
+            json!({"ops": [
+                {"op": "entity_create", "args": {"doc": format!("map:{first}"), "name": "a"}},
+                {"op": "entity_create", "args": {"doc": "map:second", "name": "b"}},
+                {"op": "entity_delete", "args": {"ids": [424242]}},
+            ]}),
+        );
+        assert!(error.is_err());
+        let after: Vec<_> = editor.project.maps.iter().map(|map| map.def.clone()).collect();
+        assert_eq!(after, before);
+        for map in &editor.project.maps {
+            assert!(map.history.can_undo(), "{} lost its own step", map.name);
+            assert!(!map.history.can_redo());
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_failed_batch_takes_its_material_edits_back() {
+        let (mut editor, root) = editor("failed_batch_material");
+        let at = editor.project.add_material(Default::default()).unwrap();
+        let name = editor.project.materials[at].name.clone();
+        let before = editor.project.materials[at].def.clone();
+        let mut changed = before.clone();
+        changed.base_mut().perceptual_roughness = 0.123;
+        let patch = serde_json::to_value(&changed).unwrap();
+        let error = run(
+            &mut editor,
+            "batch",
+            json!({"ops": [
+                {"op": "doc_update", "args": {"kind": "material", "name": name, "patch": patch}},
+                {"op": "entity_delete", "args": {"ids": [424242]}},
+            ]}),
+        );
+        assert!(error.is_err());
+        assert_eq!(editor.project.materials[at].def, before);
+        assert!(editor.project_history.undo_stamp().is_none());
+        assert!(editor.project_history.redo_stamp().is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn every_waiting_op_is_known() {
+        for name in WAITS {
+            assert!(super::super::find(name).is_some(), "{name}");
+        }
     }
 
     #[test]

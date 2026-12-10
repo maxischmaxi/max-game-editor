@@ -719,6 +719,24 @@ impl ProjectHistory {
         self.redo.clear();
     }
 
+    /// How many steps there are; with `seal` a mark `drop_after` goes back to.
+    pub fn mark(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// The next edit is a step of its own, it never grows the one before.
+    pub fn seal(&mut self) {
+        self.last_push = None;
+    }
+
+    /// Takes the steps after `mark` away for good, newest first, without
+    /// putting them on the redo side.
+    pub fn drop_after(&mut self, mark: usize) -> Vec<ProjectEdit> {
+        let at = mark.min(self.undo.len());
+        self.last_push = None;
+        self.undo.drain(at..).rev().map(|step| step.1).collect()
+    }
+
     pub fn undo_stamp(&self) -> Option<u64> {
         self.undo.last().map(|step| step.0)
     }

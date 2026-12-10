@@ -140,10 +140,10 @@ pub const OPS: &[OpSpec] = &[
         description: "Takes the pictures of the reflection probes and the light of the light volumes of the open \
                       map in anew, after what is around them changed, and waits until all are done. They do this \
                       by themselves when they are moved or changed, the time of day changes or a model is \
-                      placed near them; walls and floors edited by hand need this. Fails after 10 minutes, as \
-                      in an editor that draws nothing.",
+                      placed near them; walls and floors edited by hand need this. Needs an editor with a \
+                      window, which draws them. Fails after 10 minutes.",
         input_schema: || object(json!({}), &[]),
-        live_only: false,
+        live_only: true,
         read_only: false,
         destructive: false,
         run: light_rebake,
@@ -156,9 +156,10 @@ pub const OPS: &[OpSpec] = &[
         description: "Casts rays from the middle of the light volume of an entity of the open map along its \
                       axes and makes the volume fill the room between the walls they hit, moving the entity to \
                       the middle of it. Sides where no wall is within 100 m are left 4 m open. Put the entity \
-                      inside the room first. One step of undo.",
+                      inside the room first. Needs an editor with a window, whose view casts the rays. One \
+                      step of undo.",
         input_schema: || object(json!({"id": {"type": "integer", "description": "The entity with the light volume."}}), &["id"]),
-        live_only: false,
+        live_only: true,
         read_only: false,
         destructive: false,
         run: light_volume_fit,
@@ -509,11 +510,9 @@ fn light_rebake(ctx: &mut Ctx, args: Value) -> Outcome {
     Outcome::Pending(Box::new(move |ctx| {
         let editor = &mut *ctx.editor;
         // the request is taken up by the preview once a frame
-        if editor.rebake_requested {
-            return None;
-        }
-        if editor.light_baking > 0 {
+        if editor.rebake_requested || editor.light_baking > 0 {
             return (begun.elapsed() > Duration::from_secs(600)).then(|| {
+                editor.rebake_requested = false;
                 Err(OpError::failed(format!(
                     "{} probes and volumes did not take their light in within 10 minutes",
                     editor.light_baking
@@ -692,7 +691,7 @@ mod tests {
         let mut ctx = Ctx {
             editor: &mut editor,
             world: &mut world,
-            mode: super::super::Mode::Headless,
+            mode: super::super::Mode::Live,
             batch: false,
         };
         let Outcome::Done(Err(error)) = super::super::start(&mut ctx, "light_volume_fit", json!({"id": plain.0}))
@@ -720,9 +719,15 @@ mod tests {
         let mut ctx = Ctx {
             editor: &mut editor,
             world: &mut world,
-            mode: super::super::Mode::Headless,
+            mode: super::super::Mode::Live,
             batch: false,
         };
+        ctx.mode = super::super::Mode::Headless;
+        let Outcome::Done(Err(error)) = super::super::start(&mut ctx, "light_rebake", json!({})) else {
+            panic!("without a window nothing takes the light in");
+        };
+        assert_eq!(error.code, OpError::LIVE_ONLY);
+        ctx.mode = super::super::Mode::Live;
         let Outcome::Pending(mut poll) = super::super::start(&mut ctx, "light_rebake", json!({}))
         else {
             panic!("retaking the light answers once it is done");

@@ -51,7 +51,9 @@ struct Sky {
     clouds_a: vec4<f32>,
     // rgb color
     clouds_b: vec4<f32>,
-    // xy drift, z phase of the changing shapes
+    // xy drift in the plane of the noise and z phase of the changing shapes,
+    // both within the 256 cells after which the cloud noise repeats; w wind
+    // direction
     clouds_c: vec4<f32>,
     // darkness, stretch, detail, 1 when the sky draws them itself
     clouds_d: vec4<f32>,
@@ -636,8 +638,42 @@ fn cloud_plane(at: vec2<f32>) -> vec2<f32> {
     return vec2(along, across);
 }
 
+// noise3 whose lattice repeats every CLOUD_PERIOD cells along each axis, as
+// `noise3` in clouds.rs: the drift comes within one period and never jumps
+const CLOUD_MASK: u32 = 255u;
+
+fn cloud_noise(p: vec3<f32>) -> f32 {
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let q = vec3<u32>(vec3<i32>(floor(p)));
+    let x0 = q.x & CLOUD_MASK;
+    let x1 = (q.x + 1u) & CLOUD_MASK;
+    let y0 = q.y & CLOUD_MASK;
+    let y1 = (q.y + 1u) & CLOUD_MASK;
+    let z0 = pcg(q.z & CLOUD_MASK);
+    let z1 = pcg((q.z + 1u) & CLOUD_MASK);
+    let a = pcg(y0 + z0);
+    let b = pcg(y1 + z0);
+    let c = pcg(y0 + z1);
+    let d = pcg(y1 + z1);
+    return mix(
+        mix(
+            mix(unit(pcg(x0 + a)), unit(pcg(x1 + a)), u.x),
+            mix(unit(pcg(x0 + b)), unit(pcg(x1 + b)), u.x),
+            u.y,
+        ),
+        mix(
+            mix(unit(pcg(x0 + c)), unit(pcg(x1 + c)), u.x),
+            mix(unit(pcg(x0 + d)), unit(pcg(x1 + d)), u.x),
+            u.y,
+        ),
+        u.z,
+    );
+}
+
 // fbm whose small octaves weigh as much as the detail wants, scaled to
-// reach what plain fbm reaches
+// reach what plain fbm reaches. The octaves double exactly, each repeats
+// where the first does.
 fn cloud_fbm(p: vec3<f32>, octaves: i32) -> f32 {
     let gain = mix(0.3, 0.7, clamp(sky.clouds_d.z, 0.0, 1.0));
     var sum = 0.0;
@@ -647,10 +683,10 @@ fn cloud_fbm(p: vec3<f32>, octaves: i32) -> f32 {
     var reference = 0.5;
     var at = p;
     for (var i = 0; i < octaves; i++) {
-        sum += noise3(at) * weight;
+        sum += cloud_noise(at) * weight;
         total += weight;
         plain += reference;
-        at = at * 2.03 + vec3(17.1, 5.3, 11.7);
+        at = at * 2.0 + vec3(17.1, 5.3, 11.7);
         weight *= gain;
         reference *= 0.5;
     }
@@ -666,7 +702,8 @@ fn clouds(ray: vec3<f32>, night: f32) -> Clouds {
         return Clouds(vec3(0.0), 0.0);
     }
     let scale = max(sky.clouds_a.z, 0.05);
-    let at = cloud_plane(ray.xz / (ray.y + 0.12) * 0.7 * scale - sky.clouds_c.xy);
+    // clouds_c.xy is the drift already in the plane, wrapped by the period
+    let at = cloud_plane(ray.xz / (ray.y + 0.12) * 0.7 * scale) - sky.clouds_c.xy;
     let morph = sky.clouds_c.z;
     let shape = cloud_fbm(vec3(at, morph), 5);
     let need = 1.0 - clamp(sky.clouds_a.x, 0.0, 1.0);

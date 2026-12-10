@@ -231,6 +231,11 @@ impl Sent {
                 bytes: value.clone(),
             });
         }
+        // the count goes out as 16 bits: a state too big for that many parts
+        // goes in bigger parts instead of a count that wrapped around
+        if parts.len() > usize::from(u16::MAX) {
+            return self.parts(size.saturating_mul(2), wanted);
+        }
         let count = parts.len() as u16;
         (parts.into_iter().enumerate())
             .map(|(part, values)| State {

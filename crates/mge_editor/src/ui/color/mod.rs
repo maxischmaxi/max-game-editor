@@ -322,7 +322,7 @@ fn hex_field(ui: &mut egui::Ui, id: Id, size: Vec2, color: &mut Rgba, kind: Kind
         let (base, _) = convert::split_hdr(rgb_of(*color));
         convert::hex([base[0], base[1], base[2], color.0[3]], kind.alpha)
     };
-    let mut text = ui.data(|data| data.get_temp::<String>(id)).unwrap_or(shown);
+    let mut text = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_else(|| shown.clone());
     let response = ui.add_sized(
         size,
         egui::TextEdit::singleline(&mut text)
@@ -341,13 +341,15 @@ fn hex_field(ui: &mut egui::Ui, id: Id, size: Vec2, color: &mut Rgba, kind: Kind
                 StrokeKind::Inside,
             );
         }
-        ui.data_mut(|data| data.insert_temp(id, text));
+        ui.data_mut(|data| data.insert_temp(id, text.clone()));
     } else {
         ui.data_mut(|data| data.remove::<String>(id));
     }
     let cancelled = ui.input(|input| input.key_pressed(Key::Escape));
+    // text left as it was shown keeps the color, which may be finer than hex
     if response.lost_focus()
         && !cancelled
+        && text != shown
         && let Some(parsed) = parsed
     {
         let old = *color;

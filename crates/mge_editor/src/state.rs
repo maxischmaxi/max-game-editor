@@ -181,6 +181,12 @@ pub struct Editor {
     pub project_history: ProjectHistory,
     /// Edits that become one step, with the document they belong to.
     group: Option<((Option<usize>, usize), Vec<Edit>)>,
+    /// Documents that got a step from a group since `begin_group`, a group
+    /// that went into another document makes a step there.
+    grouped: Vec<(Option<usize>, usize)>,
+    /// Steps of the project history before `begin_group`, a failed group
+    /// takes back what came after.
+    project_mark: usize,
     /// Material shown in the inspector instead of the selected entity.
     pub selected_material: Option<usize>,
     /// Name of the sound cue the inspector shows.
@@ -627,6 +633,8 @@ impl Editor {
             conversion: None,
             export_requested: false,
             group: None,
+            grouped: Vec::new(),
+            project_mark: 0,
             messages_gone: 0,
             show_game_settings: false,
             show_output: false,
@@ -1236,6 +1244,10 @@ impl Editor {
     pub fn begin_group(&mut self) {
         if self.group.is_none() {
             self.group = Some(((self.active_prefab, self.active_map), Vec::new()));
+            self.grouped.clear();
+            // a material edit of the group never grows a step from before it
+            self.project_history.seal();
+            self.project_mark = self.project_history.mark();
         }
     }
 
@@ -1257,6 +1269,9 @@ impl Editor {
         let Some(doc) = doc else {
             return;
         };
+        if !edits.is_empty() {
+            self.grouped.push((prefab, map));
+        }
         match edits.len() {
             0 => {}
             1 => doc.history.push(edits.remove(0), false),
@@ -1265,11 +1280,29 @@ impl Editor {
         doc.history.seal();
     }
 
-    /// Takes back the newest step of the open document for good.
-    pub fn drop_step(&mut self) {
-        if self.undo_scene() {
-            self.map_mut().history.clear_redo();
+    /// Takes back for good the steps the group since `begin_group` left, in
+    /// every document it went into, whichever is open now.
+    pub fn drop_group(&mut self) {
+        self.close_group();
+        let open = (self.active_prefab, self.active_map);
+        for (prefab, map) in std::mem::take(&mut self.grouped).into_iter().rev() {
+            // the open document is what `request` and `map_mut` look at
+            (self.active_prefab, self.active_map) = (prefab, map);
+            let doc = self.map_mut();
+            let Some(edit) = doc.history.undo(&mut doc.def, &mut doc.field).cloned() else {
+                continue;
+            };
+            doc.history.clear_redo();
+            if (prefab, map) == open {
+                self.request(&edit);
+            }
         }
+        (self.active_prefab, self.active_map) = open;
+        // materials and the default map the group changed get their old state
+        for edit in self.project_history.drop_after(self.project_mark) {
+            self.put_project(&edit, false);
+        }
+        self.drop_stale_selection();
     }
 
     /// The next edit is a step of its own, it never grows the one before.

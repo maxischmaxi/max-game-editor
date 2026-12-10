@@ -71,11 +71,18 @@ fn two_bones(joints: &[Vec3], target: Vec3, bend: Vec3, solved: &mut Vec<Vec3>) 
     let wanted = target - top;
     let along = wanted.try_normalize().unwrap_or(Vec3::Y);
     let least = (upper - lower).abs();
-    let distance = wanted.length().clamp(least + reach * 1e-4, reach * 0.9999);
+    if reach <= f32::EPSILON {
+        // bones without length stay where they are
+        solved.extend_from_slice(&joints[..3]);
+        return;
+    }
+    // a bone much shorter than the other leaves no room between the limits
+    let low = least + reach * 1e-4;
+    let distance = wanted.length().clamp(low.min(reach * 0.9999), reach * 0.9999);
     let side = (bend - along * bend.dot(along))
         .try_normalize()
         .unwrap_or_else(|| beside(along));
-    let near = ((upper * upper + distance * distance - lower * lower) / (2.0 * upper * distance))
+    let near = ((upper * upper + distance * distance - lower * lower) / (2.0 * upper * distance).max(f32::EPSILON))
         .clamp(-1.0, 1.0);
     let middle = top + (along * near + side * (1.0 - near * near).sqrt()) * upper;
     solved.extend([top, middle, top + along * distance]);
@@ -268,6 +275,17 @@ pub fn look_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_bones_of_which_one_has_no_length_do_not_panic() {
+        let mut solved = Vec::new();
+        let joints = [Vec3::ZERO, Vec3::Y, Vec3::Y];
+        two_bones(&joints, Vec3::new(0.5, 0.5, 0.0), Vec3::Z, &mut solved);
+        assert!(solved.iter().all(|joint| joint.is_finite()), "{solved:?}");
+        solved.clear();
+        two_bones(&[Vec3::ZERO; 3], Vec3::X, Vec3::Z, &mut solved);
+        assert!(solved.iter().all(|joint| joint.is_finite()), "{solved:?}");
+    }
 
     /// A chain of bones one unit long each, pointing up, under a root that stays put.
     fn chain(bones: usize) -> (Vec<BoneTransform>, Vec<Option<usize>>) {

@@ -266,7 +266,9 @@ impl EffectCurve {
         } else if index + 1 == count {
             1.0
         } else {
-            t.clamp(self.keys[index - 1].0, self.keys[index + 1].0)
+            // keys out of order in a file leave no room between the neighbours
+            let (low, high) = (self.keys[index - 1].0, self.keys[index + 1].0);
+            if low <= high { t.clamp(low, high) } else { t.clamp(high, low) }
         };
         self.keys[index] = (t, value);
     }

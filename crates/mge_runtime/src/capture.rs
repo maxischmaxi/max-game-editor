@@ -97,6 +97,8 @@ pub(crate) struct Shot {
     cameras: Vec<Entity>,
     images: Vec<Handle<Image>>,
     read: Vec<Arc<Mutex<Option<Vec<u8>>>>>,
+    /// The read-backs still on their way, gone with the shot.
+    readers: Vec<Entity>,
     frames: u32,
     seconds: f32,
     reading: bool,
@@ -121,6 +123,7 @@ impl Shot {
             cameras: Vec::with_capacity(places.len() * 6),
             images: Vec::with_capacity(places.len() * 6),
             read: Vec::new(),
+            readers: Vec::new(),
             frames: 0,
             seconds: 0.0,
             reading: false,
@@ -156,14 +159,16 @@ impl Shot {
             self.reading = true;
             for (target, slot) in self.images.iter().zip(&self.read) {
                 let slot = slot.clone();
-                commands
+                let reader = commands
                     .spawn(ReadbackOnce::texture(target.clone()))
                     .observe(move |read: On<ReadbackComplete>, mut commands: Commands| {
                         if let Ok(mut slot) = slot.lock() {
                             *slot = Some(read.data.clone());
                         }
                         commands.entity(read.entity).try_despawn();
-                    });
+                    })
+                    .id();
+                self.readers.push(reader);
             }
         }
         self.reading && (self.read.iter()).all(|slot| slot.lock().is_ok_and(|slot| slot.is_some()))
@@ -190,7 +195,12 @@ impl Shot {
     }
 
     /// Takes the cameras and their pictures away.
+    /// A read-back still waiting goes too: its picture is gone, it would wait
+    /// for it forever. One that arrives after is dropped with its entity.
     pub(crate) fn stop(self, commands: &mut Commands, images: &mut Assets<Image>) {
+        for reader in self.readers {
+            commands.entity(reader).try_despawn();
+        }
         for camera in self.cameras {
             commands.entity(camera).try_despawn();
         }

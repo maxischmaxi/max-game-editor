@@ -4,13 +4,14 @@ use mge_format::{Interp, ScalarCurve, ScalarKey, TangentMode};
 pub fn eval(curve: &ScalarCurve, t: f32) -> Option<f32> {
     let keys = &curve.keys;
     let (first, last) = (keys.first()?, keys.last()?);
-    if t <= first.t {
+    // a time that is no number holds the first key
+    if t.is_nan() || t <= first.t {
         return Some(first.v);
     }
     if t >= last.t {
         return Some(last.v);
     }
-    let next = keys.partition_point(|key| key.t <= t);
+    let next = keys.partition_point(|key| key.t <= t).clamp(1, keys.len() - 1);
     Some(between(&keys[next - 1], &keys[next], t))
 }
 
@@ -98,6 +99,12 @@ mod tests {
         };
         update_tangents(&mut curve);
         curve
+    }
+
+    #[test]
+    fn a_time_that_is_no_number_holds_the_first_key() {
+        let curve = curve(&[(0.0, 1.0), (1.0, 2.0), (2.0, 3.0)]);
+        assert_eq!(eval(&curve, f32::NAN), Some(1.0));
     }
 
     #[test]

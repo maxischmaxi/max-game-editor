@@ -507,6 +507,10 @@ fn bake(
             if let Some((shot, _)) = bake.shot {
                 shot.stop(&mut commands, &mut images);
             }
+            // a volume that is still there waits for its light again
+            if let Ok((_, mut volume, _)) = volumes.get_mut(bake.volume) {
+                volume.bypass_change_detection().taking = false;
+            }
             if ours {
                 capture.taker = None;
             }

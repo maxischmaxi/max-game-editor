@@ -52,7 +52,9 @@ struct Sky {
     clouds_a: vec4<f32>,
     // rgb color
     clouds_b: vec4<f32>,
-    // xy drift, z phase of the changing shapes
+    // xy drift in the plane of the noise and z phase of the changing shapes,
+    // both within the 256 cells after which the cloud noise repeats; w wind
+    // direction
     clouds_c: vec4<f32>,
     // darkness, stretch, detail, 1 when the sky draws them itself
     clouds_d: vec4<f32>,

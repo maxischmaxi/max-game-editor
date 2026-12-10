@@ -22,8 +22,12 @@ use mge_format::{CloudPreset, CloudsDef};
 
 use super::{MapSky, SkyStatus};
 
-/// How far the drift runs before it wraps, in cloud tiles.
-const DRIFT_WRAP: f64 = 4096.0;
+/// Cells after which the noise of the clouds repeats along each axis, in
+/// `sky.wesl` as well. The drift and the change of shape are handed to the
+/// shader within one period: they never wrap where it shows, and the numbers
+/// stay small enough for f32 however long the game runs. A power of two, the
+/// lattice wraps by a mask.
+pub(crate) const CLOUD_PERIOD: u32 = 256;
 /// How fast the shape changes per unit of `morph` and second.
 const CLOUD_MORPH: f64 = 0.012;
 /// Texels of the shadow tile along each side.
@@ -82,7 +86,7 @@ impl SkyClouds {
     /// sky draws it.
     pub fn cover_at(&self, ray: Vec3) -> f32 {
         match &self.current {
-            Some(clouds) => sky_cover(clouds, self.drift.as_vec2(), self.morph as f32, ray),
+            Some(clouds) => sky_cover(clouds, cloud_offset(clouds, self.drift, self.morph), ray),
             None => 0.0,
         }
     }
@@ -214,8 +218,9 @@ pub(crate) fn update(
     if let Some(def) = current {
         let step = f64::from(step);
         let heading = DVec2::new(f64::from(def.direction.cos()), f64::from(def.direction.sin()));
-        let drift = (clouds.drift + heading * f64::from(def.speed) * step / 60.0) % DRIFT_WRAP;
-        let morph = (clouds.morph + f64::from(def.morph) * CLOUD_MORPH * step) % 1.0e6;
+        // f64 keeps the sums exact for centuries, they are never wrapped here
+        let drift = clouds.drift + heading * f64::from(def.speed) * step / 60.0;
+        let morph = clouds.morph + f64::from(def.morph) * CLOUD_MORPH * step;
         clouds.drift = drift;
         clouds.morph = morph;
     }
@@ -243,7 +248,8 @@ pub(crate) fn update(
             }
         }
         Some(def) => {
-            let morph = clouds.morph as f32;
+            // within one period, the noise repeats along it
+            let morph = clouds.morph.rem_euclid(f64::from(CLOUD_PERIOD)) as f32;
             let fresh = clouds.shadow_made.is_some_and(|(made, at)| {
                 shape_of(&made) == shape_of(&def) && (morph - at).abs() < SHADOW_MORPH_STEP
             });
@@ -321,16 +327,30 @@ pub fn ground_cover(def: &CloudsDef, at: Vec2, morph: f32) -> f32 {
     threshold(def, shape)
 }
 
+/// Where the noise of the sky's clouds stands after drifting by `drift` and
+/// changing shape by `morph`: the drift seen in the plane of the clouds and
+/// the morph, both within one period of the noise. As the noise repeats
+/// every period, this is the same as the unwrapped sums.
+pub fn cloud_offset(def: &CloudsDef, drift: DVec2, morph: f64) -> Vec3 {
+    let period = f64::from(CLOUD_PERIOD);
+    let stretch = f64::from(def.stretch.clamp(0.0, 1.0));
+    let (sin, cos) = f64::from(def.direction).sin_cos();
+    let along = drift.dot(DVec2::new(cos, sin)) * (1.0 - stretch * 0.85);
+    let across = drift.dot(DVec2::new(-sin, cos)) * (1.0 + stretch * 1.5);
+    let wrap = |v: f64| v.rem_euclid(period) as f32;
+    Vec3::new(wrap(along), wrap(across), wrap(morph))
+}
+
 /// How much cloud the sky shows along `ray`, the same as `clouds()` in
-/// `sky.wesl`.
-pub fn sky_cover(def: &CloudsDef, drift: Vec2, morph: f32, ray: Vec3) -> f32 {
+/// `sky.wesl`. `offset` comes from [`cloud_offset`].
+pub fn sky_cover(def: &CloudsDef, offset: Vec3, ray: Vec3) -> f32 {
     if ray.y <= 0.0 {
         return 0.0;
     }
     let ray = ray.normalize();
     let scale = def.scale.max(0.05);
-    let at = plane(def, Vec2::new(ray.x, ray.z) / (ray.y + 0.12) * 0.7 * scale - drift);
-    let shape = fbm(Vec3::new(at.x, at.y, morph), 5, def.detail, None);
+    let at = plane(def, Vec2::new(ray.x, ray.z) / (ray.y + 0.12) * 0.7 * scale) - offset.truncate();
+    let shape = fbm(at.extend(offset.z), 5, def.detail, None);
     let fade = smoothstep(0.0, 0.16, ray.y);
     threshold(def, shape) * fade
 }
@@ -365,22 +385,17 @@ fn unit(h: u32) -> f32 {
     (h >> 8) as f32 / 16_777_216.0
 }
 
-/// Value noise as in `sky.wesl`; with `period` the x and y lattice repeats.
-fn noise3(p: Vec3, period: Option<u32>) -> f32 {
+/// Value noise as `cloud_noise` in `sky.wesl`: the lattice repeats every
+/// `period` cells along x and y and every [`CLOUD_PERIOD`] along z.
+fn noise3(p: Vec3, period: u32) -> f32 {
     let f = p - p.floor();
     let u = f * f * (Vec3::splat(3.0) - 2.0 * f);
     let q = p.floor().as_ivec3();
-    let wrap = |v: i32, plus: i32| -> u32 {
-        let v = v + plus;
-        match period {
-            Some(period) => v.rem_euclid(period as i32) as u32,
-            None => v as u32,
-        }
-    };
-    let (x0, x1) = (wrap(q.x, 0), wrap(q.x, 1));
-    let (y0, y1) = (wrap(q.y, 0), wrap(q.y, 1));
-    let z0 = pcg(q.z as u32);
-    let z1 = pcg((q.z as u32).wrapping_add(1));
+    let wrap = |v: i32, plus: i32, period: u32| (v + plus).rem_euclid(period as i32) as u32;
+    let (x0, x1) = (wrap(q.x, 0, period), wrap(q.x, 1, period));
+    let (y0, y1) = (wrap(q.y, 0, period), wrap(q.y, 1, period));
+    let z0 = pcg(wrap(q.z, 0, CLOUD_PERIOD));
+    let z1 = pcg(wrap(q.z, 1, CLOUD_PERIOD));
     let a = pcg(y0.wrapping_add(z0));
     let b = pcg(y1.wrapping_add(z0));
     let c = pcg(y0.wrapping_add(z1));
@@ -402,23 +417,24 @@ fn noise3(p: Vec3, period: Option<u32>) -> f32 {
     )
 }
 
-fn fbm(p: Vec3, octaves: u32, detail: f32, period: Option<u32>) -> f32 {
+fn fbm(p: Vec3, octaves: u32, detail: f32, tile: Option<u32>) -> f32 {
     let gain = 0.3 + 0.4 * detail.clamp(0.0, 1.0);
     let (mut sum, mut total, mut plain) = (0.0, 0.0, 0.0);
     let (mut weight, mut reference) = (0.5, 0.5);
     let mut at = p;
-    let mut period = period;
+    // octaves double exactly, so each repeats where the first does
+    let mut period = tile.unwrap_or(CLOUD_PERIOD);
     for _ in 0..octaves {
         sum += noise3(at, period) * weight;
         total += weight;
         plain += reference;
-        match period.as_mut() {
-            // a tile that wraps doubles exactly and is not shifted along x, y
-            Some(period) => {
-                at = Vec3::new(at.x * 2.0, at.y * 2.0, at.z * 2.03 + 11.7);
-                *period *= 2;
+        match tile {
+            // a tile that wraps is not shifted along x, y, its lattice grows
+            Some(_) => {
+                at = Vec3::new(at.x * 2.0, at.y * 2.0, at.z * 2.0 + 11.7);
+                period *= 2;
             }
-            None => at = at * 2.03 + Vec3::new(17.1, 5.3, 11.7),
+            None => at = at * 2.0 + Vec3::new(17.1, 5.3, 11.7),
         }
         weight *= gain;
         reference *= 0.5;
@@ -432,6 +448,24 @@ mod tests {
     use mge_format::SkyDef;
 
     #[test]
+    fn the_clouds_repeat_after_a_period_and_never_jump() {
+        let def = CloudsDef::default();
+        let period = CLOUD_PERIOD as f32;
+        for (x, z) in [(0.3, 0.6), (-0.5, 0.2), (0.1, -0.7)] {
+            let ray = Vec3::new(x, 0.5, z).normalize();
+            let at = Vec3::new(17.3, 201.9, 4.2);
+            let here = sky_cover(&def, at, ray);
+            for shift in [Vec3::X, Vec3::Y, Vec3::Z] {
+                let there = sky_cover(&def, at + shift * period, ray);
+                assert!((here - there).abs() < 1e-3, "{shift}: {here} {there}");
+            }
+        }
+        // after 100 days of strong wind the offset is still small and exact
+        let far = cloud_offset(&def, DVec2::new(3.0e5, -2.0e5), 9.0e4);
+        assert!(far.abs().max_element() < period, "{far}");
+    }
+
+    #[test]
     fn the_cpu_noise_matches_the_hash_of_the_shader() {
         // pcg(0) as the shader computes it
         assert_eq!(pcg(0), {
@@ -439,7 +473,7 @@ mod tests {
             let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277_803_737);
             (word >> 22) ^ word
         });
-        let n = noise3(Vec3::new(1.5, 2.25, 0.5), None);
+        let n = noise3(Vec3::new(1.5, 2.25, 0.5), CLOUD_PERIOD);
         assert!((0.0..=1.0).contains(&n));
     }
 
@@ -455,13 +489,13 @@ mod tests {
             for i in 0..200 {
                 let angle = i as f32 * 0.37;
                 let ray = Vec3::new(angle.cos(), 0.5 + (i % 7) as f32 * 0.07, angle.sin());
-                sum += sky_cover(&def, Vec2::ZERO, 0.0, ray);
+                sum += sky_cover(&def, Vec3::ZERO, ray);
             }
             covered.push(sum);
         }
         assert!(covered[0] < covered[1] && covered[1] < covered[2], "{covered:?}");
         // nothing below the horizon
-        assert_eq!(sky_cover(&CloudsDef::default(), Vec2::ZERO, 0.0, Vec3::NEG_Y), 0.0);
+        assert_eq!(sky_cover(&CloudsDef::default(), Vec3::ZERO, Vec3::NEG_Y), 0.0);
     }
 
     #[test]
