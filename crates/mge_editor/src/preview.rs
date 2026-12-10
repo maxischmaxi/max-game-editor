@@ -95,6 +95,7 @@ pub fn plugin(app: &mut App) {
                 follow_filters,
                 drive_clock,
                 draw_markers,
+                rebake_light,
                 (draw_colliders, follow_bones).chain(),
                 draw_characters,
                 hold_offset_grip,
@@ -215,6 +216,29 @@ fn drive_clock(
 const REBUILD_PAUSE: Duration = Duration::from_millis(80);
 
 #[allow(clippy::too_many_arguments)]
+/// Takes the light of all probes and volumes in anew when asked, and counts
+/// those that are still at it.
+fn rebake_light(
+    mut editor: ResMut<Editor>,
+    mut probes: Query<&mut mge_runtime::ReflectionProbe>,
+    mut volumes: Query<&mut mge_runtime::LightVolume>,
+) {
+    if std::mem::take(&mut editor.rebake_requested) {
+        let count = probes.iter().len() + volumes.iter().len();
+        probes.iter_mut().for_each(|mut probe| probe.rebake());
+        volumes.iter_mut().for_each(|mut volume| volume.rebake());
+        editor.status = match count {
+            0 => "the map has no reflection probes or light volumes".to_owned(),
+            _ => format!("taking the light of {count} probes and volumes in anew"),
+        };
+    }
+    let baking = probes.iter().filter(|probe| probe.is_baking()).count()
+        + volumes.iter().filter(|volume| volume.is_baking()).count();
+    if editor.light_baking != baking {
+        editor.light_baking = baking;
+    }
+}
+
 fn sync_preview(
     mut commands: Commands,
     mut editor: ResMut<Editor>,
@@ -880,6 +904,8 @@ enum Mark {
     Decal,
     /// A reflection probe, with the sides of its box.
     Probe(Vec3),
+    /// A light volume, with the sides of its box and its points per axis.
+    Volume(Vec3, UVec3),
     /// A reverb zone, with the sides of its box and how far around it fades.
     Zone(Vec3, f32),
 }
@@ -904,6 +930,10 @@ fn mark_of(entity: &EntityDef) -> Option<(Mark, Color)> {
         ComponentDef::ReflectionProbe(probe) => {
             Some((Mark::Probe(probe.size), Color::srgb(0.6, 0.85, 0.95)))
         }
+        ComponentDef::LightVolume(volume) => Some((
+            Mark::Volume(volume.size, UVec3::from(volume.cells())),
+            Color::srgb(1.0, 0.8, 0.45),
+        )),
         ComponentDef::ReverbZone(zone) => {
             Some((Mark::Zone(zone.size, zone.fade), Color::srgb(0.45, 0.9, 0.6)))
         }
@@ -937,6 +967,7 @@ fn draw_markers(
     editor: Res<Editor>,
     index: Res<LiveIndex>,
     transforms: Query<&GlobalTransform>,
+    volumes: Query<&mge_runtime::LightVolume>,
     window: Single<&Window, With<PrimaryWindow>>,
     camera: Single<(&Camera, &GlobalTransform), With<ViewportCamera>>,
     mut labels: ResMut<MarkerLabels>,
@@ -1037,6 +1068,31 @@ fn draw_markers(
             if editor.selection == Some(entity.id) {
                 let pose = Isometry3d::new(position, transform.rotation());
                 gizmos.primitive_3d(&Cuboid::from_size(size.max(Vec3::splat(0.01))), pose, accent);
+            }
+        } else if let Mark::Volume(size, cells) = mark {
+            gizmos.sphere(Isometry3d::from_translation(position), 0.15, color);
+            // the box and its points are drawn when it is the one worked on
+            if editor.selection == Some(entity.id) {
+                let rotation = transform.rotation();
+                let size = size.max(Vec3::splat(0.01));
+                let pose = Isometry3d::new(position, rotation);
+                gizmos.primitive_3d(&Cuboid::from_size(size), pose, accent);
+                let live = index.0.get(&entity.id).and_then(|e| volumes.get(*e).ok());
+                let grid = live.and_then(|volume| volume.grid());
+                let cells = cells.to_array();
+                let count = cells.iter().product::<u32>() as usize;
+                for point in 0..count {
+                    let local = mge_runtime::cell_point(cells, point) * mge_runtime::light_box(size);
+                    let at = position + rotation * local;
+                    // inside something it takes the light of its neighbours
+                    let color = match grid {
+                        Some((seen, blocked, _)) if seen.to_array() == cells && blocked[point] => {
+                            Color::srgb(1.0, 0.25, 0.2)
+                        }
+                        _ => color.with_alpha(0.6),
+                    };
+                    gizmos.sphere(Isometry3d::from_translation(at), 0.05, color);
+                }
             }
         } else if let Mark::Zone(size, fade) = mark {
             gizmos.sphere(Isometry3d::from_translation(position), 0.15, color);

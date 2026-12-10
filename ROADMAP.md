@@ -4,7 +4,7 @@ The engine is close to complete for an incremental game: interface documents
 with data binding, big numbers, saves with offline progress, localization,
 audio, Steam, builds for Linux, Windows and the web. Shooters and open worlds
 still miss whole blocks: networking, world streaming, play in editor, code hot
-reload, global illumination, shooter physics, AI beyond pathfinding.
+reload, global illumination beyond light volumes, shooter physics, AI beyond pathfinding.
 
 Decisions:
 
@@ -146,14 +146,22 @@ simulated ping without visible rubberbanding.
   - bevy 0.20 sorts directional lights so that one without shadows keeps the others out of the fog; `scatter_past_plain_lights` in `look.rs` works around it and can go once bevy sorts them the other way
   - the fog is one box that follows the camera, as dense everywhere; no height falloff and no local volumes
 - [x] the light of the sky from all around: its colors are blurred into two small cubes on the cpu (`sky/light.rs`, `SkyLight`) and light the cameras in place of the flat ambient light, as bright as that was; a switch per sky (`lighting.sky_light`), per camera (`SkyCamera.light`) and in the graphics settings
-  - stars, clouds and bodies are not in it, and nothing of the map is: a room is lit by the sky as the open is
+  - stars, clouds and bodies are not in it, and nothing of the map is: a room is lit by the sky as the open is unless a light volume fills it
   - it costs a quarter of a millisecond a frame in 4k (the test map 3.24 ms with it, 2.98 without, which is what it took before m5) and is off on the low preset; the bench has `no_sky_light`, `no_auto_exposure` and `no_volumetric_fog` to measure the parts
 - [x] reflection probes: the component `ReflectionProbe` (size, falloff, intensity, resolution) is a box in which surfaces mirror and are lit by what is seen from its middle, for rooms and for what mirrors
   - the runtime takes the picture itself with six cameras once the map is loaded, and anew when the probe, the time of day or a model near it changes (`probe.rs`); it is blurred on the cpu (`cubemap.rs`), so nothing is baked into files and a picture always fits its map
   - the cameras draw directly: culled on the gpu the tiles of a terrain went missing from the pictures
   - a switch in the graphics settings (`effects.reflection_probes`), off on the low preset and on webgl2
   - the gizmos and the grid of the editor draw on a layer of their own (`EDITOR_LAYER` in `camera.rs`) and stay out of the pictures
-  - a view is lit by at most 8 probes (bevy); nothing takes a picture anew when another entity is edited, `ReflectionProbe::rebake` does; what moves is in the picture where it stood
+  - a view is lit by at most 8 probes (bevy); nothing takes a picture anew when another entity is edited, `ReflectionProbe::rebake`, Retake Light in the tools menu and the op `light_rebake` do; what moves is in the picture where it stood
+- [x] light volumes, a first step of global illumination: the component `LightVolume` (size, spacing, falloff, intensity, bounces) is a box filled with a grid of points that each take in the light from all around them; matte surfaces in it are lit by the points near them instead of by the sky, so a room is darker than the open and takes the color of what the sun shines on (`volume.rs`, bevy's `IrradianceVolume`)
+  - the runtime takes the light in itself, a few points a frame with six small cameras each, like the probes (the cameras and the order between probes and volumes are shared, `capture.rs`); the first pass sees lamps and the sun only, each further one also the volume, a bounce more each; nothing is baked into files
+  - taken in anew when the volume, the time of day or a model near it changes, `LightVolume::rebake`, Retake Light in the tools menu or the op `light_rebake` ask for it, the status bar shows while it runs; the old light stays until the new is done
+  - points inside static colliders or under the terrain take the light of their neighbours, so walls do not darken what is near them; the editor shows them red among the points of the selected volume
+  - the box that lights reaches a quarter metre past the box of the volume: bevy weighs a volume 0 on its edge, walls lying on it flickered between lit and unlit
+  - a switch in the graphics settings (`effects.light_volumes`), off on the low and web presets and on webgl2; `no_volumes` in the bench, `examples/light_volume.rs` shows a room with a window (`--off` to compare)
+  - the room of the example, 8 by 4 by 8 metres with a point every metre, takes 8 s for two passes, 4 points a batch read after one frame (measured without vsync: 2 points 9.4 s at 4.4 ms a frame, 4 points 6.8 ms, 8 points 14 s at more than 20 ms; three frames before reading took 11 s for the same picture); once taken in a frame costs as much as without the volume (1.1–1.4 ms against 1.2 ms)
+  - lamps bounce as the sun does (`--lamp` in the example); what moves is not in it and is lit by it, it casts no light of its own
 - [x] reflections on screen: the switch `effects.screen_reflections` draws the scene deferred and mirrors what is on screen in smooth surfaces (`ScreenSpaceReflections`, down to roughness 0)
   - the materials of the engine have a deferred path: terrain, surface shader, custom shaders and node graphs fill the gbuffer with the same shader (`@if(PREPASS_PIPELINE)` → `deferred_output`), wind sways in it too
   - for the whole app, a material is prepared for one way of drawing; switching prepares all of them anew, cameras outside the options get the deferred pass so they still draw

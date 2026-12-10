@@ -996,6 +996,8 @@ fn entity_icon(entity: &EntityDef) -> &'static str {
         icon::STAMP
     } else if has(|c| matches!(c, ComponentDef::ReflectionProbe { .. })) {
         icon::CUBE_TRANSPARENT
+    } else if has(|c| matches!(c, ComponentDef::LightVolume { .. })) {
+        icon::DOTS_NINE
     } else if has(|c| matches!(c, ComponentDef::PathFollower { .. })) {
         icon::ARROW_BEND_UP_RIGHT
     } else if has(|c| {

@@ -127,6 +127,8 @@ pub enum ComponentDef {
     SpriteAnimator(crate::SpriteAnimatorDef),
     /// A box in which surfaces mirror what is seen from its middle.
     ReflectionProbe(crate::ReflectionProbeDef),
+    /// A grid of points that light matte surfaces by what is around them.
+    LightVolume(crate::LightVolumeDef),
     /// Lets the entity decide by itself what it does, by a behavior tree.
     Behavior(crate::BehaviorRefDef),
     /// Joins the body of the entity to another one.

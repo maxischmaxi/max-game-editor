@@ -436,6 +436,7 @@ impl Deps {
             }
             ComponentDef::AudioListener
             | ComponentDef::ReflectionProbe(_)
+            | ComponentDef::LightVolume(_)
             | ComponentDef::SpriteAnimator(_)
             | ComponentDef::NavModifier(_)
             | ComponentDef::NavObstacle(_)

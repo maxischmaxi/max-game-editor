@@ -585,6 +585,14 @@ const ENTRIES: &[Entry] = &[
     ),
     graphics!(
         "Effects",
+        effects.light_volumes,
+        "Light volumes",
+        "The light volumes of a map take in the light that bounces off walls and floors, which lights what is matte in their boxes. Not in the browser.",
+        "light volume irradiance global illumination gi indirect bounce",
+        |ui, s| toggle(ui, &mut s.graphics.effects.light_volumes)
+    ),
+    graphics!(
+        "Effects",
         effects.screen_reflections,
         "Screen reflections",
         "Smooth surfaces mirror what is on screen. Draws the scene deferred, so it turns multisampling off.",

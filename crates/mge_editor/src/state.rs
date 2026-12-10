@@ -214,6 +214,10 @@ pub struct Editor {
     pub show_build: bool,
     /// Builds the game and asks it for its components.
     pub refresh_requested: bool,
+    /// Takes the light of the reflection probes and light volumes in anew.
+    pub rebake_requested: bool,
+    /// Probes and volumes whose light is being taken in, as last seen.
+    pub light_baking: usize,
     /// Builds the game and starts it on the map that is open.
     pub play_requested: bool,
     /// Ends the game the editor started, or its build.
@@ -627,6 +631,8 @@ impl Editor {
             build_requested: false,
             show_build: false,
             refresh_requested: false,
+            rebake_requested: false,
+            light_baking: 0,
             play_requested: false,
             stop_requested: false,
             playing: false,

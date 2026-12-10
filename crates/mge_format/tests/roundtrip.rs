@@ -572,6 +572,25 @@ fn decals_round_trip() {
 }
 
 #[test]
+fn light_volumes_round_trip() {
+    let mut map = sample_map();
+    let mut room = EntityDef::new(EntityId(931), "room light");
+    room.components
+        .push(ComponentDef::LightVolume(LightVolumeDef {
+            size: Vec3::new(8.0, 4.0, 6.0),
+            spacing: 1.0,
+            falloff: 0.1,
+            intensity: 1.5,
+            bounces: 3,
+        }));
+    map.entities.push(room);
+    roundtrip(&map);
+
+    let read: ComponentDef = ron::from_str("LightVolume(())").unwrap();
+    assert_eq!(read, ComponentDef::LightVolume(LightVolumeDef::default()));
+}
+
+#[test]
 fn sheets_round_trip() {
     let sheet = SpriteSheetDef {
         image: "sprites/hero.png".into(),

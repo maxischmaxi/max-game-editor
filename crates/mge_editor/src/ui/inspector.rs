@@ -962,7 +962,7 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
     ui.menu_button(
         theme::with_icon(theme::icon::PLUS, "Add Component", theme::TEXT),
         |ui| {
-            let options: [(&str, fn() -> ComponentDef); 33] = [
+            let options: [(&str, fn() -> ComponentDef); 34] = [
                 ("sprite animator", || {
                     ComponentDef::SpriteAnimator(mge_format::SpriteAnimatorDef::default())
                 }),
@@ -1066,6 +1066,9 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                 ("decal", || ComponentDef::Decal(mge_format::DecalDef::default())),
                 ("reflection probe", || {
                     ComponentDef::ReflectionProbe(mge_format::ReflectionProbeDef::default())
+                }),
+                ("light volume", || {
+                    ComponentDef::LightVolume(mge_format::LightVolumeDef::default())
                 }),
             ];
             let first_image = catalog.images.first().copied().unwrap_or_default();
@@ -1184,6 +1187,7 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
         ComponentDef::Water(water) => super::water::water_ui(ui, water, catalog),
         ComponentDef::Decal(decal) => super::decal::decal_ui(ui, decal, catalog),
         ComponentDef::ReflectionProbe(probe) => reflect_ui(ui, probe, &[]),
+        ComponentDef::LightVolume(volume) => reflect_ui(ui, volume, &[]),
         ComponentDef::SpriteAnimator(animator) => sprite_animator_ui(ui, animator, catalog),
         ComponentDef::Mesh(mesh) => mesh_ui(ui, mesh, catalog),
         ComponentDef::Model(model) => model_ui(ui, model, catalog),
@@ -2383,6 +2387,7 @@ fn component_name(component: &ComponentDef) -> &str {
         ComponentDef::Water(_) => "water",
         ComponentDef::Decal(_) => "decal",
         ComponentDef::ReflectionProbe(_) => "reflection probe",
+        ComponentDef::LightVolume(_) => "light volume",
         ComponentDef::SpriteAnimator(_) => "sprite animator",
     }
 }

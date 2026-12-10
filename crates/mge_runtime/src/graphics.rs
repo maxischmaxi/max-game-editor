@@ -267,6 +267,9 @@ pub struct EffectSettings {
     pub environment_light: bool,
     /// Whether the reflection probes of a map take their pictures and light.
     pub reflection_probes: bool,
+    /// Whether the light volumes of a map take in the light that bounces
+    /// and light matte surfaces with it.
+    pub light_volumes: bool,
     /// Whether smooth surfaces mirror what is on screen. Draws the scene
     /// deferred, so not with msaa.
     pub screen_reflections: bool,
@@ -288,6 +291,7 @@ impl Default for EffectSettings {
             volumetric_fog: true,
             environment_light: true,
             reflection_probes: true,
+            light_volumes: true,
             screen_reflections: false,
         }
     }
@@ -385,6 +389,8 @@ pub struct Capabilities {
     pub volumetric_fog: bool,
     /// Probes that light with a picture of what is around them.
     pub reflection_probes: bool,
+    /// Light volumes, bevy reads them only off the web.
+    pub light_volumes: bool,
     /// Deferred drawing and what mirrors the screen with it.
     pub screen_reflections: bool,
     /// [`ShadowFiltering::Temporal`].
@@ -406,6 +412,7 @@ impl Capabilities {
         auto_exposure: true,
         volumetric_fog: true,
         reflection_probes: true,
+        light_volumes: true,
         screen_reflections: true,
         shadows_filtering_high: true,
         shadow_cascades: 4,
@@ -423,6 +430,7 @@ impl Capabilities {
         auto_exposure: false,
         volumetric_fog: false,
         reflection_probes: false,
+        light_volumes: false,
         screen_reflections: false,
         shadows_filtering_high: false,
         shadow_cascades: 1,
@@ -484,6 +492,7 @@ impl GraphicsSettings {
                     auto_exposure: false,
                     volumetric_fog: false,
                     reflection_probes: false,
+                    light_volumes: false,
                     environment_light: false,
                     ..high.effects
                 },
@@ -529,6 +538,7 @@ impl GraphicsSettings {
                     auto_exposure: false,
                     volumetric_fog: false,
                     reflection_probes: false,
+                    light_volumes: false,
                     ..high.effects
                 },
                 ..high
@@ -611,6 +621,7 @@ impl GraphicsSettings {
         effects.auto_exposure &= can.auto_exposure;
         effects.volumetric_fog &= can.volumetric_fog;
         effects.reflection_probes &= can.reflection_probes;
+        effects.light_volumes &= can.light_volumes;
         effects.screen_reflections &= can.screen_reflections;
         self
     }
@@ -787,6 +798,7 @@ fn resources(
     mut sky: Option<ResMut<SkyConfig>>,
     mut look: Option<ResMut<LookSettings>>,
     mut probes: Option<ResMut<crate::probe::ReflectionProbeSettings>>,
+    mut volumes: Option<ResMut<crate::volume::LightVolumeSettings>>,
 ) {
     if !settings.is_changed() {
         return;
@@ -833,6 +845,11 @@ fn resources(
             && probes.enabled != effects.reflection_probes
         {
             probes.enabled = effects.reflection_probes;
+        }
+        if let Some(volumes) = &mut volumes
+            && volumes.enabled != effects.light_volumes
+        {
+            volumes.enabled = effects.light_volumes;
         }
         if let Some(dof) = &mut dof {
             dof.enabled = effects.depth_of_field != DepthOfFieldQuality::Off;

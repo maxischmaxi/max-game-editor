@@ -132,6 +132,22 @@ pub const OPS: &[OpSpec] = &[
         run: nav_bake,
     },
     OpSpec {
+        name: "light_rebake",
+        group: "map",
+        verb: "retake-light",
+        title: "Take the light in anew",
+        description: "Takes the pictures of the reflection probes and the light of the light volumes of the open \
+                      map in anew, after what is around them changed, and waits until all are done. They do this \
+                      by themselves when they are moved or changed, the time of day changes or a model is \
+                      placed near them; walls and floors edited by hand need this. Fails after 10 minutes, as \
+                      in an editor that draws nothing.",
+        input_schema: || object(json!({}), &[]),
+        live_only: false,
+        read_only: false,
+        destructive: false,
+        run: light_rebake,
+    },
+    OpSpec {
         name: "settings_get",
         group: "project",
         verb: "settings",
@@ -468,6 +484,33 @@ fn nav_bake(ctx: &mut Ctx, args: Value) -> Outcome {
     }))
 }
 
+fn light_rebake(ctx: &mut Ctx, args: Value) -> Outcome {
+    if let Err(error) = parse::<Nothing>(args) {
+        return Outcome::Done(Err(error));
+    }
+    ctx.editor.rebake_requested = true;
+    let begun = Instant::now();
+    Outcome::Pending(Box::new(move |ctx| {
+        let editor = &mut *ctx.editor;
+        // the request is taken up by the preview once a frame
+        if editor.rebake_requested {
+            return None;
+        }
+        if editor.light_baking > 0 {
+            return (begun.elapsed() > Duration::from_secs(600)).then(|| {
+                Err(OpError::failed(format!(
+                    "{} probes and volumes did not take their light in within 10 minutes",
+                    editor.light_baking
+                )))
+            });
+        }
+        Some(Ok(Reply::said(
+            "the light was taken in anew",
+            json!({"status": editor.status}),
+        )))
+    }))
+}
+
 fn settings_get(ctx: &mut Ctx, args: Value) -> OpResult {
     let Nothing {} = parse(args)?;
     let value = serde_json::to_value(&ctx.editor.settings)
@@ -586,6 +629,32 @@ mod tests {
         assert_eq!(own.err().unwrap().code, OpError::INVALID);
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(target);
+    }
+
+    #[test]
+    fn retaking_the_light_waits_for_the_probes_and_volumes() {
+        let (mut editor, root) = editor("work_light");
+        let mut world = bevy::prelude::World::new();
+        let mut ctx = Ctx {
+            editor: &mut editor,
+            world: &mut world,
+            mode: super::super::Mode::Headless,
+            batch: false,
+        };
+        let Outcome::Pending(mut poll) = super::super::start(&mut ctx, "light_rebake", json!({}))
+        else {
+            panic!("retaking the light answers once it is done");
+        };
+        assert!(ctx.editor.rebake_requested);
+        assert!(poll(&mut ctx).is_none());
+        // the preview took the request up and two are still at it
+        ctx.editor.rebake_requested = false;
+        ctx.editor.light_baking = 2;
+        assert!(poll(&mut ctx).is_none());
+        ctx.editor.light_baking = 0;
+        let reply = poll(&mut ctx).unwrap().unwrap();
+        assert_eq!(reply.text, "the light was taken in anew");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

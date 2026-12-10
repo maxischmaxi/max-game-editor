@@ -368,6 +368,10 @@ impl Spawner<'_, '_> {
                 let probe = crate::probe::ReflectionProbe::new(def.clone());
                 self.commands.entity(entity).insert(probe);
             }
+            ComponentDef::LightVolume(def) => {
+                let volume = crate::volume::LightVolume::new(def.clone());
+                self.commands.entity(entity).insert(volume);
+            }
             ComponentDef::PathFollower(def) => {
                 match def.path.and_then(|path| ids.get(&path).copied()) {
                     Some(path) => {
@@ -782,6 +786,18 @@ pub fn patch_entity(commands: &mut EntityCommands, def: &EntityDef) {
                         None => {
                             entity.insert(crate::probe::ReflectionProbe::new(def));
                         }
+                    }
+                });
+            }
+            ComponentDef::LightVolume(def) => {
+                let def = def.clone();
+                // the light is taken in anew where it no longer fits
+                commands.queue(move |mut entity: EntityWorldMut| match entity
+                    .get_mut::<crate::volume::LightVolume>(
+                ) {
+                    Some(mut volume) => volume.def = def,
+                    None => {
+                        entity.insert(crate::volume::LightVolume::new(def));
                     }
                 });
             }

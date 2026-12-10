@@ -45,9 +45,105 @@ impl ReflectionProbeDef {
     }
 }
 
+/// A box filled with a grid of points that each take in the light coming
+/// from all around them, also off walls and floors the sun shines on. Matte
+/// surfaces inside are lit by the points near them instead of by the sky, so
+/// rooms are darker than the open and colored by what is in them. The runtime
+/// takes the light in itself once the map is there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, bevy_reflect::Reflect)]
+#[serde(default)]
+pub struct LightVolumeDef {
+    /// Metres along the axes of the entity, the entity is not scaled.
+    #[reflect(@crate::inspect::Min(0.1), @crate::inspect::Speed(0.1))]
+    pub size: Vec3,
+    /// Metres between two points of the grid. Smaller follows the light
+    /// closer and takes longer to take in.
+    #[reflect(@crate::inspect::Min(0.25), @crate::inspect::Speed(0.05))]
+    pub spacing: f32,
+    /// How much of the box, from its walls inwards, fades over to what is
+    /// around it. 0 is a hard edge, 1 fades from the middle on.
+    #[reflect(@crate::inspect::Slider(0.0, 1.0))]
+    pub falloff: f32,
+    /// What the light is multiplied by, 1 is as bright as it was seen.
+    #[reflect(@crate::inspect::Slider(0.0, 4.0))]
+    pub intensity: f32,
+    /// How often the light bounces off what is in the box, 1 to 3. Each
+    /// more takes the grid in once more.
+    #[reflect(@crate::inspect::Choices(&[1, 2, 3]))]
+    pub bounces: u32,
+}
+
+impl Default for LightVolumeDef {
+    fn default() -> Self {
+        Self {
+            size: Vec3::new(20.0, 8.0, 20.0),
+            spacing: 2.0,
+            falloff: 0.2,
+            intensity: 1.0,
+            bounces: 2,
+        }
+    }
+}
+
+impl LightVolumeDef {
+    /// Points along a side, at least two.
+    pub const MIN_CELLS: u32 = 2;
+    /// Points along a side, at most.
+    pub const MAX_CELLS: u32 = 32;
+    /// Points of the whole grid, at most; the spacing grows to stay below.
+    pub const MAX_TOTAL: u32 = 4096;
+
+    /// Points of the grid along each axis.
+    pub fn cells(&self) -> [u32; 3] {
+        let size = self.size.max(Vec3::splat(0.1));
+        let mut spacing = if self.spacing.is_finite() {
+            self.spacing.max(0.25)
+        } else {
+            2.0
+        };
+        loop {
+            let along = |length: f32| {
+                ((length / spacing).ceil() as u32 + 1).clamp(Self::MIN_CELLS, Self::MAX_CELLS)
+            };
+            let cells = [along(size.x), along(size.y), along(size.z)];
+            if cells.iter().product::<u32>() <= Self::MAX_TOTAL {
+                return cells;
+            }
+            spacing *= 1.1;
+        }
+    }
+
+    /// The bounces taken, 1 to 3.
+    pub fn passes(&self) -> u32 {
+        self.bounces.clamp(1, 3)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_volume_has_a_grid_within_bounds() {
+        let cells = |size: Vec3, spacing: f32| {
+            LightVolumeDef {
+                size,
+                spacing,
+                ..Default::default()
+            }
+            .cells()
+        };
+        assert_eq!(cells(Vec3::new(20.0, 8.0, 20.0), 2.0), [11, 5, 11]);
+        // a flat box keeps two points across
+        assert_eq!(cells(Vec3::new(4.0, 0.0, 4.0), 2.0)[1], 2);
+        // too fine along one side stops at the most
+        assert_eq!(cells(Vec3::new(1000.0, 1.0, 1.0), 2.0)[0], 32);
+        // too fine as a whole grows the spacing
+        let big = cells(Vec3::splat(100.0), 0.25);
+        assert!(big.iter().product::<u32>() <= LightVolumeDef::MAX_TOTAL);
+        assert!(big.iter().all(|&n| n >= 2));
+        assert_eq!(cells(Vec3::ONE, f32::NAN), [2, 2, 2]);
+    }
 
     #[test]
     fn the_side_is_a_power_of_two_in_range() {

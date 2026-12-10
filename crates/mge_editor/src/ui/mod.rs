@@ -369,6 +369,13 @@ fn status_bar(ui: &mut egui::Ui, editor: &mut Editor) {
             }
         }
 
+        if editor.light_baking > 0 {
+            theme::divider(ui);
+            ui.spinner();
+            let text = format!("Taking in the light of {} probes and volumes", editor.light_baking);
+            ui.label(egui::RichText::new(text).color(theme::TEXT_WEAK));
+        }
+
         for job in crate::jobs::running() {
             theme::divider(ui);
             let label = &job.label;
@@ -1094,6 +1101,9 @@ fn game_menu(ui: &mut egui::Ui, editor: &mut Editor) {
     if item(ui, walked && !editor.nav.baking(), "Bake Navigation", "") {
         crate::nav::bake(editor);
     }
+    if item(ui, !editor.rebake_requested, "Retake Light", "") {
+        editor.rebake_requested = true;
+    }
     if item(ui, true, "Check Texts", "") {
         texts::check(editor);
         editor.workspace = Workspace::Data;
@@ -1469,7 +1479,7 @@ pub fn presets(editor: &Editor) -> Vec<(&'static str, Vec<ComponentDef>)> {
         })]
     };
     let marker = || vec![ComponentDef::Marker(mge_format::MarkerDef::default())];
-    let entries: [(&str, Vec<ComponentDef>); 21] = [
+    let entries: [(&str, Vec<ComponentDef>); 22] = [
         ("empty", vec![]),
         ("cube", mesh(MeshShape::Cuboid { size: Vec3::ONE })),
         ("sphere", mesh(MeshShape::Sphere { radius: 0.5 })),
@@ -1550,6 +1560,12 @@ pub fn presets(editor: &Editor) -> Vec<(&'static str, Vec<ComponentDef>)> {
         (
             "reflection probe",
             vec![ComponentDef::ReflectionProbe(mge_format::ReflectionProbeDef::default())],
+        ),
+        (
+            "light volume",
+            vec![ComponentDef::LightVolume(
+                mge_format::LightVolumeDef::default(),
+            )],
         ),
         (
             "audio source",
