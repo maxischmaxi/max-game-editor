@@ -114,6 +114,8 @@ pub struct Deps {
     /// Images of decals, they end at their edges.
     pub decals: HashMap<AssetRef, Handle<Image>>,
     pub sheets: HashMap<AssetRef, Handle<crate::sprite_anim::MgeSpriteSheet>>,
+    /// The light volumes took in, kept next to the map.
+    pub lights: HashMap<AssetRef, Handle<crate::volume::MgeLightBake>>,
 }
 
 /// Something that can hand out asset handles, used to fill [`Deps`].
@@ -229,6 +231,7 @@ impl Deps {
             .chain(self.decals.values().map(|handle| handle.id().untyped()))
             .chain(self.sheets.values().map(|handle| handle.id().untyped()))
             .chain(self.behaviors.values().map(|handle| handle.id().untyped()))
+            .chain(self.lights.values().map(|handle| handle.id().untyped()))
     }
 
     /// Loads what the look of water uses.
@@ -434,9 +437,15 @@ impl Deps {
                         .or_insert_with(|| ctx.load_clamped(resolve(root, image)));
                 }
             }
+            ComponentDef::LightVolume(volume) => {
+                if let Some(baked) = &volume.baked {
+                    (self.lights)
+                        .entry(baked.clone())
+                        .or_insert_with(|| ctx.load_dep(resolve(root, baked)));
+                }
+            }
             ComponentDef::AudioListener
             | ComponentDef::ReflectionProbe(_)
-            | ComponentDef::LightVolume(_)
             | ComponentDef::SpriteAnimator(_)
             | ComponentDef::NavModifier(_)
             | ComponentDef::NavObstacle(_)

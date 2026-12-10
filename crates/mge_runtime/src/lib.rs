@@ -344,7 +344,9 @@ pub use render::{RenderSettings, render_plugin};
 pub use shader_material::{BAKE_DEF, MgeShaderExt, MgeShaderMaterial, TEMPLATE_SHADER};
 pub use look::{LookSettings, LookSystems, MapLookCamera, NoMapLook};
 pub use probe::{ProbeCamera, ProbeSystems, ReflectionProbe, ReflectionProbeSettings};
-pub use volume::{AmbientCube, LightVolume, LightVolumeSettings, VolumeSystems, cell_point, light_box};
+pub use volume::{
+    AmbientCube, LightVolume, LightVolumeSettings, MgeLightBake, VolumeSystems, cell_point, light_box,
+};
 pub use sky::{
     MapSky, MapSkyShader, MgeSkyMaterial, NoSkyCamera, SKY_TEMPLATE_SHADER, SkyBodyUniform,
     SkyCamera, SkyCameraSettings, SkyConfig, SkyLight, SkyMoon, SkyMotion, SkyStatus, SkySun,

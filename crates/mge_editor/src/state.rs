@@ -216,6 +216,10 @@ pub struct Editor {
     pub refresh_requested: bool,
     /// Takes the light of the reflection probes and light volumes in anew.
     pub rebake_requested: bool,
+    /// Fits this light volume to the room around it.
+    pub fit_volume: Option<EntityId>,
+    /// What the last fit said, or why it could not fit.
+    pub fit_outcome: Option<Result<String, String>>,
     /// Probes and volumes whose light is being taken in, as last seen.
     pub light_baking: usize,
     /// Builds the game and starts it on the map that is open.
@@ -632,6 +636,8 @@ impl Editor {
             show_build: false,
             refresh_requested: false,
             rebake_requested: false,
+            fit_volume: None,
+            fit_outcome: None,
             light_baking: 0,
             play_requested: false,
             stop_requested: false,

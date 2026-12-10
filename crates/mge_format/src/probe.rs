@@ -1,7 +1,9 @@
 //! Reflection probes: what a place mirrors and is lit by from all around.
 
-use bevy_math::Vec3;
+use bevy_math::{DVec3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
+
+use crate::{AssetRef, Document, DocumentKind};
 
 /// A box in which surfaces mirror what is seen from its middle, in place of
 /// the sky. For rooms, and for what shines in the open next to something
@@ -71,6 +73,11 @@ pub struct LightVolumeDef {
     /// more takes the grid in once more.
     #[reflect(@crate::inspect::Choices(&[1, 2, 3]))]
     pub bounces: u32,
+    /// The light taken in last, written by the editor. It is used while
+    /// the volume, its place and the time of day are what it was taken in
+    /// for, instead of taking it in anew when the map loads.
+    #[reflect(ignore)]
+    pub baked: Option<AssetRef>,
 }
 
 impl Default for LightVolumeDef {
@@ -81,6 +88,7 @@ impl Default for LightVolumeDef {
             falloff: 0.2,
             intensity: 1.0,
             bounces: 2,
+            baked: None,
         }
     }
 }
@@ -116,6 +124,48 @@ impl LightVolumeDef {
     /// The bounces taken, 1 to 3.
     pub fn passes(&self) -> u32 {
         self.bounces.clamp(1, 3)
+    }
+}
+
+/// The light a volume took in, kept in a file next to its map.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct LightBakeDef {
+    /// The size of the volume it was taken in for.
+    pub size: Vec3,
+    /// Points along each axis.
+    pub cells: [u32; 3],
+    /// Where the volume stood in the world, and how it was turned.
+    pub place: DVec3,
+    pub rotation: Quat,
+    /// The bounces it was taken in with.
+    pub bounces: u32,
+    /// The day and the twilight of the sky then.
+    pub day: f32,
+    pub twilight: f32,
+    /// What the light is multiplied by to be as bright as what was seen.
+    pub scale: f32,
+    /// Per point whether it lies inside something.
+    pub blocked: Vec<bool>,
+    /// Per point the light from +x, -x, +y, -y, +z and -z.
+    pub cubes: Vec<[Vec3; 6]>,
+}
+
+impl Document for LightBakeDef {
+    const KIND: DocumentKind = DocumentKind::LightBake;
+}
+
+impl LightBakeDef {
+    /// What is wrong with it, nothing when it can light.
+    pub fn problem(&self) -> Option<String> {
+        let count = self.cells.iter().map(|n| *n as usize).product::<usize>();
+        if count == 0 || self.cubes.len() != count || self.blocked.len() != count {
+            return Some("the points do not match the grid".into());
+        }
+        let finite = (self.cubes.iter().flatten()).all(|light| light.is_finite());
+        if !finite || !self.scale.is_finite() {
+            return Some("the light is not a number".into());
+        }
+        None
     }
 }
 

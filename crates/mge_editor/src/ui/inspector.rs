@@ -122,6 +122,8 @@ pub(super) enum Wish {
     Select(EntityId),
     /// Give the entity a sensor collider.
     AddSensor,
+    /// Fit the light volume of the entity to the room around it.
+    FitVolume,
     /// Remove the rigid body and the colliders of the entity.
     DropPhysics,
     /// Play this sound or cue, or stop it.
@@ -410,6 +412,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
             }
             None => editor.sound.toggle_file(sound.as_str()),
         },
+        Some(Wish::FitVolume) => editor.fit_volume = Some(before.id),
         Some(Wish::ClearTiles | Wish::AddSensor | Wish::DropPhysics) | None => {}
     }
     if lod_prefab.is_some()
@@ -1187,7 +1190,15 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
         ComponentDef::Water(water) => super::water::water_ui(ui, water, catalog),
         ComponentDef::Decal(decal) => super::decal::decal_ui(ui, decal, catalog),
         ComponentDef::ReflectionProbe(probe) => reflect_ui(ui, probe, &[]),
-        ComponentDef::LightVolume(volume) => reflect_ui(ui, volume, &[]),
+        ComponentDef::LightVolume(volume) => {
+            reflect_ui(ui, volume, &[]);
+            let fit = ui
+                .button("Fit to Room")
+                .on_hover_text("Casts rays from the middle to the walls and makes the volume fill the room between them.");
+            if fit.clicked() {
+                catalog.wish.set(Some(Wish::FitVolume));
+            }
+        }
         ComponentDef::SpriteAnimator(animator) => sprite_animator_ui(ui, animator, catalog),
         ComponentDef::Mesh(mesh) => mesh_ui(ui, mesh, catalog),
         ComponentDef::Model(model) => model_ui(ui, model, catalog),

@@ -582,12 +582,31 @@ fn light_volumes_round_trip() {
             falloff: 0.1,
             intensity: 1.5,
             bounces: 3,
+            baked: Some("maps/room_931.light".into()),
         }));
     map.entities.push(room);
     roundtrip(&map);
 
     let read: ComponentDef = ron::from_str("LightVolume(())").unwrap();
     assert_eq!(read, ComponentDef::LightVolume(LightVolumeDef::default()));
+
+    let bake = LightBakeDef {
+        size: Vec3::new(8.0, 4.0, 6.0),
+        cells: [2, 1, 2],
+        place: bevy_math::DVec3::new(1.0e6, 2.0, -3.5),
+        rotation: Quat::from_rotation_y(0.5),
+        bounces: 2,
+        day: 0.8,
+        twilight: 0.1,
+        scale: 4.0,
+        blocked: vec![false, true, false, false],
+        cubes: (0..4).map(|n| [Vec3::splat(n as f32); 6]).collect(),
+    };
+    assert_eq!(bake.problem(), None);
+    assert_eq!(LightBakeDef::from_bytes(&bake.to_bytes().unwrap()).unwrap(), bake);
+    assert_eq!(LightBakeDef::from_ron(&bake.to_ron().unwrap()).unwrap(), bake);
+    let short = LightBakeDef { cubes: vec![], ..bake };
+    assert!(short.problem().is_some());
 }
 
 #[test]

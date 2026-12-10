@@ -19,7 +19,7 @@ use bevy::{
 use bevy_egui::{EguiContexts, EguiTextureHandle};
 use mge_format::{
     AssetRef, BakedGeometry, BakedShape, ColliderDef, ColliderShape, ComponentDef, EntityDef, EntityId,
-    LightDef, LightKind, MarkerShape, Rgba, ShapeOrigin, SkyDef, TerrainDef, TransformDef, flood, rectangle,
+    LightBakeDef, LightDef, LightKind, MarkerShape, Rgba, ShapeOrigin, SkyDef, TerrainDef, TransformDef, flood, rectangle,
 };
 use mge_runtime::{
     MapReady, MapRespawned, MapRoot, MapSky, MapSkyShader, MgeColliders, MgeEntity, MgeMap,
@@ -95,6 +95,7 @@ pub fn plugin(app: &mut App) {
                 follow_filters,
                 drive_clock,
                 draw_markers,
+                keep_light.after(rebake_light),
                 rebake_light,
                 (draw_colliders, follow_bones).chain(),
                 draw_characters,
@@ -237,6 +238,62 @@ fn rebake_light(
     if editor.light_baking != baking {
         editor.light_baking = baking;
     }
+}
+
+/// Where the light a volume of a map took in is kept: next to the map.
+pub fn light_path(map: &crate::project::MapDoc, id: EntityId) -> AssetRef {
+    let name = format!("{}_{}.light", map.name, id.0);
+    match map.path.as_str().rsplit_once('/') {
+        Some((folder, _)) => AssetRef::new(format!("{folder}/{name}")),
+        None => AssetRef::new(name),
+    }
+}
+
+/// Writes the light the volumes of the map took in next to it, so the game
+/// and the next opening of the map light with it instead of taking it in.
+fn keep_light(
+    mut editor: ResMut<Editor>,
+    mut volumes: Query<(&MgeEntity, &mut mge_runtime::LightVolume)>,
+) {
+    for (entity, mut volume) in &mut volumes {
+        if volume.is_baking() {
+            continue;
+        }
+        if let Some(bake) = volume.take_fresh()
+            && let Err(error) = keep(&mut editor, entity.id, &bake)
+        {
+            editor.status = error;
+        }
+    }
+}
+
+/// Writes the light of a volume next to the map and names the file in it.
+/// A volume of a prefab is not kept, it is kept where the prefab is placed.
+pub fn keep(editor: &mut Editor, id: EntityId, bake: &LightBakeDef) -> Result<(), String> {
+    if editor.active_prefab.is_some() {
+        return Ok(());
+    }
+    let Some(def) = editor.entity(id) else {
+        return Ok(());
+    };
+    let Some(index) = (def.components.iter())
+        .position(|component| matches!(component, ComponentDef::LightVolume(_)))
+    else {
+        return Ok(());
+    };
+    let path = light_path(editor.map(), id);
+    let file = editor.project.root.join(path.as_str());
+    (mge_format::Document::to_bytes(bake).map_err(|error| error.to_string()))
+        .and_then(|bytes| crate::project::write(&file, bytes).map_err(|error| error.to_string()))
+        .map_err(|error| format!("the light of {} could not be kept: {error}", def.name))?;
+    let mut after = def.clone();
+    if let ComponentDef::LightVolume(volume) = &mut after.components[index]
+        && volume.baked.as_ref() != Some(&path)
+    {
+        volume.baked = Some(path);
+        editor.set_entity(after, false);
+    }
+    Ok(())
 }
 
 fn sync_preview(
@@ -1834,5 +1891,43 @@ pub fn transform_of(def: &TransformDef) -> Transform {
         translation: def.translation,
         rotation: def.rotation,
         scale: def.scale,
+    }
+}
+
+#[cfg(test)]
+mod light_tests {
+    use mge_format::{Document, LightVolumeDef};
+
+    use super::*;
+
+    #[test]
+    fn the_light_of_a_volume_is_kept_next_to_its_map() {
+        let (mut editor, root) = crate::ops::tests::editor("keep_light");
+        let volume = ComponentDef::LightVolume(LightVolumeDef::default());
+        let id = editor.add_entity("room", None, vec![volume]);
+        let bake = LightBakeDef {
+            cells: [1, 1, 1],
+            blocked: vec![false],
+            cubes: vec![[Vec3::ONE; 6]],
+            ..Default::default()
+        };
+        keep(&mut editor, id, &bake).unwrap();
+
+        let path = light_path(editor.map(), id);
+        assert!(path.as_str().ends_with(&format!("_{}.light", id.0)), "{path:?}");
+        let written = std::fs::read(root.join(path.as_str())).unwrap();
+        assert_eq!(LightBakeDef::from_bytes(&written).unwrap(), bake);
+        let kept = |editor: &Editor| match &editor.entity(id).unwrap().components[0] {
+            ComponentDef::LightVolume(volume) => volume.baked.clone(),
+            _ => None,
+        };
+        assert_eq!(kept(&editor), Some(path));
+        // taken in again, the file is written over and nothing is to undo
+        editor.undo();
+        assert_eq!(kept(&editor), None);
+        editor.redo();
+        keep(&mut editor, id, &bake).unwrap();
+        assert_eq!(kept(&editor), Some(light_path(editor.map(), id)));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

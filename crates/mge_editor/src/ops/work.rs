@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use mge_format::{ComponentDef, EntityId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -146,6 +147,21 @@ pub const OPS: &[OpSpec] = &[
         read_only: false,
         destructive: false,
         run: light_rebake,
+    },
+    OpSpec {
+        name: "light_volume_fit",
+        group: "map",
+        verb: "fit-volume",
+        title: "Fit a light volume to its room",
+        description: "Casts rays from the middle of the light volume of an entity of the open map along its \
+                      axes and makes the volume fill the room between the walls they hit, moving the entity to \
+                      the middle of it. Sides where no wall is within 100 m are left 4 m open. Put the entity \
+                      inside the room first. One step of undo.",
+        input_schema: || object(json!({"id": {"type": "integer", "description": "The entity with the light volume."}}), &["id"]),
+        live_only: false,
+        read_only: false,
+        destructive: false,
+        run: light_volume_fit,
     },
     OpSpec {
         name: "settings_get",
@@ -511,6 +527,41 @@ fn light_rebake(ctx: &mut Ctx, args: Value) -> Outcome {
     }))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fit {
+    id: u64,
+}
+
+fn light_volume_fit(ctx: &mut Ctx, args: Value) -> Outcome {
+    let id = match parse::<Fit>(args) {
+        Ok(fit) => EntityId(fit.id),
+        Err(error) => return Outcome::Done(Err(error)),
+    };
+    let editor = &mut *ctx.editor;
+    let volume = (editor.entity(id))
+        .map(|entity| (entity.components.iter()).any(|component| matches!(component, ComponentDef::LightVolume(_))));
+    match volume {
+        None => return Outcome::Done(Err(OpError::not_found(format!("there is no entity {}", id.0)))),
+        Some(false) => {
+            return Outcome::Done(Err(OpError::invalid(format!("entity {} has no light volume", id.0))));
+        }
+        Some(true) => {}
+    }
+    editor.fit_outcome = None;
+    editor.fit_volume = Some(id);
+    Outcome::Pending(Box::new(move |ctx| {
+        let editor = &mut *ctx.editor;
+        // the view casts the rays once a frame
+        let outcome = editor.fit_outcome.take()?;
+        let volume = (editor.entity(id)).map(|entity| (entity.transform.translation, entity.components.clone()));
+        Some(match outcome {
+            Ok(said) => Ok(Reply::said(said, json!({"id": id.0, "entity": volume.map(|(at, components)| json!({"translation": at, "components": components}))}))),
+            Err(error) => Err(OpError::failed(error)),
+        })
+    }))
+}
+
 fn settings_get(ctx: &mut Ctx, args: Value) -> OpResult {
     let Nothing {} = parse(args)?;
     let value = serde_json::to_value(&ctx.editor.settings)
@@ -629,6 +680,37 @@ mod tests {
         assert_eq!(own.err().unwrap().code, OpError::INVALID);
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(target);
+    }
+
+    #[test]
+    fn fitting_a_volume_waits_for_the_view() {
+        let (mut editor, root) = editor("work_fit");
+        let volume = ComponentDef::LightVolume(mge_format::LightVolumeDef::default());
+        let id = editor.add_entity("room light", None, vec![volume]);
+        let plain = editor.add_entity("plain", None, vec![]);
+        let mut world = bevy::prelude::World::new();
+        let mut ctx = Ctx {
+            editor: &mut editor,
+            world: &mut world,
+            mode: super::super::Mode::Headless,
+            batch: false,
+        };
+        let Outcome::Done(Err(error)) = super::super::start(&mut ctx, "light_volume_fit", json!({"id": plain.0}))
+        else {
+            panic!("an entity without a volume is not fitted");
+        };
+        assert_eq!(error.code, OpError::INVALID);
+        let Outcome::Pending(mut poll) = super::super::start(&mut ctx, "light_volume_fit", json!({"id": id.0}))
+        else {
+            panic!("fitting answers once the view cast its rays");
+        };
+        assert_eq!(ctx.editor.fit_volume, Some(id));
+        assert!(poll(&mut ctx).is_none());
+        ctx.editor.fit_volume = None;
+        ctx.editor.fit_outcome = Some(Ok("the light volume fills 8.0 × 3.0 × 7.0 m".into()));
+        let reply = poll(&mut ctx).unwrap().unwrap();
+        assert_eq!(reply.text, "the light volume fills 8.0 × 3.0 × 7.0 m");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

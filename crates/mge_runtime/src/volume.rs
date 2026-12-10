@@ -11,15 +11,17 @@
 
 #[cfg(feature = "avian3d")]
 use avian3d::prelude::{ColliderOf, RigidBody, SpatialQuery, SpatialQueryFilter};
-use bevy::asset::RenderAssetUsages;
+use bevy::asset::io::Reader;
+use bevy::asset::{AssetLoader, LoadContext, RenderAssetUsages};
 use bevy::image::ImageSampler;
 use bevy::light::{IrradianceVolume, LightProbe};
 use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use mge_format::LightVolumeDef;
+use mge_format::{LightBakeDef, LightVolumeDef};
 
-use crate::capture::{Capture, CaptureSystems, Seen, Shot, Taker};
+use crate::assets::{MgeLoadError, read_document};
+use crate::capture::{Capture, CaptureSystems, SETTLE, Seen, Shot, Taker};
 use crate::cubemap::{half, matte};
 use crate::origin::WorldOrigin;
 use crate::probe::{DAY_STEP, TWILIGHT_STEP};
@@ -78,6 +80,18 @@ pub struct LightVolume {
     lit: Option<Entity>,
     /// The light is being taken in.
     taking: bool,
+    /// The light kept in a file, used instead of taking it in while it fits.
+    stored: Option<Handle<MgeLightBake>>,
+    /// The file was looked at: it lit, or did not fit and the light is
+    /// taken in.
+    tried: bool,
+    /// Lit by the file right now.
+    from_file: bool,
+    /// Lit by the file while the map is still coming: models that arrive
+    /// then were there when it was taken in.
+    settling: bool,
+    /// Taken in by the runtime and not yet asked for by [`LightVolume::take_fresh`].
+    fresh: bool,
 }
 
 impl LightVolume {
@@ -88,7 +102,38 @@ impl LightVolume {
             baked: None,
             lit: None,
             taking: false,
+            stored: None,
+            tried: false,
+            from_file: false,
+            settling: false,
+            fresh: false,
         }
+    }
+
+    /// Lights with the light kept in a file while it fits the volume, its
+    /// place and the time of day, instead of taking it in when it spawns.
+    pub fn with_stored(mut self, stored: Option<Handle<MgeLightBake>>) -> Self {
+        self.stored = stored;
+        self
+    }
+
+    /// The light the runtime took in since it was last asked, to be kept in
+    /// a file.
+    pub fn take_fresh(&mut self) -> Option<LightBakeDef> {
+        match std::mem::take(&mut self.fresh) {
+            true => self.baked.clone(),
+            false => None,
+        }
+    }
+
+    /// Whether it lights with the light of a file it was spawned with.
+    pub fn is_stored(&self) -> bool {
+        self.from_file && self.baked.is_some()
+    }
+
+    /// Whether it waits for the file of its light or may take it in.
+    fn waits_for_file(&self) -> bool {
+        self.stored.is_some() && !self.tried
     }
 
     /// Takes the light in anew, after what is around the volume changed.
@@ -137,19 +182,59 @@ pub fn cell_point(cells: [u32; 3], index: usize) -> Vec3 {
     ) - 0.5
 }
 
-/// What the light was taken in for.
-#[derive(Debug, Clone, PartialEq)]
-struct Baked {
-    size: Vec3,
-    cells: [u32; 3],
-    place: DVec3,
+/// What the light was taken in for, as it is kept in a file.
+type Baked = LightBakeDef;
+
+/// A light bake file as loaded.
+#[derive(Asset, TypePath, Debug)]
+pub struct MgeLightBake {
+    pub def: LightBakeDef,
+}
+
+#[derive(TypePath, Default)]
+pub struct MgeLightBakeLoader;
+
+impl AssetLoader for MgeLightBakeLoader {
+    type Asset = MgeLightBake;
+    type Settings = ();
+    type Error = MgeLoadError;
+
+    async fn load(
+        &self,
+        reader: &mut dyn Reader,
+        _settings: &(),
+        _ctx: &mut LoadContext<'_>,
+    ) -> Result<MgeLightBake, MgeLoadError> {
+        let def: LightBakeDef = read_document(reader).await?;
+        if let Some(problem) = def.problem() {
+            warn!("a light bake is broken, the light is taken in anew: {problem}");
+            return Ok(MgeLightBake {
+                def: LightBakeDef::default(),
+            });
+        }
+        Ok(MgeLightBake { def })
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["light"]
+    }
+}
+
+/// Whether light taken in fits the volume as it stands now.
+fn fits(
+    baked: &Baked,
+    def: &LightVolumeDef,
+    world: DVec3,
     rotation: Quat,
-    day: f32,
-    twilight: f32,
-    /// What the light is multiplied by to be as bright as what was seen.
-    scale: f32,
-    blocked: Vec<bool>,
-    cubes: Vec<AmbientCube>,
+    (day, twilight): (f32, f32),
+) -> bool {
+    baked.size == def.size
+        && baked.cells == def.cells()
+        && baked.bounces == def.passes()
+        && baked.place.distance(world) <= 0.05
+        && baked.rotation.angle_between(rotation) <= 0.01
+        && (baked.day - day).abs() <= DAY_STEP
+        && (baked.twilight - twilight).abs() <= TWILIGHT_STEP
 }
 
 /// The child of a volume that lights.
@@ -181,14 +266,16 @@ struct Baking {
 pub struct VolumeSystems;
 
 pub(crate) fn plugin(app: &mut App, rendered: bool) {
-    app.init_resource::<LightVolumeSettings>();
+    app.init_resource::<LightVolumeSettings>()
+        .init_asset::<MgeLightBake>()
+        .init_asset_loader::<MgeLightBakeLoader>();
     if !rendered {
         return;
     }
     crate::capture::plugin(app);
     app.init_resource::<Baking>().add_systems(
         PostUpdate,
-        (light, watch, bake)
+        (light, restore, watch, bake)
             .chain()
             .in_set(VolumeSystems)
             .in_set(CaptureSystems)
@@ -231,12 +318,17 @@ fn light(
                 let volume = volume.bypass_change_detection();
                 volume.lit = None;
                 volume.baked = None;
+                // switched on again, the file may still fit
+                volume.tried = false;
+                volume.from_file = false;
             }
             (true, None) => {
                 // the light went with the child, it is taken in anew
                 let volume = volume.bypass_change_detection();
                 volume.baked = None;
                 volume.lit = None;
+                volume.tried = false;
+                volume.from_file = false;
             }
             (true, Some(lit)) => {
                 let Ok((mut transform, mut falloff, voxels)) = lights.get_mut(lit) else {
@@ -262,6 +354,60 @@ fn light(
     }
 }
 
+/// Lights the volumes that were spawned with a file of their light by it,
+/// while it fits them.
+fn restore(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    settings: Res<LightVolumeSettings>,
+    server: Res<AssetServer>,
+    bakes: Res<Assets<MgeLightBake>>,
+    origin: Option<Res<WorldOrigin>>,
+    sky: Option<Res<SkyStatus>>,
+    mut volumes: Query<(Entity, &mut LightVolume, &GlobalTransform)>,
+) {
+    if !settings.enabled {
+        return;
+    }
+    let now = sky
+        .as_ref()
+        .map_or((1.0, 0.0), |sky| (sky.state.day_factor, sky.state.twilight));
+    for (entity, mut volume, place) in &mut volumes {
+        if !volume.waits_for_file() || volume.taking {
+            continue;
+        }
+        let Some(stored) = volume.stored.clone() else {
+            continue;
+        };
+        let bake = match bakes.get(&stored) {
+            Some(bake) => &bake.def,
+            None if server.load_state(&stored).is_loading() => continue,
+            // added by hand it has no load state and is there or not
+            None => {
+                volume.bypass_change_detection().tried = true;
+                continue;
+            }
+        };
+        let (_, rotation, translation) = place.to_scale_rotation_translation();
+        let world = match &origin {
+            Some(origin) => origin.to_world(translation),
+            None => translation.as_dvec3(),
+        };
+        let fit = bake.problem().is_none() && fits(bake, &volume.def, world, rotation, now);
+        let bake = bake.clone();
+        let inner = volume.bypass_change_detection();
+        inner.tried = true;
+        if !fit {
+            debug!("the light kept for a volume does not fit it any more, it is taken in anew");
+            continue;
+        }
+        inner.from_file = true;
+        inner.settling = true;
+        inner.stale = false;
+        show(&mut commands, &mut images, entity, &mut volume, &bake);
+    }
+}
+
 /// Finds the volumes whose light no longer fits.
 fn watch(
     origin: Option<Res<WorldOrigin>>,
@@ -282,13 +428,12 @@ fn watch(
             None => translation.as_dvec3(),
         };
         let reach = volume.def.size.max_element() + 20.0;
-        let stale = baked.size != volume.def.size
-            || baked.cells != volume.def.cells()
-            || baked.place.distance(world) > 0.05
-            || baked.rotation.angle_between(rotation) > 0.01
-            || (baked.day - day).abs() > DAY_STEP
-            || (baked.twilight - twilight).abs() > TWILIGHT_STEP
-            || (capture.arrived.iter()).any(|at| at.distance(translation) < reach);
+        let arrived = (capture.arrived.iter()).any(|at| at.distance(translation) < reach);
+        let stale = !fits(baked, &volume.def, world, rotation, (day, twilight))
+            || arrived && !volume.settling;
+        if volume.settling && capture.quiet >= SETTLE {
+            volume.bypass_change_detection().settling = false;
+        }
         if stale && !volume.stale {
             volume.bypass_change_detection().stale = true;
         }
@@ -396,7 +541,10 @@ fn bake(
             }
             if last {
                 if let Ok((_, mut volume, _)) = volumes.get_mut(bake.volume) {
-                    volume.bypass_change_detection().taking = false;
+                    let volume = volume.bypass_change_detection();
+                    volume.taking = false;
+                    volume.from_file = false;
+                    volume.fresh = true;
                 }
                 baking.now = None;
                 capture.taker = None;
@@ -450,8 +598,9 @@ fn bake(
     let (day, twilight) = sky
         .as_ref()
         .map_or((1.0, 0.0), |sky| (sky.state.day_factor, sky.state.twilight));
-    let waiting =
-        (volumes.iter_mut()).find(|(_, volume, _)| volume.stale || volume.baked.is_none());
+    let waiting = (volumes.iter_mut()).find(|(_, volume, _)| {
+        (volume.stale || volume.baked.is_none()) && !volume.waits_for_file()
+    });
     let Some((entity, mut volume, place)) = waiting else {
         return;
     };
@@ -476,6 +625,7 @@ fn bake(
                 None => translation.as_dvec3(),
             },
             rotation,
+            bounces: volume.def.passes(),
             day,
             twilight,
             scale: crate::capture::scale(),
@@ -658,6 +808,42 @@ mod tests {
         assert_eq!(read(1, 0, 5), 5.0);
         assert_eq!(read(1, 2, 5), 6.0);
         assert_eq!(read(0, 0, 1), 0.0);
+    }
+
+    #[test]
+    fn kept_light_fits_while_the_volume_and_the_day_stay() {
+        let def = LightVolumeDef {
+            size: Vec3::new(8.0, 4.0, 8.0),
+            spacing: 1.0,
+            ..default()
+        };
+        let place = DVec3::new(1.0e6, 2.0, -3.0);
+        let baked = LightBakeDef {
+            size: def.size,
+            cells: def.cells(),
+            place,
+            rotation: Quat::IDENTITY,
+            bounces: def.passes(),
+            day: 1.0,
+            ..default()
+        };
+        let now = (1.0, 0.0);
+        assert!(fits(&baked, &def, place, Quat::IDENTITY, now));
+        // a little float noise of where it is does not count
+        assert!(fits(&baked, &def, place + DVec3::splat(0.01), Quat::IDENTITY, now));
+        assert!(!fits(&baked, &def, place + DVec3::X, Quat::IDENTITY, now));
+        assert!(!fits(&baked, &def, place, Quat::from_rotation_y(0.3), now));
+        assert!(!fits(&baked, &def, place, Quat::IDENTITY, (0.2, 0.0)));
+        let bigger = LightVolumeDef {
+            size: Vec3::new(9.0, 4.0, 8.0),
+            ..def.clone()
+        };
+        assert!(!fits(&baked, &bigger, place, Quat::IDENTITY, now));
+        let more = LightVolumeDef {
+            bounces: 3,
+            ..def.clone()
+        };
+        assert!(!fits(&baked, &more, place, Quat::IDENTITY, now));
     }
 
     #[test]

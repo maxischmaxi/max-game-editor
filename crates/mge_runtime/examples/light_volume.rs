@@ -6,10 +6,12 @@
 //! `--shot file.png` saves a picture once the light was taken in and quits,
 //! with `--off` the volume stays off for it. `--lamp` lights the room by a
 //! lamp over the floor instead of the sun, `--free` draws without vsync to
-//! measure the frames.
+//! measure the frames. `--keep file` writes the light once taken in,
+//! `--stored file` lights with what was written instead of taking it in.
 
 use bevy::prelude::*;
 use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
+use mge_runtime::MgeLightBake;
 use mge_runtime::prelude::*;
 
 fn main() {
@@ -40,6 +42,10 @@ fn main() {
             },
         ))
         .insert_resource(Shot(shot))
+        .insert_resource(Files {
+            keep: value(&args, "--keep"),
+            stored: value(&args, "--stored"),
+        })
         .insert_resource(Lamp(args.iter().any(|arg| arg == "--lamp")))
         .add_systems(Startup, setup)
         .add_systems(Update, (toggle, take))
@@ -48,6 +54,18 @@ fn main() {
 
 #[derive(Resource)]
 struct Shot(Option<String>);
+
+/// Where the light is written to and read from.
+#[derive(Resource)]
+struct Files {
+    keep: Option<String>,
+    stored: Option<String>,
+}
+
+fn value(args: &[String], name: &str) -> Option<String> {
+    let at = args.iter().position(|arg| arg == name)?;
+    args.get(at + 1).cloned()
+}
 
 /// Whether a lamp lights the room instead of the sun.
 #[derive(Resource)]
@@ -59,6 +77,8 @@ const WALL: f32 = 0.2;
 
 fn setup(
     mut commands: Commands,
+    files: Res<Files>,
+    mut bakes: ResMut<Assets<MgeLightBake>>,
     lamp: Res<Lamp>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -167,12 +187,19 @@ fn setup(
         Transform::from_xyz(10.0, 7.0, 1.0).looking_at(Vec3::ZERO, Vec3::Y),
         ));
     }
+    let stored = files.stored.as_ref().map(|file| {
+        let bytes = std::fs::read(file).expect("the light file is there");
+        let def = <mge_runtime::format::LightBakeDef as mge_runtime::format::Document>::from_bytes(&bytes)
+            .expect("the light file is read");
+        bakes.add(MgeLightBake { def })
+    });
     commands.spawn((
         LightVolume::new(mge_runtime::format::LightVolumeDef {
             size: 2.0 * ROOM,
             spacing: 1.0,
             ..default()
-        }),
+        })
+        .with_stored(stored),
         Transform::from_translation(Vec3::new(0.0, y, 0.0)),
     ));
     commands.spawn((
@@ -209,14 +236,15 @@ fn take(
     time: Res<Time>,
     shot: Res<Shot>,
     graphics: Res<GraphicsSettings>,
-    volumes: Query<&LightVolume>,
+    files: Res<Files>,
+    mut volumes: Query<&mut LightVolume>,
     mut measure: Local<Measure>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let measure = &mut *measure;
     measure.frames += 1;
     measure.seconds += time.delta_secs();
-    let baking = graphics.effects.light_volumes && volumes.iter().any(LightVolume::is_baking);
+    let baking = graphics.effects.light_volumes && volumes.iter().any(|volume| volume.is_baking());
     match measure.done {
         None if baking && measure.frames > 2 => {
             measure.longest = measure.longest.max(time.delta_secs());
@@ -239,6 +267,15 @@ fn take(
         None => {}
         Some(_) if measure.after.len() < 1000 => measure.after.push(time.delta_secs()),
         Some(_) => {}
+    }
+    if let Some(keep) = &files.keep {
+        for mut volume in &mut volumes {
+            if let Some(bake) = volume.take_fresh() {
+                let bytes = mge_runtime::format::Document::to_bytes(&bake).expect("the light is written");
+                std::fs::write(keep, bytes).expect("the light file is written");
+                info!("the light was kept in {keep}");
+            }
+        }
     }
     let Some(file) = &shot.0 else {
         // the first frames after it still upload what was taken in

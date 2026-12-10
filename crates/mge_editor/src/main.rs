@@ -67,6 +67,7 @@ mod ui;
 mod ui_edit;
 mod sheet_edit;
 mod vfx_edit;
+mod volume_fit;
 mod vfx_stage;
 mod ui_stage;
 mod undo_tree;
@@ -401,6 +402,7 @@ fn main() {
     app.add_plugins(nav::plugin);
     app.add_plugins(path_edit::plugin);
     app.add_plugins(decal_edit::plugin);
+    app.add_plugins(volume_fit::plugin);
     app.add_plugins(beside::plugin);
     match bench {
         Some(config) => bench::plugin(&mut app, config),

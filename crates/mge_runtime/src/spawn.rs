@@ -369,7 +369,8 @@ impl Spawner<'_, '_> {
                 self.commands.entity(entity).insert(probe);
             }
             ComponentDef::LightVolume(def) => {
-                let volume = crate::volume::LightVolume::new(def.clone());
+                let stored = def.baked.as_ref().and_then(|baked| deps.lights.get(baked));
+                let volume = crate::volume::LightVolume::new(def.clone()).with_stored(stored.cloned());
                 self.commands.entity(entity).insert(volume);
             }
             ComponentDef::PathFollower(def) => {
@@ -916,6 +917,7 @@ fn merge_deps(base: &Deps, extra: &Deps) -> Deps {
         normals: merge(&base.normals, &extra.normals),
         sheets: merge(&base.sheets, &extra.sheets),
         decals: merge(&base.decals, &extra.decals),
+        lights: merge(&base.lights, &extra.lights),
     }
 }
 
