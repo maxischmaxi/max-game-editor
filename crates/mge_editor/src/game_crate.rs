@@ -89,6 +89,15 @@ pub fn create(plan: &Plan) -> std::io::Result<PathBuf> {
     if folder.exists() {
         return Err(std::io::Error::other(format!("{} already exists", folder.display())));
     }
+    let made = write_crate(plan, folder.clone());
+    // half a crate would be refused as already there next time
+    if made.is_err() {
+        let _ = fs::remove_dir_all(&folder);
+    }
+    made
+}
+
+fn write_crate(plan: &Plan, folder: PathBuf) -> std::io::Result<PathBuf> {
     let package = package(plan.project);
     let engine = fs::canonicalize(ENGINE).unwrap_or_else(|_| PathBuf::from(ENGINE));
     let (physics, plugins) = match plan.kind {

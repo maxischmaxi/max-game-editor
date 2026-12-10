@@ -283,8 +283,14 @@ pub fn move_node(
         .map(|child| child.id)
         .collect();
     let at = before.and_then(|before| others.iter().position(|other| *other == before));
+    // a step is only taken for a move that happens
+    let mut moved = doc.def.clone();
+    moved.reparent(id, parent, at.unwrap_or(others.len()));
+    if moved == doc.def {
+        return Ok(());
+    }
     doc.checkpoint(false);
-    doc.def.reparent(id, parent, at.unwrap_or(others.len()));
+    doc.def = moved;
     doc.touch();
     Ok(())
 }
@@ -413,6 +419,9 @@ pub fn rename_style(doc: &mut UiDoc, old: &str, new: &str) -> bool {
 
 /// Removes a style, what used it goes on without one.
 pub fn delete_style(doc: &mut UiDoc, name: &str) {
+    if doc.def.styles.iter().all(|style| style.name != name) {
+        return;
+    }
     doc.checkpoint(false);
     doc.def.styles.retain(|style| style.name != name);
     for look in looks(&mut doc.def) {

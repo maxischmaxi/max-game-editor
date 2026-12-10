@@ -174,6 +174,7 @@ fn sample_material() -> MaterialDef {
         textures: vec![ShaderTexture {
             name: "noise".into(),
             texture: "assets/noise.png".into(),
+            data: true,
         }],
     })
 }
@@ -409,6 +410,7 @@ fn skies_roundtrip() {
             textures: vec![ShaderTexture {
                 name: "stars".into(),
                 texture: "assets/stars.png".into(),
+                data: false,
             }],
         });
         map.sky = Some(sky);

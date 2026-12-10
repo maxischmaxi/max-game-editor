@@ -187,7 +187,10 @@ pub(crate) fn update(
     let now = key(&uniform);
     let moved = now.len() != light.key.len()
         || (now.iter().zip(&light.key)).any(|(now, before)| (now - before).abs() > STEP);
-    let lost = !images.contains(&light.diffuse) || !images.contains(&light.specular);
+    // the handles start as the default one, an image every texture slot
+    // without its own falls back to: writing a cube there breaks them all
+    let own = |handle: &Handle<Image>| *handle != Handle::default() && images.contains(handle);
+    let lost = !own(&light.diffuse) || !own(&light.specular);
     if moved || lost {
         let (diffuse, specular) = cubes(&uniform);
         let diffuse = image(DIFFUSE, 1, &diffuse);

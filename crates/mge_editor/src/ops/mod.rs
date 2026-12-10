@@ -325,7 +325,13 @@ struct Inner {
     receiver: mpsc::Receiver<Request>,
     /// Work that takes frames, what came after it waits its turn.
     running: Option<Running>,
+    /// Requests that came while work ran, in order.
+    held: std::collections::VecDeque<Request>,
 }
+
+/// Ops that run beside work that takes frames instead of waiting behind
+/// it: stopping a job must not wait for the wait on that job.
+const BESIDE: &[&str] = &["job_cancel"];
 
 /// The requests the main thread has not run yet.
 #[derive(Resource)]
@@ -343,6 +349,7 @@ pub fn channel(mode: Mode, wake: impl Fn() + Send + Sync + 'static) -> (Sender, 
         inner: Mutex::new(Inner {
             receiver,
             running: None,
+            held: Default::default(),
         }),
         mode,
         wake: wake.clone(),
@@ -382,6 +389,19 @@ pub fn pump(world: &mut World) {
                     let result = match polled {
                         Ok(None) => {
                             inner.running = Some(running);
+                            // what may run beside it runs now, the rest waits
+                            while let Ok(request) = inner.receiver.try_recv() {
+                                if !BESIDE.contains(&request.op.as_str()) {
+                                    inner.held.push_back(request);
+                                    continue;
+                                }
+                                match start(&mut ctx, &request.op, request.args) {
+                                    Outcome::Done(result) => (request.answer)(result),
+                                    Outcome::Pending(_) => (request.answer)(Err(OpError::failed(
+                                        format!("{} cannot run beside other work", request.op),
+                                    ))),
+                                }
+                            }
                             // frames have to go on while it works
                             wake();
                             return;
@@ -395,7 +415,8 @@ pub fn pump(world: &mut World) {
                     (running.answer)(result);
                     continue;
                 }
-                let Ok(request) = inner.receiver.try_recv() else {
+                let Some(request) = (inner.held.pop_front()).or_else(|| inner.receiver.try_recv().ok())
+                else {
                     return;
                 };
                 // given up on while it waited, it must not happen after all

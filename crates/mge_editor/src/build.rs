@@ -457,6 +457,7 @@ impl BuildPlan {
         tell(Event::Stage(Stage::Export, None));
         progress.set(0.02);
         let data = output.join(SHARED);
+        let _leftover = Leftover { data: &data, cancel };
         if data.exists() {
             fs::remove_dir_all(&data).map_err(failed)?;
         }
@@ -1025,6 +1026,20 @@ pub fn preflight(
         });
     }
     checks
+}
+
+/// Takes the exported data away again when the build was cancelled.
+struct Leftover<'a> {
+    data: &'a Path,
+    cancel: &'a AtomicBool,
+}
+
+impl Drop for Leftover<'_> {
+    fn drop(&mut self) {
+        if self.cancel.load(Ordering::Relaxed) {
+            let _ = fs::remove_dir_all(self.data);
+        }
+    }
 }
 
 #[cfg(test)]

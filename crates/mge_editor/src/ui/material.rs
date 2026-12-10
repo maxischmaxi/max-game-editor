@@ -358,6 +358,8 @@ fn custom_ui(ui: &mut egui::Ui, material: &mut CustomMaterialDef, catalog: &Cata
                 ui.weak(format!("{index}"));
                 ui.add(egui::TextEdit::singleline(&mut texture.name).desired_width(90.0));
                 pick_required(ui, "file", &mut texture.texture, &catalog.images);
+                ui.checkbox(&mut texture.data, "data")
+                    .on_hover_text("Normals, roughness and the like: read linear, not as colour");
                 if theme::icon_button(ui, theme::icon::X, "Remove").clicked() {
                     remove = Some(index);
                 }
@@ -375,6 +377,7 @@ fn custom_ui(ui: &mut egui::Ui, material: &mut CustomMaterialDef, catalog: &Cata
         material.textures.push(ShaderTexture {
             name: format!("texture_{}", material.textures.len()),
             texture: AssetRef::new(*image),
+            data: false,
         });
     }
     if catalog.images.is_empty() {

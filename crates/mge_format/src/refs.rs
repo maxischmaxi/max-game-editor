@@ -303,6 +303,7 @@ impl References for MaterialDef {
                 for node in &mut graph.nodes {
                     if let crate::MaterialNodeKind::Texture {
                         texture: Some(texture),
+                        ..
                     } = &mut node.kind
                     {
                         visit(texture);

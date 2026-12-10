@@ -175,6 +175,19 @@ pub fn check(root: &Path) -> std::result::Result<(), String> {
 /// Writes the project of `template` into the empty or missing folder `root`.
 pub fn create(template: Template, root: &Path) -> Result {
     check(root)?;
+    let existed = root.exists();
+    let made = fill(template, root);
+    // a project half written would be refused as not empty next time
+    if made.is_err() {
+        let _ = fs::remove_dir_all(root);
+        if existed {
+            let _ = fs::create_dir(root);
+        }
+    }
+    made
+}
+
+fn fill(template: Template, root: &Path) -> Result {
     fs::create_dir_all(root)?;
     let name = root
         .file_name()

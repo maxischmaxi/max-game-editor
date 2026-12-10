@@ -716,6 +716,7 @@ fn shader(ui: &mut egui::Ui, sky: &mut SkyDef, catalog: &Catalog, template: &mut
                 custom.textures.push(ShaderTexture {
                     name: format!("texture_{}", custom.textures.len()),
                     texture: AssetRef::new(images[0]),
+                    data: false,
                 });
                 whole = true;
             }

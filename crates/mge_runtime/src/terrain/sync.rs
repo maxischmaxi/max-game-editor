@@ -2170,14 +2170,25 @@ impl Terrain<'_, '_> {
         self.terrains
             .iter()
             .filter_map(|(terrain, transform)| {
-                // turned and scaled with its root as it is drawn, exact while
-                // the root only turns about the vertical
+                // turned and scaled with its root as it is drawn; a tilted
+                // root moves the point under (x, z) with its height, the
+                // height is found again until the point stays put
                 let affine = transform.affine();
-                let local = affine
-                    .inverse()
-                    .transform_point3(Vec3::new(x, transform.translation().y, z));
-                let (height, normal) = self.sample(terrain, Vec2::new(local.x, local.z))?;
-                let world = affine.transform_point3(Vec3::new(local.x, height, local.z));
+                let inverse = affine.inverse();
+                let mut y = transform.translation().y;
+                let mut found = None;
+                for _ in 0..8 {
+                    let local = inverse.transform_point3(Vec3::new(x, y, z));
+                    let (height, normal) = self.sample(terrain, Vec2::new(local.x, local.z))?;
+                    let world = affine.transform_point3(Vec3::new(local.x, height, local.z));
+                    let settled = (world.y - y).abs() < 1e-4;
+                    y = world.y;
+                    found = Some((world, normal));
+                    if settled {
+                        break;
+                    }
+                }
+                let (world, normal) = found?;
                 let normal = (affine.matrix3.inverse().transpose() * Vec3A::from(normal))
                     .normalize_or(Vec3A::Y);
                 Some((world.y, normal.into()))

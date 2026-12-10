@@ -888,7 +888,8 @@ fn state_props(
             if let Some(at) = gone {
                 children.remove(at);
             }
-            if ui.button("Add clip").clicked() {
+            // without clips the new child would point at none
+            if ui.add_enabled(!def.clips.is_empty(), egui::Button::new("Add clip")).clicked() {
                 let value = children.last().map_or(0.0, |child| child.0 + 1.0);
                 children.push((value, MotionDef::Clip(0)));
             }
@@ -910,7 +911,7 @@ fn state_props(
             if let Some(at) = gone {
                 children.remove(at);
             }
-            if ui.button("Add clip").clicked() {
+            if ui.add_enabled(!def.clips.is_empty(), egui::Button::new("Add clip")).clicked() {
                 children.push((Vec2::ZERO, MotionDef::Clip(0)));
             }
         }

@@ -724,11 +724,11 @@ impl AssetLoader for MgeMaterialLoader {
                 Some(ctx.labeled_asset_scope(SHADER_MATERIAL_LABEL, |ctx| {
                     let shader = ctx.load(resolve(&root, &custom.shader));
                     // repeating and with a mip chain as the textures of the standard
-                    // material, the slot does not tell color from data
+                    // material, data slots read linear
                     let slots: Vec<Handle<Image>> = custom
                         .textures
                         .iter()
-                        .map(|slot| load_texture(&slot.texture, true, &root, ctx))
+                        .map(|slot| load_texture(&slot.texture, !slot.data, &root, ctx))
                         .collect();
                     textures.extend(slots.iter().cloned());
                     Ok::<_, MgeLoadError>(MgeShaderMaterial {
@@ -776,8 +776,8 @@ fn graph_material(
         Shader::from_wesl(compiled.source, path),
     );
     ctx.labeled_asset_scope(SHADER_MATERIAL_LABEL, |ctx| {
-        let slots: Vec<Handle<Image>> = (compiled.textures.iter())
-            .map(|texture| load_texture(texture, true, root, ctx))
+        let slots: Vec<Handle<Image>> = (compiled.textures.iter().zip(&compiled.data))
+            .map(|(texture, data)| load_texture(texture, !data, root, ctx))
             .collect();
         textures.extend(slots.iter().cloned());
         Ok::<_, MgeLoadError>(MgeShaderMaterial {

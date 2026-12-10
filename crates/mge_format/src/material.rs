@@ -209,6 +209,10 @@ pub struct ShaderParam {
 pub struct ShaderTexture {
     pub name: String,
     pub texture: AssetRef,
+    /// Holds data such as normals or roughness, read linear instead of as
+    /// sRGB colour.
+    #[serde(default)]
+    pub data: bool,
 }
 
 /// Material driven by a user shader on top of the standard pbr inputs.

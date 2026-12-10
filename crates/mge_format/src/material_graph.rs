@@ -30,7 +30,12 @@ pub enum MaterialNodeKind {
     /// A value the material is given, changed without building the shader again.
     Parameter { name: String, value: Vec4 },
     /// Reads a texture at the uv given, the uv of the mesh if none.
-    Texture { texture: Option<AssetRef> },
+    Texture {
+        texture: Option<AssetRef>,
+        /// Holds data such as normals or roughness, read linear.
+        #[serde(default)]
+        data: bool,
+    },
     Add,
     Subtract,
     Multiply,
@@ -159,7 +164,7 @@ impl MaterialNodeKind {
                     value: Vec4::ONE,
                 },
             ),
-            ("Value", Self::Texture { texture: None }),
+            ("Value", Self::Texture { texture: None, data: false }),
             ("Math", Self::Add),
             ("Math", Self::Subtract),
             ("Math", Self::Multiply),
@@ -237,6 +242,8 @@ pub struct CompiledGraph {
     pub params: Vec<Vec4>,
     /// `texture_i`, in order.
     pub textures: Vec<AssetRef>,
+    /// Whether `texture_i` holds data and is read linear.
+    pub data: Vec<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -475,15 +482,17 @@ impl GraphMaterialDef {
                     slots[node as usize] = Some(compiled.params.len());
                     compiled.params.push(*value);
                 }
-                MaterialNodeKind::Texture { texture } => {
+                MaterialNodeKind::Texture { texture, data } => {
                     let texture = texture.clone().ok_or(GraphError::NoTexture(node))?;
-                    let slot = match compiled.textures.iter().position(|t| *t == texture) {
+                    let same = |(t, d): (&AssetRef, &bool)| *t == texture && d == data;
+                    let slot = match (compiled.textures.iter().zip(&compiled.data)).position(same) {
                         Some(slot) => slot,
                         None if compiled.textures.len() >= MAX_SHADER_TEXTURES => {
                             return Err(GraphError::TooManyTextures);
                         }
                         None => {
                             compiled.textures.push(texture);
+                            compiled.data.push(*data);
                             compiled.textures.len() - 1
                         }
                     };
@@ -670,6 +679,7 @@ mod tests {
         let mut graph = GraphMaterialDef::default();
         graph.nodes.push(node(MaterialNodeKind::Texture {
             texture: Some(AssetRef::new("textures/a.png")),
+            data: false,
         }));
         graph.nodes.push(node(MaterialNodeKind::Parameter {
             name: "tint".into(),
@@ -781,7 +791,7 @@ mod tests {
     #[test]
     fn missing_textures_and_outputs_are_errors() {
         let mut graph = tinted();
-        graph.nodes[1].kind = MaterialNodeKind::Texture { texture: None };
+        graph.nodes[1].kind = MaterialNodeKind::Texture { texture: None, data: false };
         assert_eq!(graph.compile(), Err(GraphError::NoTexture(1)));
         graph.nodes.remove(0);
         assert_eq!(graph.compile(), Err(GraphError::NoOutput));
