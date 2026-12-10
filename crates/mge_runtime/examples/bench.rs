@@ -28,7 +28,9 @@ fn main() {
         std::process::exit(2);
     };
     let path = path.canonicalize().unwrap_or(path);
-    let root = path.parent().map(|root| root.to_string_lossy().into_owned());
+    let root = path
+        .parent()
+        .map(|root| root.to_string_lossy().into_owned());
     let world = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -63,12 +65,21 @@ fn main() {
         .add_systems(Startup, (setup, crowd))
         .add_systems(Update, (open, fly))
         .add_observer(|shifted: On<OriginShifted>, origin: Res<WorldOrigin>| {
-            info!("the scene moved back by {}, the origin is at {}", shifted.by, origin.offset());
+            info!(
+                "the scene moved back by {}, the origin is at {}",
+                shifted.by,
+                origin.offset()
+            );
         })
         .run();
 }
 
-fn setup(mut commands: Commands, server: Res<AssetServer>, open: Res<Open>, config: Res<BenchConfig>) {
+fn setup(
+    mut commands: Commands,
+    server: Res<AssetServer>,
+    open: Res<Open>,
+    config: Res<BenchConfig>,
+) {
     commands.insert_resource(ActiveWorld(server.load(open.world.clone())));
     let transform = config
         .view

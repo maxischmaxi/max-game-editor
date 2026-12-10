@@ -1,8 +1,6 @@
 //! Renderer setup: fast debug builds, shadow and draw call settings.
 
-use bevy::light::{
-    CascadeShadowConfigBuilder, DirectionalLightShadowMap, PointLightShadowMap,
-};
+use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, PointLightShadowMap};
 use bevy::prelude::*;
 
 use crate::graphics::NoGraphicsSettings;
@@ -100,7 +98,13 @@ pub(crate) struct RenderSettingsSystems;
 pub(crate) fn plugin(app: &mut App, settings: RenderSettings) {
     app.insert_resource(settings).add_systems(
         PostUpdate,
-        (shadow_maps, cascades, shadow_switch, shadow_budget, draw_mode)
+        (
+            shadow_maps,
+            cascades,
+            shadow_switch,
+            shadow_budget,
+            draw_mode,
+        )
             .in_set(RenderSettingsSystems)
             .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
     );
@@ -111,7 +115,10 @@ fn shadow_maps(
     mut directional: ResMut<DirectionalLightShadowMap>,
     mut point: ResMut<PointLightShadowMap>,
 ) {
-    let size = settings.shadow_map_size.clamp(256, 8192).next_power_of_two();
+    let size = settings
+        .shadow_map_size
+        .clamp(256, 8192)
+        .next_power_of_two();
     if directional.size != size {
         directional.size = size;
     }
@@ -264,9 +271,13 @@ fn draw_mode(
         }
         // a prepass an effect or the game put there stays theirs
         if culls && !depth {
-            commands.entity(entity).try_insert((DepthPrepass, CullingPrepass));
+            commands
+                .entity(entity)
+                .try_insert((DepthPrepass, CullingPrepass));
         } else if !culls && own {
-            commands.entity(entity).try_remove::<(DepthPrepass, CullingPrepass)>();
+            commands
+                .entity(entity)
+                .try_remove::<(DepthPrepass, CullingPrepass)>();
         }
     }
 }
@@ -307,7 +318,12 @@ mod tests {
         let far = world.spawn(spot(9.0, true)).id();
         let never = world.spawn(spot(0.5, false)).id();
         app.update();
-        let casts = |app: &App, entity| app.world().get::<SpotLight>(entity).unwrap().shadow_maps_enabled;
+        let casts = |app: &App, entity| {
+            app.world()
+                .get::<SpotLight>(entity)
+                .unwrap()
+                .shadow_maps_enabled
+        };
         assert!(casts(&app, near) && !casts(&app, far) && !casts(&app, never));
 
         // the camera moves to the other light
@@ -317,7 +333,9 @@ mod tests {
         assert!(!casts(&app, near) && casts(&app, far));
 
         // without a budget every light that wanted shadows has them again
-        app.world_mut().resource_mut::<RenderSettings>().local_shadows = None;
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .local_shadows = None;
         app.update();
         assert!(casts(&app, near) && casts(&app, far) && !casts(&app, never));
         assert!(app.world().get::<ShadowsOverBudget>(near).is_none());
@@ -343,17 +361,23 @@ mod tests {
         assert_eq!(world.resource::<DirectionalLightShadowMap>().size, 1024);
         assert!(world.get::<NoIndirectDrawing>(camera).is_some());
 
-        app.world_mut().resource_mut::<RenderSettings>().direct_drawing = false;
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .direct_drawing = false;
         app.update();
         assert!(app.world().get::<NoIndirectDrawing>(camera).is_none());
         assert!(app.world().get::<OcclusionCulling>(camera).is_none());
 
         // culling brings the depth prepass and takes it along again
-        app.world_mut().resource_mut::<RenderSettings>().occlusion_culling = true;
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .occlusion_culling = true;
         app.update();
         assert!(app.world().get::<OcclusionCulling>(camera).is_some());
         assert!(app.world().get::<DepthPrepass>(camera).is_some());
-        app.world_mut().resource_mut::<RenderSettings>().direct_drawing = true;
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .direct_drawing = true;
         app.update();
         assert!(app.world().get::<OcclusionCulling>(camera).is_none());
         assert!(app.world().get::<DepthPrepass>(camera).is_none());

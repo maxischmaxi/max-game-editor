@@ -25,7 +25,11 @@ use bevy::{
     window::PrimaryWindow,
     winit::{UpdateMode, WinitSettings},
 };
-use mge_runtime::{MapReady, MgeMap, mipmaps::MipQueue, terrain::{TerrainLook, TerrainTiles}};
+use mge_runtime::{
+    MapReady, MgeMap,
+    mipmaps::MipQueue,
+    terrain::{TerrainLook, TerrainTiles},
+};
 
 use crate::{
     Editor,
@@ -67,10 +71,16 @@ pub enum Finish {
 
 enum Stage {
     Loading,
-    Building { settled: u32 },
+    Building {
+        settled: u32,
+    },
     /// Compiles what the usual view needs, then what an overview needs.
-    Warming { overview: bool },
-    Opening { frames: u32 },
+    Warming {
+        overview: bool,
+    },
+    Opening {
+        frames: u32,
+    },
     Shooting,
 }
 
@@ -163,7 +173,9 @@ pub fn announce(app: &mut App) {
 
 fn count_pipelines(cache: Res<PipelineCache>, counts: Res<PipelineCounts>) {
     let counts = &counts.0;
-    counts.total.store(cache.pipelines().count(), Ordering::Relaxed);
+    counts
+        .total
+        .store(cache.pipelines().count(), Ordering::Relaxed);
     counts
         .waiting
         .store(cache.waiting_pipelines().count(), Ordering::Relaxed);
@@ -226,10 +238,7 @@ fn loaded(map: &MgeMap, server: &AssetServer) -> (usize, usize) {
         total += 1;
         // broken and hand made assets are not waited for, like the spawner does
         if server.is_loaded_with_dependencies(id)
-            || matches!(
-                server.get_load_state(id),
-                None | Some(LoadState::Failed(_))
-            )
+            || matches!(server.get_load_state(id), None | Some(LoadState::Failed(_)))
             || matches!(
                 server.recursive_dependency_load_state(id),
                 RecursiveDependencyLoadState::Failed(_)
@@ -283,7 +292,11 @@ fn drive(
                 boot.stage = Stage::Building { settled: 0 };
                 boot.report(0.55, "Building scene".into());
             } else {
-                let share = if total == 0 { 0.0 } else { done as f32 / total as f32 };
+                let share = if total == 0 {
+                    0.0
+                } else {
+                    done as f32 / total as f32
+                };
                 let label = if total == 0 {
                     "Loading assets".into()
                 } else {

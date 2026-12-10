@@ -34,16 +34,21 @@ fn main() {
         .insert_resource(Setup {
             shot: value("--shot"),
             preset,
-            hour: value("--hour").and_then(|hour| hour.parse().ok()).unwrap_or(10.0),
+            hour: value("--hour")
+                .and_then(|hour| hour.parse().ok())
+                .unwrap_or(10.0),
             own: args.iter().any(|arg| arg == "--own"),
             top: args.iter().any(|arg| arg == "--top"),
         })
         .add_systems(Startup, setup)
         // after the map set its own starting hour
-        .add_systems(PostStartup, |setup: Res<Setup>, mut clock: ResMut<TimeOfDay>| {
-            clock.hour = setup.hour;
-            clock.paused = true;
-        })
+        .add_systems(
+            PostStartup,
+            |setup: Res<Setup>, mut clock: ResMut<TimeOfDay>| {
+                clock.hour = setup.hour;
+                clock.paused = true;
+            },
+        )
         .add_systems(Update, (keys, own_clouds, take))
         .run();
 }
@@ -93,7 +98,11 @@ fn setup(
         commands.spawn((
             Mesh3d(block.clone()),
             MeshMaterial3d(stone.clone()),
-            Transform::from_xyz(angle.cos() * (20.0 + i as f32 * 6.0), 4.0, -30.0 - i as f32 * 12.0),
+            Transform::from_xyz(
+                angle.cos() * (20.0 + i as f32 * 6.0),
+                4.0,
+                -30.0 - i as f32 * 12.0,
+            ),
         ));
     }
 
@@ -101,7 +110,12 @@ fn setup(
         clouds: (setup.preset != CloudPreset::Clear).then(|| CloudsDef::preset(setup.preset)),
         ..default()
     };
-    commands.spawn((Name::new("Map"), MapSky(sky), Transform::default(), Visibility::default()));
+    commands.spawn((
+        Name::new("Map"),
+        MapSky(sky),
+        Transform::default(),
+        Visibility::default(),
+    ));
     clouds.draw_in_sky = !setup.own;
 
     // the clouds of the game, hidden while the sky draws its own
@@ -179,9 +193,17 @@ fn keys(
 fn own_clouds(clouds: Res<SkyClouds>, mut puffs: Query<(&Puff, &mut Transform, &mut Visibility)>) {
     for (puff, mut transform, mut visibility) in &mut puffs {
         let ray = Vec3::new(puff.0.x, PUFF_HEIGHT, puff.0.y).normalize();
-        let cover = if clouds.draw_in_sky { 0.0 } else { clouds.cover_at(ray) };
+        let cover = if clouds.draw_in_sky {
+            0.0
+        } else {
+            clouds.cover_at(ray)
+        };
         let shown = cover > 0.05;
-        let wanted = if shown { Visibility::Inherited } else { Visibility::Hidden };
+        let wanted = if shown {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
         if *visibility != wanted {
             *visibility = wanted;
         }

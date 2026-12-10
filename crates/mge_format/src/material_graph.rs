@@ -28,7 +28,10 @@ pub enum MaterialNodeKind {
     Color(Rgba),
     Vector(Vec4),
     /// A value the material is given, changed without building the shader again.
-    Parameter { name: String, value: Vec4 },
+    Parameter {
+        name: String,
+        value: Vec4,
+    },
     /// Reads a texture at the uv given, the uv of the mesh if none.
     Texture {
         texture: Option<AssetRef>,
@@ -164,7 +167,13 @@ impl MaterialNodeKind {
                     value: Vec4::ONE,
                 },
             ),
-            ("Value", Self::Texture { texture: None, data: false }),
+            (
+                "Value",
+                Self::Texture {
+                    texture: None,
+                    data: false,
+                },
+            ),
             ("Math", Self::Add),
             ("Math", Self::Subtract),
             ("Math", Self::Multiply),
@@ -360,7 +369,11 @@ fn number(value: f32) -> String {
     // always with a point, wgsl reads 1 as an integer
     let text = format!("{value:?}");
     if text.contains(['.', 'e', 'N', 'i']) {
-        if value.is_finite() { text } else { "0.0".into() }
+        if value.is_finite() {
+            text
+        } else {
+            "0.0".into()
+        }
     } else {
         format!("{text}.0")
     }
@@ -413,7 +426,8 @@ impl GraphMaterialDef {
         {
             return false;
         }
-        self.links.retain(|link| !(link.to == to && link.input == input));
+        self.links
+            .retain(|link| !(link.to == to && link.input == input));
         self.links.push(MaterialLink {
             from,
             output,
@@ -438,7 +452,11 @@ impl GraphMaterialDef {
             if std::mem::replace(seen, true) {
                 continue;
             }
-            stack.extend((self.links.iter()).filter(|link| link.to == node).map(|link| link.from));
+            stack.extend(
+                (self.links.iter())
+                    .filter(|link| link.to == node)
+                    .map(|link| link.from),
+            );
         }
         false
     }
@@ -449,7 +467,8 @@ impl GraphMaterialDef {
             return;
         }
         self.nodes.remove(node as usize);
-        self.links.retain(|link| link.from != node && link.to != node);
+        self.links
+            .retain(|link| link.from != node && link.to != node);
         for link in &mut self.links {
             if link.from > node {
                 link.from -= 1;
@@ -521,7 +540,8 @@ impl GraphMaterialDef {
             let out = |value: String| format!("    let n{node}_0 = {value};\n");
             let line = match kind {
                 MaterialNodeKind::Output => {
-                    let base = |index: usize| self.link_into(node, index as u8).map(|_| input(index));
+                    let base =
+                        |index: usize| self.link_into(node, index as u8).map(|_| input(index));
                     let mut text = String::new();
                     if let Some(color) = base(0) {
                         let _ = writeln!(
@@ -539,7 +559,10 @@ impl GraphMaterialDef {
                         );
                     }
                     if let Some(metallic) = base(3) {
-                        let _ = writeln!(text, "    pbr_input.material.metallic = saturate({metallic}.x);");
+                        let _ = writeln!(
+                            text,
+                            "    pbr_input.material.metallic = saturate({metallic}.x);"
+                        );
                     }
                     if let Some(roughness) = base(4) {
                         let _ = writeln!(
@@ -572,9 +595,10 @@ impl GraphMaterialDef {
                     )
                 }
                 MaterialNodeKind::Vector(value) => out(vector(*value)),
-                MaterialNodeKind::Parameter { .. } => {
-                    out(format!("params.values[{}]", slots[node as usize].unwrap_or(0)))
-                }
+                MaterialNodeKind::Parameter { .. } => out(format!(
+                    "params.values[{}]",
+                    slots[node as usize].unwrap_or(0)
+                )),
                 MaterialNodeKind::Texture { .. } => {
                     let slot = slots[node as usize].unwrap_or(0);
                     let at = match self.link_into(node, 0) {
@@ -590,7 +614,11 @@ impl GraphMaterialDef {
                 MaterialNodeKind::Multiply => out(format!("{} * {}", a(), b())),
                 MaterialNodeKind::Divide => {
                     // no infinities from a zero
-                    out(format!("{} / select({1}, vec4<f32>(0.0001), abs({1}) < vec4<f32>(0.0001))", a(), b()))
+                    out(format!(
+                        "{} / select({1}, vec4<f32>(0.0001), abs({1}) < vec4<f32>(0.0001))",
+                        a(),
+                        b()
+                    ))
                 }
                 MaterialNodeKind::Lerp => out(format!("mix({}, {}, {})", a(), b(), c())),
                 MaterialNodeKind::Power => out(format!("pow(abs({}), {})", a(), b())),
@@ -605,9 +633,7 @@ impl GraphMaterialDef {
                 MaterialNodeKind::Floor => out(format!("floor({})", a())),
                 MaterialNodeKind::Dot => out(format!("vec4<f32>(dot({}, {}))", a(), b())),
                 MaterialNodeKind::Length => out(format!("vec4<f32>(length({}))", a())),
-                MaterialNodeKind::Normalize => {
-                    out(format!("{0} / max(length({0}), 0.0001)", a()))
-                }
+                MaterialNodeKind::Normalize => out(format!("{0} / max(length({0}), 0.0001)", a())),
                 MaterialNodeKind::Step => out(format!("step({}, {})", a(), b())),
                 MaterialNodeKind::Smoothstep => {
                     out(format!("smoothstep({}, {}, {})", a(), b(), c()))
@@ -697,9 +723,17 @@ mod tests {
         let compiled = tinted().compile().unwrap();
         assert_eq!(compiled.params, vec![Vec4::new(1.0, 0.5, 0.5, 1.0)]);
         assert_eq!(compiled.textures, vec![AssetRef::new("textures/a.png")]);
-        assert!(compiled.source.contains("textureSample(texture_0, sampler_0, uv)"));
+        assert!(
+            compiled
+                .source
+                .contains("textureSample(texture_0, sampler_0, uv)")
+        );
         assert!(compiled.source.contains("let n3_0 = n1_0 * n2_0;"));
-        assert!(compiled.source.contains("pbr_input.material.base_color = vec4<f32>(n3_0.rgb"));
+        assert!(
+            compiled
+                .source
+                .contains("pbr_input.material.base_color = vec4<f32>(n3_0.rgb")
+        );
     }
 
     #[test]
@@ -724,7 +758,9 @@ mod tests {
             to: 2,
             input: 0,
         });
-        graph.links.retain(|link| !(link.to == 3 && link.input == 1) || link.from != 2);
+        graph
+            .links
+            .retain(|link| !(link.to == 3 && link.input == 1) || link.from != 2);
         graph.links.push(MaterialLink {
             from: 4,
             output: 0,
@@ -742,7 +778,10 @@ mod tests {
         assert_eq!(graph.links.iter().filter(|link| link.to == 3).count(), 2);
         assert_eq!(graph.link_into(3, 1).unwrap().from, 4);
         let compiled = graph.compile().unwrap();
-        assert!(compiled.params.is_empty(), "the parameter feeds nothing now");
+        assert!(
+            compiled.params.is_empty(),
+            "the parameter feeds nothing now"
+        );
         assert!(compiled.source.contains("vec4<f32>(2.0)"));
     }
 
@@ -791,7 +830,10 @@ mod tests {
     #[test]
     fn missing_textures_and_outputs_are_errors() {
         let mut graph = tinted();
-        graph.nodes[1].kind = MaterialNodeKind::Texture { texture: None, data: false };
+        graph.nodes[1].kind = MaterialNodeKind::Texture {
+            texture: None,
+            data: false,
+        };
         assert_eq!(graph.compile(), Err(GraphError::NoTexture(1)));
         graph.nodes.remove(0);
         assert_eq!(graph.compile(), Err(GraphError::NoOutput));

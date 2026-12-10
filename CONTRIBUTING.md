@@ -25,13 +25,12 @@ libxkbcommon-dev` on Debian and Ubuntu).
 ## Before a pull request
 
 ```sh
+cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-- **Do not run `cargo fmt --all`.** The repository is not rustfmt-clean, so a
-  workspace-wide format rewrites hundreds of unrelated files. Format only the
-  files you add.
+- Format with `cargo fmt --all`, CI rejects code that is not formatted.
 - Keep one topic per pull request and say in its description what changes for
   someone using the editor.
 - New behaviour gets a test where that is possible without a window.

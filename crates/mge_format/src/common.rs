@@ -125,7 +125,9 @@ impl PropertyValue {
                 items.iter_mut().for_each(|item| item.visit_entities(visit));
             }
             PropertyValue::Struct(fields) => {
-                fields.values_mut().for_each(|field| field.visit_entities(visit));
+                fields
+                    .values_mut()
+                    .for_each(|field| field.visit_entities(visit));
             }
             _ => {}
         }

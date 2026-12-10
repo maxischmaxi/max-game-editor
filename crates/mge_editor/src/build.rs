@@ -278,7 +278,10 @@ fn tool(program: &str, arguments: &[&std::ffi::OsStr]) -> Result<(), String> {
         return Ok(());
     }
     let text = String::from_utf8_lossy(&output.stderr);
-    let lines: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
     let end = lines[lines.len().saturating_sub(4)..].join(" | ");
     Err(format!("{program} failed: {end}"))
 }
@@ -368,7 +371,9 @@ pub fn server_script(folder: &Path, binary: &Path) -> Result<String, String> {
         ),
         false => (
             "start-server.sh",
-            format!("#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 1\nexec \"./{program}\" {argument} \"$@\"\n"),
+            format!(
+                "#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 1\nexec \"./{program}\" {argument} \"$@\"\n"
+            ),
         ),
     };
     let file = folder.join(name);
@@ -388,8 +393,8 @@ pub fn assemble_web(
     crate_folder: &Path,
     config: &BuildConfig,
 ) -> Result<Vec<String>, String> {
-    let page = web_page(crate_folder, &config.name)
-        .map_err(|error| format!("{WEB_PAGE}: {error}"))?;
+    let page =
+        web_page(crate_folder, &config.name).map_err(|error| format!("{WEB_PAGE}: {error}"))?;
     fs::copy(page, folder.join(INDEX)).map_err(|error| format!("{WEB_PAGE}: {error}"))?;
     let mut warnings = fill(folder, data, crate_folder, config)?;
     let inside = folder.join(DATA);
@@ -457,7 +462,10 @@ impl BuildPlan {
         tell(Event::Stage(Stage::Export, None));
         progress.set(0.02);
         let data = output.join(SHARED);
-        let _leftover = Leftover { data: &data, cancel };
+        let _leftover = Leftover {
+            data: &data,
+            cancel,
+        };
         if data.exists() {
             fs::remove_dir_all(&data).map_err(failed)?;
         }
@@ -535,9 +543,10 @@ impl BuildPlan {
                 } else if target.kind == TargetKind::Mac {
                     fresh(&folder)?;
                     let icon = mac_icon(&crate_folder, &data);
-                    let bundle = mac::bundle(&folder, &binary, &config, icon.as_deref(), |inside| {
-                        fill(inside, &data, &crate_folder, &config)
-                    })?;
+                    let bundle =
+                        mac::bundle(&folder, &binary, &config, icon.as_deref(), |inside| {
+                            fill(inside, &data, &crate_folder, &config)
+                        })?;
                     programs = bundle.programs;
                     warnings.extend(bundle.warnings);
                 } else {
@@ -660,7 +669,10 @@ pub struct Machine<'a> {
 
 /// The version of the installed `wasm-bindgen`.
 pub fn bindgen_version() -> Option<String> {
-    let output = Command::new("wasm-bindgen").arg("--version").output().ok()?;
+    let output = Command::new("wasm-bindgen")
+        .arg("--version")
+        .output()
+        .ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
     let version = text.split_whitespace().nth(1)?;
     output.status.success().then(|| version.to_owned())
@@ -676,7 +688,13 @@ pub fn locked_bindgen(lock: &str) -> Option<String> {
 }
 
 /// What a target for browsers needs.
-fn web_checks(name: &str, parts: &[String], crate_folder: &Path, manifest: &str, machine: &Machine) -> Vec<Check> {
+fn web_checks(
+    name: &str,
+    parts: &[String],
+    crate_folder: &Path,
+    manifest: &str,
+    machine: &Machine,
+) -> Vec<Check> {
     use Level::{Fail, Warn};
 
     let mut checks = Vec::new();
@@ -703,10 +721,12 @@ fn web_checks(name: &str, parts: &[String], crate_folder: &Path, manifest: &str,
         )),
         (Some(_), Some(_)) => {}
     }
-    let profile = (parts.iter().position(|part| part == "--profile"))
-        .and_then(|at| parts.get(at + 1));
+    let profile =
+        (parts.iter().position(|part| part == "--profile")).and_then(|at| parts.get(at + 1));
     if let Some(profile) = profile
-        && !manifest.lines().any(|line| line.trim() == format!("[profile.{profile}]"))
+        && !manifest
+            .lines()
+            .any(|line| line.trim() == format!("[profile.{profile}]"))
     {
         checks.push(Check::new(
             Fail,
@@ -803,13 +823,17 @@ pub fn text_checks(project: &crate::project::Project) -> Vec<Check> {
 
 /// What the navigation of the maps lacks.
 pub fn nav_checks(project: &crate::project::Project) -> Vec<Check> {
-    let checks = crate::nav::stale_maps(project).into_iter().map(|(map, baked)| {
-        let text = match baked {
-            true => format!("the navigation of {map} is out of date, bake it in the map settings"),
-            false => format!("the navigation of {map} is not baked, nobody finds a way there"),
-        };
-        Check::new(Level::Warn, text)
-    });
+    let checks = crate::nav::stale_maps(project)
+        .into_iter()
+        .map(|(map, baked)| {
+            let text = match baked {
+                true => {
+                    format!("the navigation of {map} is out of date, bake it in the map settings")
+                }
+                false => format!("the navigation of {map} is not baked, nobody finds a way there"),
+            };
+            Check::new(Level::Warn, text)
+        });
     checks.collect()
 }
 
@@ -1157,7 +1181,13 @@ mod tests {
         let data = scratch("manifest");
         fs::create_dir_all(data.join("maps")).unwrap();
         assert_eq!(manifest(&data).unwrap(), None);
-        for file in ["maps/b.map.bin", "maps/a.map.bin", "game.world.bin", "icon.png", MANIFEST] {
+        for file in [
+            "maps/b.map.bin",
+            "maps/a.map.bin",
+            "game.world.bin",
+            "icon.png",
+            MANIFEST,
+        ] {
             fs::write(data.join(file), b"x").unwrap();
         }
         let text = manifest(&data).unwrap().unwrap();
@@ -1179,11 +1209,16 @@ mod tests {
 
         let (crate_folder, project) = game("bindgen");
         let mut config = BuildConfig::defaults("clicker", false);
-        config.targets.retain(|target| target.kind == TargetKind::Web);
+        config
+            .targets
+            .retain(|target| target.kind == TargetKind::Web);
         config.targets[0].enabled = true;
         let check = |machine: &Machine| {
             let checks = preflight(&config, &crate_folder, &project, true, machine);
-            fails(&checks).into_iter().map(str::to_owned).collect::<Vec<_>>()
+            fails(&checks)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
         };
         let machine = |bindgen: Option<&str>| Machine {
             has: &|_| true,
@@ -1198,12 +1233,15 @@ mod tests {
                 "web: the Cargo.toml of the game has no [profile.wasm-release]",
             ]
         );
-        let manifest = "[package]\nname = \"clicker\"\n[profile.wasm-release]\ninherits = \"release\"\n";
+        let manifest =
+            "[package]\nname = \"clicker\"\n[profile.wasm-release]\ninherits = \"release\"\n";
         fs::write(crate_folder.join("Cargo.toml"), manifest).unwrap();
         fs::write(crate_folder.join("Cargo.lock"), lock).unwrap();
         assert_eq!(
             check(&machine(Some("0.2.118"))),
-            ["web: wasm-bindgen is 0.2.118, the game builds with 0.2.130: cargo install wasm-bindgen-cli --version 0.2.130"]
+            [
+                "web: wasm-bindgen is 0.2.118, the game builds with 0.2.130: cargo install wasm-bindgen-cli --version 0.2.130"
+            ]
         );
         assert!(check(&machine(Some("0.2.130"))).is_empty());
     }

@@ -94,7 +94,10 @@ fn hero(app: &mut App) -> Option<Entity> {
 fn place(app: &App, hero: Entity, name: &str) -> Vec3 {
     let skeleton = app.world().get::<MgeSkeleton>(hero).unwrap();
     let bone = skeleton.bone(name).unwrap();
-    app.world().get::<GlobalTransform>(bone).unwrap().translation()
+    app.world()
+        .get::<GlobalTransform>(bone)
+        .unwrap()
+        .translation()
 }
 
 /// The legs with planted feet over ground whose top is at `left` and `right` under each foot.
@@ -146,9 +149,7 @@ fn staged_with(name: &str, left: Option<f32>, right: Option<f32>, feet: FootIk) 
     let animator = MgeAnimator::from_clips(Vec::<(String, Handle<MgeClip>)>::new())
         .with_ik_chain(IkChainDef::new("left", "l_foot", 2))
         .with_ik_chain(IkChainDef::new("right", "r_foot", 2));
-    app.world_mut()
-        .entity_mut(hero)
-        .insert((animator, feet));
+    app.world_mut().entity_mut(hero).insert((animator, feet));
     run_until(&mut app, |app| {
         app.world().get::<MgeSkeleton>(hero).is_some()
     });

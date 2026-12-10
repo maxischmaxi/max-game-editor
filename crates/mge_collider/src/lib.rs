@@ -16,9 +16,9 @@ use mge_format::{
     PartRule, ShapeOrigin, SourceStamp, TransformDef, VhacdDef, VoxelFill,
 };
 use parry3d::shape::ConvexPolyhedron;
-use rayon::prelude::*;
 use parry3d::transformation::vhacd::{VHACD, VHACDParameters};
 use parry3d::transformation::voxelization::{FillMode, VoxelSet};
+use rayon::prelude::*;
 
 pub use fit::fit;
 pub use query::{ray_shape, shape_bounds};
@@ -92,14 +92,16 @@ pub fn bake(
     let mut baked = Baked::default();
     for (index, result) in results.into_iter().enumerate() {
         match result {
-            Some(Ok(shapes)) => baked
-                .shapes
-                .extend(shapes.into_iter().map(|(bone, pose, geometry)| BakedShape {
-                    origin: ShapeOrigin::Part(index as u32),
-                    pose,
-                    geometry,
-                    bone,
-                })),
+            Some(Ok(shapes)) => {
+                baked
+                    .shapes
+                    .extend(shapes.into_iter().map(|(bone, pose, geometry)| BakedShape {
+                        origin: ShapeOrigin::Part(index as u32),
+                        pose,
+                        geometry,
+                        bone,
+                    }))
+            }
             Some(Err(warning)) => baked.warnings.push(warning),
             None => {}
         }

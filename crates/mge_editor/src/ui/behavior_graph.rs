@@ -53,7 +53,9 @@ pub fn trees(ui: &mut egui::Ui, editor: &mut Editor) {
             theme::rows(ui, files.len(), |ui, index| {
                 let file = &files[index];
                 let name = file.rsplit('/').next().unwrap_or(file);
-                let name = name.strip_suffix(crate::project::BEHAVIOR_EXTENSION).unwrap_or(name);
+                let name = name
+                    .strip_suffix(crate::project::BEHAVIOR_EXTENSION)
+                    .unwrap_or(name);
                 let selected = open.as_ref().is_some_and(|open| open.as_str() == file);
                 let response = theme::list_row(ui, selected, 0, icon::TREE_STRUCTURE, name);
                 if response.on_hover_text(file).clicked() {
@@ -102,7 +104,9 @@ fn keys(ui: &mut egui::Ui, editor: &mut Editor, def: &BehaviorDef) {
         }
     });
     if def.keys.is_empty() {
-        ui.weak("Nodes read and write keys, so does the game. An entity can start with its own values.");
+        ui.weak(
+            "Nodes read and write keys, so does the game. An entity can start with its own values.",
+        );
     }
     let mut remove = None;
     for (index, key) in def.keys.iter().enumerate() {
@@ -209,7 +213,10 @@ fn canvas(ui: &mut egui::Ui, editor: &mut Editor, rect: Rect, def: &BehaviorDef)
         editor.behavior.linking = None;
     }
     if !typing
-        && rect.contains(ui.input(|input| input.pointer.hover_pos()).unwrap_or(Pos2::ZERO))
+        && rect.contains(
+            ui.input(|input| input.pointer.hover_pos())
+                .unwrap_or(Pos2::ZERO),
+        )
         && ui.input(|input| input.key_pressed(egui::Key::Delete))
     {
         editor.delete_behavior_node();
@@ -257,7 +264,13 @@ fn canvas(ui: &mut egui::Ui, editor: &mut Editor, rect: Rect, def: &BehaviorDef)
             if node.children.len() > 1 {
                 let at = to + egui::vec2(8.0, -8.0);
                 let number = (place + 1).to_string();
-                painter.text(at, egui::Align2::LEFT_CENTER, number, small.clone(), theme::TEXT_WEAK);
+                painter.text(
+                    at,
+                    egui::Align2::LEFT_CENTER,
+                    number,
+                    small.clone(),
+                    theme::TEXT_WEAK,
+                );
             }
         }
     }
@@ -331,7 +344,12 @@ fn canvas(ui: &mut egui::Ui, editor: &mut Editor, rect: Rect, def: &BehaviorDef)
         painter.rect_filled(area, round, fill);
         let stripe = Rect::from_min_size(area.min, egui::vec2(STRIPE, area.height()));
         painter.rect_filled(stripe.shrink2(egui::vec2(0.0, 3.0)), 0.0, tint(&node.kind));
-        painter.rect_stroke(area, round, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        painter.rect_stroke(
+            area,
+            round,
+            Stroke::new(1.0, edge),
+            egui::StrokeKind::Inside,
+        );
         let left = area.left() + STRIPE + 8.0;
         let named = !node.name.is_empty();
         let title = painter.layout_no_wrap(node.title(), font.clone(), theme::TEXT);
@@ -340,8 +358,13 @@ fn canvas(ui: &mut egui::Ui, editor: &mut Editor, rect: Rect, def: &BehaviorDef)
             false => area.center().y - title.size().y * 0.5,
         };
         // a long title ends at the edge of its node
-        let inside = Rect::from_min_max(Pos2::new(left, area.top()), area.max - egui::vec2(6.0, 0.0));
-        painter.with_clip_rect(inside.intersect(rect)).galley(Pos2::new(left, top), title, theme::TEXT);
+        let inside =
+            Rect::from_min_max(Pos2::new(left, area.top()), area.max - egui::vec2(6.0, 0.0));
+        painter.with_clip_rect(inside.intersect(rect)).galley(
+            Pos2::new(left, top),
+            title,
+            theme::TEXT,
+        );
         if named {
             let at = Pos2::new(left, area.bottom() - 5.0);
             painter.with_clip_rect(inside.intersect(rect)).text(
@@ -354,14 +377,22 @@ fn canvas(ui: &mut egui::Ui, editor: &mut Editor, rect: Rect, def: &BehaviorDef)
         }
         if def.root == index {
             let at = area.right_top() + egui::vec2(-6.0, -3.0);
-            painter.text(at, egui::Align2::RIGHT_BOTTOM, "start", small.clone(), theme::ACCENT);
+            painter.text(
+                at,
+                egui::Align2::RIGHT_BOTTOM,
+                "start",
+                small.clone(),
+                theme::ACCENT,
+            );
         }
     }
 
     let hint = match editor.behavior.linking {
         Some(_) => "Click the node that goes under it, Escape to cancel",
         None if def.nodes.is_empty() => "Right click to add a node",
-        None => "Right click for nodes · drag moves a node with what is under it, Alt only the node",
+        None => {
+            "Right click for nodes · drag moves a node with what is under it, Alt only the node"
+        }
     };
     painter.text(
         rect.left_bottom() + egui::vec2(10.0, -8.0),
@@ -523,7 +554,9 @@ fn about(kind: &BehaviorKind) -> &'static str {
         BehaviorKind::Parallel { .. } => "Asks all its children in every tick.",
         BehaviorKind::Invert => "Fails when its child is done, and is done when it fails.",
         BehaviorKind::Succeed => "Is done whatever its child says.",
-        BehaviorKind::Repeat { .. } => "Asks its child again when it is done, and fails when it does.",
+        BehaviorKind::Repeat { .. } => {
+            "Asks its child again when it is done, and fails when it does."
+        }
         BehaviorKind::Cooldown { .. } => "After its child ended it fails for a while.",
         BehaviorKind::TimeLimit { .. } => "Ends its child and fails when it takes too long.",
         BehaviorKind::Check { .. } => "Done when the test holds, fails when it does not.",
@@ -531,7 +564,9 @@ fn about(kind: &BehaviorKind) -> &'static str {
         BehaviorKind::MoveTo { .. } => {
             "Walks to a point or an entity over the navigation mesh. Needs a nav agent."
         }
-        BehaviorKind::PickPlace { .. } => "Writes a place near the entity that can be walked to into a key.",
+        BehaviorKind::PickPlace { .. } => {
+            "Writes a place near the entity that can be walked to into a key."
+        }
         BehaviorKind::Face { .. } => "Turns to a point or an entity.",
         BehaviorKind::Set { .. } => "Writes a key.",
         BehaviorKind::Shoot { .. } => "Aims at a point or an entity and holds the trigger.",
@@ -546,7 +581,10 @@ pub fn node(ui: &mut egui::Ui, editor: &mut Editor) {
     let Some(def) = editor.behavior_doc().map(|doc| doc.def.clone()) else {
         return;
     };
-    let Some(index) = editor.behavior.picked.filter(|index| (*index as usize) < def.nodes.len())
+    let Some(index) = editor
+        .behavior
+        .picked
+        .filter(|index| (*index as usize) < def.nodes.len())
     else {
         ui.weak("Pick a node to change it.");
         return;
@@ -558,7 +596,10 @@ pub fn node(ui: &mut egui::Ui, editor: &mut Editor) {
     let slots = kind.slots();
     grid(ui, "behavior node", |ui| {
         row(ui, "name", |ui| {
-            fill(ui, egui::TextEdit::singleline(&mut name).hint_text(node.kind.summary()));
+            fill(
+                ui,
+                egui::TextEdit::singleline(&mut name).hint_text(node.kind.summary()),
+            );
         });
         row(ui, "kind", |ui| {
             egui::ComboBox::from_id_salt("kind")

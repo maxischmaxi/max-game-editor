@@ -100,7 +100,10 @@ impl Editor {
                 && let Some(above) = def.nodes.get(parent as usize)
             {
                 // right of the children that are there
-                let last = above.children.iter().filter_map(|child| def.nodes.get(*child as usize));
+                let last = above
+                    .children
+                    .iter()
+                    .filter_map(|child| def.nodes.get(*child as usize));
                 let right = last.map(|child| child.position.x).reduce(f32::max);
                 node.position = match right {
                     Some(right) => Vec2::new(right + CHILD_STEP.x, above.position.y + CHILD_STEP.y),
@@ -209,7 +212,11 @@ mod tests {
         let path = editor.behavior_doc().unwrap().path.clone();
         assert_eq!(path.as_str(), "assets/ai/new.behavior.ron");
 
-        editor.add_behavior_node(BehaviorKind::Sequence { reactive: false }, Vec2::ZERO, Some(0));
+        editor.add_behavior_node(
+            BehaviorKind::Sequence { reactive: false },
+            Vec2::ZERO,
+            Some(0),
+        );
         assert_eq!(editor.behavior.picked, Some(1));
         editor.add_behavior_node(wait(), Vec2::ZERO, Some(1));
         editor.add_behavior_node(BehaviorKind::Invert, Vec2::ZERO, Some(1));
@@ -226,13 +233,19 @@ mod tests {
         // the order of children follows where they are
         let far = Vec2::new(-1000.0, 0.0);
         editor.move_behavior_node(3, far, true);
-        assert_eq!(editor.behavior_doc().unwrap().def.nodes[1].children, vec![3, 2]);
+        assert_eq!(
+            editor.behavior_doc().unwrap().def.nodes[1].children,
+            vec![3, 2]
+        );
 
         assert!(editor.project.is_dirty());
         editor.save();
         assert!(!editor.project.is_dirty(), "{}", editor.status);
         let stored = std::fs::read(editor.project.root.join(path.as_str())).unwrap();
-        assert_eq!(BehaviorDef::decode(&stored).unwrap(), editor.behavior_doc().unwrap().def);
+        assert_eq!(
+            BehaviorDef::decode(&stored).unwrap(),
+            editor.behavior_doc().unwrap().def
+        );
         let _ = std::fs::remove_dir_all(&editor.project.root);
     }
 
@@ -240,19 +253,36 @@ mod tests {
     fn what_cannot_run_is_not_made() {
         let mut editor = editor("refuse");
         editor.new_behavior();
-        editor.add_behavior_node(BehaviorKind::Sequence { reactive: false }, Vec2::ZERO, Some(0));
+        editor.add_behavior_node(
+            BehaviorKind::Sequence { reactive: false },
+            Vec2::ZERO,
+            Some(0),
+        );
         editor.add_behavior_node(wait(), Vec2::ZERO, Some(1));
         let before = editor.behavior_doc().unwrap().def.clone();
         // a node cannot hang under what hangs under it, and a leaf takes nothing
         editor.link_behavior(1, 0);
-        assert_eq!(editor.behavior_doc().unwrap().def, before, "{}", editor.status);
+        assert_eq!(
+            editor.behavior_doc().unwrap().def,
+            before,
+            "{}",
+            editor.status
+        );
         editor.link_behavior(2, 1);
-        assert_eq!(editor.behavior_doc().unwrap().def, before, "{}", editor.status);
+        assert_eq!(
+            editor.behavior_doc().unwrap().def,
+            before,
+            "{}",
+            editor.status
+        );
 
         // moving a node with what is under it
         editor.move_behavior_node(1, Vec2::new(10.0, 5.0), true);
         let def = &editor.behavior_doc().unwrap().def;
-        assert_eq!(def.nodes[2].position, before.nodes[2].position + Vec2::new(10.0, 5.0));
+        assert_eq!(
+            def.nodes[2].position,
+            before.nodes[2].position + Vec2::new(10.0, 5.0)
+        );
         editor.undo();
         assert_eq!(editor.behavior_doc().unwrap().def, before);
 

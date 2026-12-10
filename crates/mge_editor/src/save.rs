@@ -4,9 +4,9 @@ use std::{fs, path::Path};
 
 use bevy::math::IVec2;
 use mge_format::{
-    AnimClipDef, AnimatorDef, AssetRef, BehaviorDef, ColliderAssetDef, Document, LodAssetDef, LodMeshesDef,
-    CueDef, EffectDef, SpriteSheetDef, MapDef, PrefabDef, RigBone, RigDef, TableDef, TerrainTile, TextDef, UiDef,
-    WorldDef,
+    AnimClipDef, AnimatorDef, AssetRef, BehaviorDef, ColliderAssetDef, CueDef, Document, EffectDef,
+    LodAssetDef, LodMeshesDef, MapDef, PrefabDef, RigBone, RigDef, SpriteSheetDef, TableDef,
+    TerrainTile, TextDef, UiDef, WorldDef,
 };
 
 use crate::{

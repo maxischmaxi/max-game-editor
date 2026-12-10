@@ -397,7 +397,10 @@ fn convert(
         .iter()
         .map(|shape| {
             let vertices = shape.offset_vertices.iter().copied();
-            vertices.enumerate().map(|(at, vertex)| (vertex, at)).collect()
+            vertices
+                .enumerate()
+                .map(|(at, vertex)| (vertex, at))
+                .collect()
         })
         .collect();
     let mut corners: Vec<u32> = Vec::new();
@@ -454,16 +457,18 @@ fn convert(
                     part.joints.push(joints);
                     part.weights.push(weights);
                 }
-                for ((shape, offsets), target) in
-                    shapes.iter().zip(&offsets).zip(&mut part.targets)
+                for ((shape, offsets), target) in shapes.iter().zip(&offsets).zip(&mut part.targets)
                 {
                     let at = offsets.get(&vertex).copied();
                     let moved = at.and_then(|at| shape.position_offsets.get(at));
-                    target.positions.push(moved.map_or([0.0; 3], |by| vec3(by).to_array()));
-                    if has_normals && shape.normal_offsets.len() == shape.position_offsets.len()
-                    {
+                    target
+                        .positions
+                        .push(moved.map_or([0.0; 3], |by| vec3(by).to_array()));
+                    if has_normals && shape.normal_offsets.len() == shape.position_offsets.len() {
                         let turned = at.and_then(|at| shape.normal_offsets.get(at));
-                        target.normals.push(turned.map_or([0.0; 3], |by| vec3(by).to_array()));
+                        target
+                            .normals
+                            .push(turned.map_or([0.0; 3], |by| vec3(by).to_array()));
                     }
                 }
                 seen.insert(key, index);
@@ -667,7 +672,11 @@ mod tests {
             );
         }
         for (name, clip) in &model.clips {
-            let keys: usize = clip.tracks.iter().map(|track| mge_anim::key_times(track).len()).sum();
+            let keys: usize = clip
+                .tracks
+                .iter()
+                .map(|track| mge_anim::key_times(track).len())
+                .sum();
             println!(
                 "  clip {name:?}: {:.3}s at {} fps, {} tracks, {keys} keys",
                 clip.duration,

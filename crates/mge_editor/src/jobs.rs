@@ -456,9 +456,13 @@ mod tests {
                 Ok(())
             })
         };
-        let first = Job::launch("first".to_owned(), false, Some(Priority::Background), &pool, {
-            move |_| held.recv().map_err(|error| error.to_string())
-        });
+        let first = Job::launch(
+            "first".to_owned(),
+            false,
+            Some(Priority::Background),
+            &pool,
+            move |_| held.recv().map_err(|error| error.to_string()),
+        );
         // the only worker is taken before the others are queued
         while first.shared.queued.load(Ordering::Relaxed) {
             std::thread::yield_now();

@@ -388,13 +388,16 @@ fn create_items(ui: &mut egui::Ui, pass: &mut Pass) {
     if theme::menu_item(ui, icon::SPARKLE, "Effect") {
         pass.action = Some(Action::NewEffect(None));
     }
-    ui.menu_button(theme::with_icon(icon::SPARKLE, "Starter Effect", theme::TEXT), |ui| {
-        for name in crate::vfx_edit::STARTERS {
-            if theme::menu_item(ui, icon::SPARKLE, name) {
-                pass.action = Some(Action::NewEffect(Some(name)));
+    ui.menu_button(
+        theme::with_icon(icon::SPARKLE, "Starter Effect", theme::TEXT),
+        |ui| {
+            for name in crate::vfx_edit::STARTERS {
+                if theme::menu_item(ui, icon::SPARKLE, name) {
+                    pass.action = Some(Action::NewEffect(Some(name)));
+                }
             }
-        }
-    });
+        },
+    );
 }
 
 fn import_items(ui: &mut egui::Ui, pass: &mut Pass) {
@@ -933,7 +936,10 @@ fn entry(
             egui::FontId::proportional(12.0),
             theme::BG,
         );
-        if play.on_hover_text(if playing { "Stop" } else { "Play" }).clicked() {
+        if play
+            .on_hover_text(if playing { "Stop" } else { "Play" })
+            .clicked()
+        {
             listen(editor, item);
         }
     }
@@ -1044,7 +1050,11 @@ fn item_menu(ui: &mut egui::Ui, editor: &Editor, pass: &mut Pass, item: &Item) {
                 .on_hover_text("Draws the picture without blending its pixels")
                 .clicked()
             {
-                let filter = if on { TextureFilter::Nearest } else { TextureFilter::Linear };
+                let filter = if on {
+                    TextureFilter::Nearest
+                } else {
+                    TextureFilter::Linear
+                };
                 pass.action = Some(Action::Filter(path(), filter));
                 ui.close();
             }
@@ -1163,7 +1173,9 @@ fn run(editor: &mut Editor, action: Action) {
                 let file = image.rsplit('/').next()?;
                 Some(file.split('.').next()?.to_owned())
             });
-            let name = editor.project.free_sheet_name(base.as_deref().unwrap_or("sheet"));
+            let name = editor
+                .project
+                .free_sheet_name(base.as_deref().unwrap_or("sheet"));
             let mut def = mge_format::SpriteSheetDef::default();
             if let Some(image) = image {
                 let file = editor.project.root.join(&image);
@@ -1179,7 +1191,9 @@ fn run(editor: &mut Editor, action: Action) {
         }
         Action::NewEffect(starter) => {
             let name = editor.project.free_effect_name(starter.unwrap_or("effect"));
-            let def = starter.and_then(crate::vfx_edit::starter).unwrap_or_default();
+            let def = starter
+                .and_then(crate::vfx_edit::starter)
+                .unwrap_or_default();
             match editor.project.add_effect(&name, def) {
                 Ok(index) => editor.open_effect(index),
                 Err(error) => editor.status = format!("could not create effect: {error}"),
@@ -1196,7 +1210,10 @@ fn run(editor: &mut Editor, action: Action) {
                 _ => "cue",
             };
             let name = editor.project.free_cue_name(base);
-            let files = sounds.iter().map(|item| AssetRef::new(item.path.as_str())).collect();
+            let files = sounds
+                .iter()
+                .map(|item| AssetRef::new(item.path.as_str()))
+                .collect();
             match editor.project.add_cue(&name, files) {
                 Ok(_) => {
                     editor.selected_cue = Some(name);

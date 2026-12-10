@@ -189,7 +189,11 @@ fn history(ctx: &mut Ctx, args: Value) -> OpResult {
     let args: HistoryArgs = parse(args)?;
     let doc = open_for_edit(ctx.editor, args.doc.as_deref())?;
     let (done, undone) = ctx.editor.timeline();
-    let mut text = format!("{} steps done, {} undone in {doc}", done.len(), undone.len());
+    let mut text = format!(
+        "{} steps done, {} undone in {doc}",
+        done.len(),
+        undone.len()
+    );
     for step in &done {
         text.push_str(&format!("\n  {:>6}  {}", step.stamp, step.label));
     }
@@ -479,8 +483,18 @@ mod tests {
         run(&mut editor, "entity_create", json!({"name": "kept"})).unwrap();
         let first = editor.map().name.clone();
         run(&mut editor, "map_create", json!({"name": "second"})).unwrap();
-        run(&mut editor, "entity_create", json!({"doc": "map:second", "name": "kept too"})).unwrap();
-        let before: Vec<_> = editor.project.maps.iter().map(|map| map.def.clone()).collect();
+        run(
+            &mut editor,
+            "entity_create",
+            json!({"doc": "map:second", "name": "kept too"}),
+        )
+        .unwrap();
+        let before: Vec<_> = editor
+            .project
+            .maps
+            .iter()
+            .map(|map| map.def.clone())
+            .collect();
         let error = run(
             &mut editor,
             "batch",
@@ -491,7 +505,12 @@ mod tests {
             ]}),
         );
         assert!(error.is_err());
-        let after: Vec<_> = editor.project.maps.iter().map(|map| map.def.clone()).collect();
+        let after: Vec<_> = editor
+            .project
+            .maps
+            .iter()
+            .map(|map| map.def.clone())
+            .collect();
         assert_eq!(after, before);
         for map in &editor.project.maps {
             assert!(map.history.can_undo(), "{} lost its own step", map.name);

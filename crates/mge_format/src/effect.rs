@@ -191,12 +191,22 @@ pub enum EmitShape {
     /// All directions from one spot.
     Point,
     /// Directions inside a cone around +Y, angle in degrees (180 = sphere).
-    Cone { angle: f32, radius: f32 },
-    Sphere { radius: f32, surface: bool },
+    Cone {
+        angle: f32,
+        radius: f32,
+    },
+    Sphere {
+        radius: f32,
+        surface: bool,
+    },
     /// Inside a box, upwards.
-    Box { size: Vec3 },
+    Box {
+        size: Vec3,
+    },
     /// Ring in the XZ plane, particles move outwards.
-    Circle { radius: f32 },
+    Circle {
+        radius: f32,
+    },
 }
 
 /// Piecewise linear over the life of a particle, keys sorted by `t` in 0..=1.
@@ -268,7 +278,11 @@ impl EffectCurve {
         } else {
             // keys out of order in a file leave no room between the neighbours
             let (low, high) = (self.keys[index - 1].0, self.keys[index + 1].0);
-            if low <= high { t.clamp(low, high) } else { t.clamp(high, low) }
+            if low <= high {
+                t.clamp(low, high)
+            } else {
+                t.clamp(high, low)
+            }
         };
         self.keys[index] = (t, value);
     }

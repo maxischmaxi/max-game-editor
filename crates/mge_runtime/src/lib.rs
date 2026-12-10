@@ -244,75 +244,75 @@ pub use mge_num as num;
 
 mod anim;
 pub mod assets;
+pub mod audio;
+pub mod behavior;
 #[cfg(feature = "bench")]
 pub mod bench;
 mod bones;
-pub mod components;
 mod capture;
-mod cubemap;
-pub mod controller;
-pub mod decal;
-pub mod sprite_anim;
-mod dof;
-#[cfg(feature = "avian3d")]
-mod feet;
-pub mod follow;
-pub mod follow2d;
-pub mod texture_filter;
-pub mod joint;
-pub mod ragdoll;
-pub mod vehicle;
-pub mod nav;
-pub mod behavior;
-pub mod perception;
-pub mod profile;
-pub mod game;
-pub mod input;
-pub mod interact;
-pub mod audio;
-pub mod particles;
-pub mod server;
-pub mod stats;
-pub mod tables;
-pub mod text;
-pub mod trigger;
-#[cfg(feature = "ui")]
-pub mod ui;
-#[cfg(feature = "window")]
-pub mod window;
-mod graphics;
-mod ik;
-pub mod launch;
-pub mod mods;
-mod fog;
-mod look;
-pub mod platform;
-mod lod;
-pub mod mipmaps;
-pub mod paths;
-pub mod spline;
-pub mod water;
-pub mod glass;
-pub mod wind;
-#[cfg(feature = "avian2d")]
-mod physics2d;
 #[cfg(feature = "avian3d")]
 pub mod cast;
 #[cfg(feature = "avian3d")]
 pub mod combat;
+pub mod components;
+pub mod controller;
+mod cubemap;
+pub mod decal;
+mod dof;
+#[cfg(feature = "avian3d")]
+mod feet;
+mod fog;
+pub mod follow;
+pub mod follow2d;
+pub mod game;
+pub mod glass;
+mod graphics;
+mod ik;
+pub mod input;
+pub mod interact;
+pub mod joint;
+pub mod launch;
+mod lod;
+mod look;
+pub mod mipmaps;
+pub mod mods;
+pub mod nav;
+pub mod origin;
+pub mod particles;
+pub mod paths;
+pub mod perception;
+#[cfg(feature = "avian2d")]
+mod physics2d;
 #[cfg(feature = "avian3d")]
 mod physics3d;
+pub mod platform;
+mod probe;
+pub mod profile;
+pub mod ragdoll;
 mod render;
+pub mod server;
 pub mod shader_material;
 mod sky;
 mod spawn;
-pub mod origin;
-mod probe;
-mod volume;
+pub mod spline;
+pub mod sprite_anim;
+pub mod stats;
 pub mod stream;
+pub mod tables;
 pub mod terrain;
+pub mod text;
 pub mod texture;
+pub mod texture_filter;
 mod tilemap;
+pub mod trigger;
+#[cfg(feature = "ui")]
+pub mod ui;
+pub mod vehicle;
+mod volume;
+pub mod water;
+pub mod wind;
+#[cfg(feature = "window")]
+pub mod window;
 
 use bevy::prelude::*;
 
@@ -329,6 +329,7 @@ pub use components::*;
 pub use dof::{DofSettings, MgeDepthOfField, depth_of_field};
 #[cfg(feature = "avian3d")]
 pub use feet::{DEFAULT_FOOT_SMOOTH, DEFAULT_MAX_STEP, FootIk};
+pub use fog::{FogVolumePart, MgeFogVolume, box_density, height_density};
 pub use graphics::{
     AmbientOcclusion, AntiAliasing, Capabilities, DepthOfFieldQuality, DetailSettings, DisplayMode,
     DisplaySettings, DrawCalls, EffectSettings, GraphicsCamera, GraphicsConfig, GraphicsError,
@@ -338,25 +339,24 @@ pub use graphics::{
 pub use ik::{DEFAULT_IK_FADE, DEFAULT_LOOK_LIMIT, IkGoal, IkTarget, MgePose, MgeRig};
 pub use lod::per_view_plugin as lod_per_view_plugin;
 pub use lod::{
-    LOD_MESH_NAME, LodBias, LodCopyOf, LodCrossfade, LodLevel, LodOf, LodOverride, LodPerView, LodSettings,
-    MgeLod, MgeLodMeshes, ModelLod,
+    LOD_MESH_NAME, LodBias, LodCopyOf, LodCrossfade, LodLevel, LodOf, LodOverride, LodPerView,
+    LodSettings, MgeLod, MgeLodMeshes, ModelLod,
 };
-pub use render::{RenderSettings, render_plugin};
-pub use shader_material::{BAKE_DEF, MgeShaderExt, MgeShaderMaterial, TEMPLATE_SHADER};
 pub use look::{LookSettings, LookSystems, MapLookCamera, NoMapLook};
 pub use probe::{ProbeCamera, ProbeSystems, ReflectionProbe, ReflectionProbeSettings};
-pub use fog::{FogVolumePart, MgeFogVolume, box_density, height_density};
-pub use volume::{
-    AmbientCube, LightVolume, LightVolumeSettings, MgeLightBake, VolumeSystems, cell_point, light_box,
-};
+pub use render::{RenderSettings, render_plugin};
+pub use shader_material::{BAKE_DEF, MgeShaderExt, MgeShaderMaterial, TEMPLATE_SHADER};
 pub use sky::{
-    CloudWeather, SkyClouds, blend_clouds, ground_cover, sky_cover,
-    MapSky, MapSkyShader, MgeSkyMaterial, NoSkyCamera, SKY_TEMPLATE_SHADER, SkyBodyUniform,
-    SkyCamera, SkyCameraSettings, SkyConfig, SkyLight, SkyMoon, SkyMotion, SkyStatus, SkySun,
-    SkySystems,
-    SkyUniform, TimeOfDay,
+    CloudWeather, MapSky, MapSkyShader, MgeSkyMaterial, NoSkyCamera, SKY_TEMPLATE_SHADER,
+    SkyBodyUniform, SkyCamera, SkyCameraSettings, SkyClouds, SkyConfig, SkyLight, SkyMoon,
+    SkyMotion, SkyStatus, SkySun, SkySystems, SkyUniform, TimeOfDay, blend_clouds, ground_cover,
+    sky_cover,
 };
 pub use spawn::{MeshCache, patch_entity, shape_mesh, with_overrides};
+pub use volume::{
+    AmbientCube, LightVolume, LightVolumeSettings, MgeLightBake, VolumeSystems, cell_point,
+    light_box,
+};
 
 pub mod prelude {
     pub use crate::anim::{
@@ -364,14 +364,15 @@ pub mod prelude {
         MgeAnimatorAsset, MgeClip, MgeSkeleton, RootMotion,
     };
     pub use crate::assets::{MgeCollider, MgeMap, MgeMaterial, MgePrefab, MgeWorld};
-    pub use crate::bones::MgeBoneFollow;
-    pub use crate::components::*;
-    pub use crate::controller::{
-        CharacterController, CharacterControllerDef, CharacterSnapshot, CharacterState, Fling,
-        Jumped, Landed, Led, MoveIntent, Puppet, drive_animator,
+    pub use crate::audio::{
+        Audio, AudioListener, AudioSettings, AudioSource, AudioSourcesEnabled, PlayOptions,
+        ReverbZone,
     };
-    #[cfg(feature = "avian3d")]
-    pub use crate::controller::CharacterSim;
+    pub use crate::behavior::{
+        BehaviorAction, BehaviorActionStopped, BehaviorActions, BehaviorActionsExt, BehaviorStatus,
+        BehaviorTick, BoardValue, MgeBehavior, MgeBehaviorAsset,
+    };
+    pub use crate::bones::MgeBoneFollow;
     #[cfg(feature = "avian3d")]
     pub use crate::cast::{CastFilter, Casts, Hit};
     #[cfg(feature = "avian3d")]
@@ -379,53 +380,30 @@ pub mod prelude {
         Damage, DamageElsewhere, Damaged, Died, Health, HitZone, HitZones, Inventory, ItemStack,
         Loadout, Projectile, ProjectileHit, Rewind, ShotFired, Weapon, WeaponIntent, WeaponState,
     };
-    pub use crate::dof::{DofSettings, MgeDepthOfField};
-    pub use crate::look::{LookSettings, LookSystems, MapLookCamera, NoMapLook};
-    pub use crate::probe::{ProbeCamera, ProbeSystems, ReflectionProbe, ReflectionProbeSettings};
-    pub use crate::volume::{LightVolume, LightVolumeSettings, VolumeSystems};
-    pub use crate::fog::MgeFogVolume;
-    pub use mge_format::ReflectionProbeDef;
-    pub use crate::origin::{OriginHeld, OriginShifted, WorldOrigin};
-    pub use crate::stream::StreamAnchor;
-    pub use crate::spline::{
-        Path, PathAlign, PathCurve, PathDef, PathEnd, PathEnded, PathFollower, PathFollowerDef,
-        PathPointPassed, Paths, PathsRunning,
-    };
-    pub use crate::sprite_anim::{
-        Flipbook, MgeSpriteSheet, SheetSprite, SpriteAnimEvent, SpriteAnimFinished,
-        SpriteAnimator, SpriteCommands, SpriteSheet,
+    pub use crate::components::*;
+    #[cfg(feature = "avian3d")]
+    pub use crate::controller::CharacterSim;
+    pub use crate::controller::{
+        CharacterController, CharacterControllerDef, CharacterSnapshot, CharacterState, Fling,
+        Jumped, Landed, Led, MoveIntent, Puppet, drive_animator,
     };
     pub use crate::decal::{Decal, DecalCommands, DecalQuad};
-    pub use crate::water::{Sea, WantsDepthPrepass, Water, Waters};
-    pub use mge_format::{DecalBlend, DecalDef, SeaDef, WaterDef, WaterLook, WaterShape};
-    pub use crate::nav::{
-        Arrived, Nav, NavAgent, NavAgentDef, NavMesh, NavMeshDef, NavObstacle, NavObstacleDef, NavPath, NavTick, PathFailed,
-    };
-    pub use crate::behavior::{
-        BehaviorAction, BehaviorActionStopped, BehaviorActions, BehaviorActionsExt,
-        BehaviorStatus, BehaviorTick, BoardValue, MgeBehavior, MgeBehaviorAsset,
-    };
-    pub use mge_format::{BehaviorDef, BehaviorKind, BehaviorNodeDef, KeyDef, KeyKind, KeyTest, SetValue};
-    pub use crate::joint::{Joint, JointBroke, JointDef, JointKind, JointMotorDef, JointTick};
-    pub use crate::ragdoll::{Limp, Ragdoll, RagdollDef, RagdollTick};
-    pub use crate::vehicle::{Vehicle, VehicleDef, VehicleIntent, VehicleTick, WheelDef, WheelState};
-    pub use crate::perception::{
-        Heard, Known, Lost, Noise, Perception, PerceptionTick, ShotLoudness, Spotted,
-    };
-    pub use mge_format::PerceptionDef;
+    pub use crate::dof::{DofSettings, MgeDepthOfField};
+    #[cfg(feature = "avian3d")]
+    pub use crate::feet::FootIk;
+    pub use crate::fog::MgeFogVolume;
     pub use crate::follow::{
         CameraInput, FollowCamera, FollowCameraDef, FollowMode, FollowPaused, camera_relative,
     };
     pub use crate::follow2d::{Follow2d, Follow2dDef};
-    #[cfg(feature = "avian3d")]
-    pub use crate::feet::FootIk;
+    pub use crate::format::{AudioBus, AudioBusDef, AudioDef, ReverbZoneDef};
+    pub use crate::game::{FileRef, GameComponents, GameComponentsExt, MgeIndex};
     pub use crate::graphics::{
         AmbientOcclusion, AntiAliasing, Capabilities, DepthOfFieldQuality, DisplayMode, DrawCalls,
         GraphicsCamera, GraphicsConfig, GraphicsPreset, GraphicsSettings, NoGraphicsSettings,
         ShadowFiltering, Vsync,
     };
     pub use crate::ik::{IkGoal, IkTarget, MgePose, MgeRig};
-    pub use crate::game::{FileRef, GameComponents, GameComponentsExt, MgeIndex};
     pub use crate::input::{
         ActionDef, ActionKind, Actions, Binding, Bindings, BindingsFile, Device, InputAppExt,
         PadStick, Rebind, RebindDone, Sign, Source,
@@ -433,15 +411,49 @@ pub mod prelude {
     #[cfg(feature = "picking")]
     pub use crate::interact::{Clicked, HoverEnded, HoverStarted};
     pub use crate::interact::{Hover, Hovered3d, Interactable, InteractionEnabled};
-    pub use crate::audio::{
-        Audio, AudioListener, AudioSettings, AudioSource, AudioSourcesEnabled, PlayOptions, ReverbZone,
+    pub use crate::joint::{Joint, JointBroke, JointDef, JointKind, JointMotorDef, JointTick};
+    pub use crate::launch::{Launch, LaunchError, LaunchFailed, LaunchPlugin, Manifest};
+    pub use crate::lod::{
+        LodBias, LodCopyOf, LodCrossfade, LodLevel, LodOf, LodOverride, LodPerView, LodSettings,
+        ModelLod,
     };
-    pub use crate::format::{AudioBus, AudioBusDef, AudioDef, ReverbZoneDef};
+    pub use crate::look::{LookSettings, LookSystems, MapLookCamera, NoMapLook};
+    pub use crate::mods::{Mod, ModInfo, Mods};
+    pub use crate::nav::{
+        Arrived, Nav, NavAgent, NavAgentDef, NavMesh, NavMeshDef, NavObstacle, NavObstacleDef,
+        NavPath, NavTick, PathFailed,
+    };
+    pub use crate::num::{Big, Growth, ModOp, Modifier, Total};
+    pub use crate::origin::{OriginHeld, OriginShifted, WorldOrigin};
     pub use crate::particles::{
-        EffectAlive, EffectFinished, Effects, MgeEffect, ParticleBudget, ParticleCount, ParticlesPaused,
-        ParticleEffect, ParticleSystems,
+        EffectAlive, EffectFinished, Effects, MgeEffect, ParticleBudget, ParticleCount,
+        ParticleEffect, ParticleSystems, ParticlesPaused,
     };
+    pub use crate::perception::{
+        Heard, Known, Lost, Noise, Perception, PerceptionTick, ShotLoudness, Spotted,
+    };
+    pub use crate::probe::{ProbeCamera, ProbeSystems, ReflectionProbe, ReflectionProbeSettings};
+    pub use crate::ragdoll::{Limp, Ragdoll, RagdollDef, RagdollTick};
+    pub use crate::render::RenderSettings;
+    pub use crate::server::HeadlessPlugins;
+    pub use crate::sky::{
+        MapSky, MapSkyShader, NoSkyCamera, SkyCamera, SkyCameraSettings, SkyConfig, SkyLight,
+        SkyMoon, SkyStatus, SkySun, SkySystems, TimeOfDay,
+    };
+    pub use crate::spline::{
+        Path, PathAlign, PathCurve, PathDef, PathEnd, PathEnded, PathFollower, PathFollowerDef,
+        PathPointPassed, Paths, PathsRunning,
+    };
+    pub use crate::sprite_anim::{
+        Flipbook, MgeSpriteSheet, SheetSprite, SpriteAnimEvent, SpriteAnimFinished, SpriteAnimator,
+        SpriteCommands, SpriteSheet,
+    };
+    pub use crate::stats::Stats;
+    pub use crate::stream::StreamAnchor;
     pub use crate::tables::{MgeTable, Row, TableChanged, TableHandles, Tables};
+    pub use crate::terrain::{
+        MgeTerrain, MgeTerrainCollider, Terrain, TerrainTileEntity, TerrainTiles,
+    };
     pub use crate::text::{
         Category, LanguageChanged, MgeLang, MgeTexts, TextArg, Texts, best_match, native_name,
         plural, system_language,
@@ -449,29 +461,24 @@ pub mod prelude {
     pub use crate::trigger::{Entered, Left, Occupants, Trigger};
     #[cfg(feature = "ui")]
     pub use crate::ui::{
-        MgeUi, Ui, UiAction, UiBlocksGame, UiFollow, UiFonts, UiItem, UiMotionEnabled, UiNode,
-        UiNumberFormat, UiRoot, UiFocus, UiFocused, UiNavigation, UiSlot, UiValue, UiValues,
+        MgeUi, Ui, UiAction, UiBlocksGame, UiFocus, UiFocused, UiFollow, UiFonts, UiItem,
+        UiMotionEnabled, UiNavigation, UiNode, UiNumberFormat, UiRoot, UiSlot, UiValue, UiValues,
         UiValuesOverride, UiWorldCamera, handle_rebind_actions, publish_bindings,
     };
-    pub use crate::launch::{Launch, LaunchError, LaunchFailed, LaunchPlugin, Manifest};
-    pub use crate::mods::{Mod, ModInfo, Mods};
-    pub use crate::server::HeadlessPlugins;
+    pub use crate::vehicle::{
+        Vehicle, VehicleDef, VehicleIntent, VehicleTick, WheelDef, WheelState,
+    };
+    pub use crate::volume::{LightVolume, LightVolumeSettings, VolumeSystems};
+    pub use crate::water::{Sea, WantsDepthPrepass, Water, Waters};
     #[cfg(feature = "window")]
     pub use crate::window::WindowIconPlugin;
-    pub use crate::num::{Big, Growth, ModOp, Modifier, Total};
-    pub use crate::stats::Stats;
-    pub use crate::lod::{
-        LodBias, LodCopyOf, LodCrossfade, LodLevel, LodOf, LodOverride, LodPerView, LodSettings, ModelLod,
-    };
-    pub use crate::render::RenderSettings;
-    pub use crate::sky::{
-        MapSky, MapSkyShader, NoSkyCamera, SkyCamera, SkyCameraSettings, SkyConfig, SkyLight,
-        SkyMoon, SkyStatus, SkySun, SkySystems, TimeOfDay,
-    };
-    pub use crate::terrain::{
-        MgeTerrain, MgeTerrainCollider, Terrain, TerrainTileEntity, TerrainTiles,
-    };
     pub use crate::{ActiveWorld, MgeCommandsExt, MgePlugin, MgeSystems};
+    pub use mge_format::PerceptionDef;
+    pub use mge_format::ReflectionProbeDef;
+    pub use mge_format::{
+        BehaviorDef, BehaviorKind, BehaviorNodeDef, KeyDef, KeyKind, KeyTest, SetValue,
+    };
+    pub use mge_format::{DecalBlend, DecalDef, SeaDef, WaterDef, WaterLook, WaterShape};
 }
 
 /// The world [`MapByName`] and [`PrefabByName`] are looked up in.
@@ -707,7 +714,11 @@ impl Plugin for MgePlugin {
             water::draw_plugin(app);
             decal::draw_plugin(app);
         }
-        app.add_plugins((tables::TablePlugin, text::TextPlugin, trigger::TriggerPlugin));
+        app.add_plugins((
+            tables::TablePlugin,
+            text::TextPlugin,
+            trigger::TriggerPlugin,
+        ));
         app.init_resource::<stats::Stats>();
         audio::plugin(app);
         input::plugin(app);

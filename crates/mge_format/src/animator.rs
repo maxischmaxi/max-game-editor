@@ -336,7 +336,8 @@ impl<'a> LevelDef<'a> {
 
     /// The level a path of machine states leads into.
     pub fn at(self, path: &[usize]) -> Option<LevelDef<'a>> {
-        path.iter().try_fold(self, |level, state| level.inner(*state))
+        path.iter()
+            .try_fold(self, |level, state| level.inner(*state))
     }
 
     /// The state at the end of a path.
@@ -540,9 +541,8 @@ impl MotionDef {
 
     /// Whether a blend of the motion has a machine among its children.
     fn blends_machine(&self) -> bool {
-        let inside = |child: &MotionDef| {
-            matches!(child, MotionDef::Machine(_)) || child.blends_machine()
-        };
+        let inside =
+            |child: &MotionDef| matches!(child, MotionDef::Machine(_)) || child.blends_machine();
         match self {
             MotionDef::Clip(_) | MotionDef::Machine(_) => false,
             MotionDef::Blend1d { children, .. } => children.iter().any(|child| inside(&child.1)),
@@ -800,10 +800,13 @@ mod tests {
             exits: vec![1],
         };
         let layer = &mut animator.layers[0];
+        layer.states.push(StateDef::new(
+            "combat",
+            MotionDef::Machine(Box::new(machine)),
+        ));
         layer
             .states
-            .push(StateDef::new("combat", MotionDef::Machine(Box::new(machine))));
-        layer.states.push(StateDef::new("guard", MotionDef::Clip(0)));
+            .push(StateDef::new("guard", MotionDef::Clip(0)));
         animator
     }
 

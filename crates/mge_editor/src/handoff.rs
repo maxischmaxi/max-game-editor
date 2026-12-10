@@ -22,7 +22,10 @@ pub const FLAG: &str = "--handoff";
 #[derive(Debug, Clone, PartialEq)]
 pub enum Report {
     /// Overall progress from 0 to 1 and what is loading.
-    Stage { progress: f32, label: String },
+    Stage {
+        progress: f32,
+        label: String,
+    },
     /// Everything is loaded, the window opens next.
     Ready,
     /// The window of the editor is on screen.
@@ -35,7 +38,11 @@ pub fn format(report: &Report) -> String {
     let flat = |text: &str| text.replace(['\n', '\r'], " ");
     match report {
         Report::Stage { progress, label } => {
-            format!("{PREFIX}stage {:.4} {}", progress.clamp(0.0, 1.0), flat(label))
+            format!(
+                "{PREFIX}stage {:.4} {}",
+                progress.clamp(0.0, 1.0),
+                flat(label)
+            )
         }
         Report::Ready => format!("{PREFIX}ready"),
         Report::Shown => format!("{PREFIX}shown"),

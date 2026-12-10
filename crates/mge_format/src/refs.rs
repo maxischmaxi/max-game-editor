@@ -1,10 +1,10 @@
 //! Walks the asset references of a document, used to collect or rewrite them.
 
 use crate::{
-    AnimClipDef, AnimatorDef, AssetRef, ColliderAssetDef, CueDef, ColliderShape, ComponentDef, EntityDef,
-    LodAssetDef, LodMeshesDef, LodSource, MapDef, MaterialDef, MeshShape, OverridePatch, PrefabDef,
-    PropertyValue, StandardMaterialDef, TableDef, TerrainDef, TerrainTile, UiDef, UiFill, UiLookDef,
-    UiStateLook, UiWidgetDef, WorldDef,
+    AnimClipDef, AnimatorDef, AssetRef, ColliderAssetDef, ColliderShape, ComponentDef, CueDef,
+    EntityDef, LodAssetDef, LodMeshesDef, LodSource, MapDef, MaterialDef, MeshShape, OverridePatch,
+    PrefabDef, PropertyValue, StandardMaterialDef, TableDef, TerrainDef, TerrainTile, UiDef,
+    UiFill, UiLookDef, UiStateLook, UiWidgetDef, WorldDef,
 };
 
 /// Suffixes of the document files, text and binary.
@@ -42,8 +42,10 @@ impl AssetRef {
     /// The kind of document this points at: `"table"` for `tables/a.table.ron`.
     pub fn document_kind(&self) -> Option<&'static str> {
         let stem = self.document_stem()?;
-        (DOCUMENT_KINDS.iter().copied())
-            .find(|kind| stem.strip_suffix(kind).is_some_and(|rest| rest.ends_with('.')))
+        (DOCUMENT_KINDS.iter().copied()).find(|kind| {
+            stem.strip_suffix(kind)
+                .is_some_and(|rest| rest.ends_with('.'))
+        })
     }
 
     // "maps/a.map.ron" -> "maps/a.map"
@@ -66,10 +68,14 @@ fn visit_property(value: &mut PropertyValue, visit: &mut dyn FnMut(&mut AssetRef
     match value {
         PropertyValue::Asset(reference) => visit(reference),
         PropertyValue::List(items) => {
-            items.iter_mut().for_each(|item| visit_property(item, visit));
+            items
+                .iter_mut()
+                .for_each(|item| visit_property(item, visit));
         }
         PropertyValue::Struct(fields) => {
-            fields.values_mut().for_each(|field| visit_property(field, visit));
+            fields
+                .values_mut()
+                .for_each(|field| visit_property(field, visit));
         }
         _ => {}
     }
@@ -156,7 +162,9 @@ impl References for ComponentDef {
             ComponentDef::Water(water) => water.look.normal_map.iter_mut().for_each(visit),
             ComponentDef::Decal(decal) => decal.image.iter_mut().for_each(visit),
             ComponentDef::LightVolume(volume) => volume.baked.iter_mut().for_each(visit),
-            ComponentDef::SpriteAnimator(_) | ComponentDef::ReflectionProbe(_) | ComponentDef::FogVolume(_) => {}
+            ComponentDef::SpriteAnimator(_)
+            | ComponentDef::ReflectionProbe(_)
+            | ComponentDef::FogVolume(_) => {}
         }
     }
 }
@@ -183,7 +191,11 @@ impl References for MapDef {
         if let Some(mesh) = &mut self.nav.mesh {
             visit(mesh);
         }
-        if let Some(map) = self.sea.as_mut().and_then(|sea| sea.look.normal_map.as_mut()) {
+        if let Some(map) = self
+            .sea
+            .as_mut()
+            .and_then(|sea| sea.look.normal_map.as_mut())
+        {
             visit(map);
         }
         if let Some(shader) = self.sky.as_mut().and_then(|sky| sky.shader.as_mut()) {

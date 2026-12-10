@@ -1,8 +1,8 @@
 //! The side that shows what the server decides.
 
+use std::collections::VecDeque;
 #[cfg(feature = "udp")]
 use std::net::{SocketAddr, UdpSocket};
-use std::collections::VecDeque;
 use std::time::Duration;
 #[cfg(feature = "udp")]
 use std::time::SystemTime;

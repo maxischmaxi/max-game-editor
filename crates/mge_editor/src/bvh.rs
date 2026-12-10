@@ -168,11 +168,7 @@ fn head(words: &mut Words) -> Result<Head> {
                 open.pop();
             }
             "OFFSET" => {
-                let offset = Vec3::new(
-                    number(words)?,
-                    number(words)?,
-                    number(words)?,
-                );
+                let offset = Vec3::new(number(words)?, number(words)?, number(words)?);
                 match open.last() {
                     Some(Some(joint)) => model.nodes[joints[*joint].node].translation = offset,
                     Some(None) => {
@@ -304,7 +300,10 @@ fn parse(text: &str, name: &str, options: Options) -> Result<Imported> {
         }
     }
     let mut rate = (1.0 / step).round();
-    if let Some(wanted) = options.frame_rate.filter(|wanted| *wanted >= 1.0 && *wanted < rate) {
+    if let Some(wanted) = options
+        .frame_rate
+        .filter(|wanted| *wanted >= 1.0 && *wanted < rate)
+    {
         rate = wanted;
         for keys in &mut moved {
             *keys = thinned(keys, 1.0 / rate, |a: Vec3, b, part| a.lerp(b, part));
@@ -516,7 +515,10 @@ Frame Time: 0.5
             frame_rate: Some(60.0),
             ..Options::default()
         };
-        assert_eq!(parse(&text, "x", options).unwrap().clips[0].1.frame_rate, 10.0);
+        assert_eq!(
+            parse(&text, "x", options).unwrap().clips[0].1.frame_rate,
+            10.0
+        );
         let seen = head(&mut text.split_whitespace()).unwrap();
         assert_eq!((seen.unit, seen.step), (0.01, 0.1));
     }
@@ -574,7 +576,14 @@ Frame Time: 0.5
 
     #[test]
     fn a_file_without_a_motion_is_an_error() {
-        assert!(parse("HIERARCHY ROOT Hips { OFFSET 0 0 0 }", "x", Options::default()).is_err());
+        assert!(
+            parse(
+                "HIERARCHY ROOT Hips { OFFSET 0 0 0 }",
+                "x",
+                Options::default()
+            )
+            .is_err()
+        );
         assert!(parse("", "x", Options::default()).is_err());
     }
 }

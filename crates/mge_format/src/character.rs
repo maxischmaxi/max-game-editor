@@ -232,9 +232,15 @@ mod follow2d_tests {
 
     #[test]
     fn the_view_moves_only_out_of_the_dead_zone() {
-        let def = Follow2dDef { dead_zone: Vec2::new(1.0, 0.5), ..Default::default() };
+        let def = Follow2dDef {
+            dead_zone: Vec2::new(1.0, 0.5),
+            ..Default::default()
+        };
         assert_eq!(def.aim(Vec2::ZERO, Vec2::new(0.8, 0.2)), Vec2::ZERO);
-        assert_eq!(def.aim(Vec2::ZERO, Vec2::new(3.0, -2.0)), Vec2::new(2.0, -1.5));
+        assert_eq!(
+            def.aim(Vec2::ZERO, Vec2::new(3.0, -2.0)),
+            Vec2::new(2.0, -1.5)
+        );
     }
 
     #[test]
@@ -253,11 +259,20 @@ mod follow2d_tests {
 
     #[test]
     fn pixels_stay_whole() {
-        let def = Follow2dDef { pixels_per_unit: 16.0, ..Default::default() };
+        let def = Follow2dDef {
+            pixels_per_unit: 16.0,
+            ..Default::default()
+        };
         // 10 units of 16 pixels on 720 screen pixels: 4 screen pixels a pixel
         assert_eq!(def.zoom(10.0, 720.0), 4.0);
         assert_eq!(def.zoom(100.0, 720.0), 1.0);
-        assert_eq!(def.snap(Vec2::new(0.04, 1.0), 1.0), Vec2::new(1.0 / 16.0, 1.0));
-        assert_eq!(def.snap(Vec2::new(0.04, 1.0), 4.0), Vec2::new(3.0 / 64.0, 1.0));
+        assert_eq!(
+            def.snap(Vec2::new(0.04, 1.0), 1.0),
+            Vec2::new(1.0 / 16.0, 1.0)
+        );
+        assert_eq!(
+            def.snap(Vec2::new(0.04, 1.0), 4.0),
+            Vec2::new(3.0 / 64.0, 1.0)
+        );
     }
 }

@@ -79,10 +79,9 @@ fn folds(outline: &crate::state::Outline) -> u64 {
     static HASHER: OnceLock<RandomState> = OnceLock::new();
     let hasher = HASHER.get_or_init(RandomState::new);
     let sum = |ids: &HashSet<EntityId>, salt: u8| {
-        ids.iter()
-            .fold(ids.len() as u64, |sum, id| {
-                sum.wrapping_add(hasher.hash_one((salt, id)))
-            })
+        ids.iter().fold(ids.len() as u64, |sum, id| {
+            sum.wrapping_add(hasher.hash_one((salt, id)))
+        })
     };
     sum(&outline.closed, 0) ^ sum(&outline.parts, 1).rotate_left(1)
 }
@@ -90,7 +89,11 @@ fn folds(outline: &crate::state::Outline) -> u64 {
 /// The rows to show, built again only after an edit, a fold or a new search.
 fn listing(ui: &egui::Ui, editor: &Editor, fuzzy: &mut Fuzzy) -> Arc<Listing> {
     let outline = &editor.outline;
-    let key = (editor.map().revision(), folds(outline), outline.query.clone());
+    let key = (
+        editor.map().revision(),
+        folds(outline),
+        outline.query.clone(),
+    );
     let id = egui::Id::new("hierarchy listing");
     if let Some(kept) = ui.data(|data| data.get_temp::<Arc<Listing>>(id))
         && kept.key == key
@@ -499,34 +502,39 @@ fn tree(ui: &mut egui::Ui, editor: &mut Editor, pass: &mut Pass, lines: &[Line],
                 .then(|| editor.selection.and_then(index_of))
                 .flatten();
             let reveal = renaming.or(shown);
-            let origin = tree::rows(ui, viewport, lines.len(), reveal, |ui, index, rect| {
-                match &lines[index] {
-                    Line::Entity(row) => entry(ui, editor, pass, row, rect),
-                    Line::Collider {
-                        owner,
-                        index: component,
-                        number,
-                        depth,
-                    } => {
-                        let name = format!("Collider {}", number + 1);
-                        let grabbed = editor.selection == Some(*owner)
-                            && editor.sub_selection == Some(*component);
-                        let look = tree::Look {
-                            depth: *depth,
-                            icon: icon::BOUNDING_BOX,
-                            name: &name,
-                            selected: grabbed,
-                            ..Default::default()
-                        };
-                        let salt = ("collider", owner.0, *component);
-                        let row = tree::row(ui, rect, salt, &look, Sense::click()).row;
-                        if row.clicked() || row.secondary_clicked() {
-                            grab(editor, *owner, *component);
+            let origin =
+                tree::rows(
+                    ui,
+                    viewport,
+                    lines.len(),
+                    reveal,
+                    |ui, index, rect| match &lines[index] {
+                        Line::Entity(row) => entry(ui, editor, pass, row, rect),
+                        Line::Collider {
+                            owner,
+                            index: component,
+                            number,
+                            depth,
+                        } => {
+                            let name = format!("Collider {}", number + 1);
+                            let grabbed = editor.selection == Some(*owner)
+                                && editor.sub_selection == Some(*component);
+                            let look = tree::Look {
+                                depth: *depth,
+                                icon: icon::BOUNDING_BOX,
+                                name: &name,
+                                selected: grabbed,
+                                ..Default::default()
+                            };
+                            let salt = ("collider", owner.0, *component);
+                            let row = tree::row(ui, rect, salt, &look, Sense::click()).row;
+                            if row.clicked() || row.secondary_clicked() {
+                                grab(editor, *owner, *component);
+                            }
+                            row.context_menu(|ui| collider_menu(ui, editor, *owner, *component));
                         }
-                        row.context_menu(|ui| collider_menu(ui, editor, *owner, *component));
-                    }
-                }
-            });
+                    },
+                );
             if let Some(ids) = moving.filter(|_| !pass.searching) {
                 drop_on(ui, editor, lines, &ids, view, origin, width);
             }
@@ -756,7 +764,14 @@ const SWITCH: f32 = 18.0;
 
 /// The eye and the lock of a row: whether the viewport shows the entity and
 /// whether it picks it. With several rows selected one click switches all.
-fn switches(ui: &mut egui::Ui, editor: &mut Editor, pass: &Pass, row: &Row, rect: Rect, hovered: bool) {
+fn switches(
+    ui: &mut egui::Ui,
+    editor: &mut Editor,
+    pass: &Pass,
+    row: &Row,
+    rect: Rect,
+    hovered: bool,
+) {
     let hidden = editor.outline.hidden.contains(&row.id);
     let locked = editor.outline.locked.contains(&row.id);
     let place = |nth: f32| {
@@ -793,12 +808,30 @@ fn switches(ui: &mut egui::Ui, editor: &mut Editor, pass: &Pass, row: &Row, rect
         );
         response.clicked()
     };
-    let glyph = if hidden || above_hidden { icon::EYE_SLASH } else { icon::EYE };
-    if switch(eye, glyph, hidden, above_hidden, "eye", "Show in the viewport") {
+    let glyph = if hidden || above_hidden {
+        icon::EYE_SLASH
+    } else {
+        icon::EYE
+    };
+    if switch(
+        eye,
+        glyph,
+        hidden,
+        above_hidden,
+        "eye",
+        "Show in the viewport",
+    ) {
         let ids = targets(editor);
         editor.set_hidden(&ids, !hidden);
     }
-    if switch(lock, icon::LOCK, locked, above_locked, "lock", "Keep the viewport from picking it") {
+    if switch(
+        lock,
+        icon::LOCK,
+        locked,
+        above_locked,
+        "lock",
+        "Keep the viewport from picking it",
+    ) {
         let ids = targets(editor);
         editor.set_locked(&ids, !locked);
     }
@@ -984,7 +1017,12 @@ fn entity_icon(entity: &EntityDef) -> &'static str {
         icon::IMAGE
     } else if has(|c| matches!(c, ComponentDef::Mesh { .. } | ComponentDef::Model { .. })) {
         icon::CUBE
-    } else if has(|c| matches!(c, ComponentDef::AudioSource { .. } | ComponentDef::ReverbZone { .. })) {
+    } else if has(|c| {
+        matches!(
+            c,
+            ComponentDef::AudioSource { .. } | ComponentDef::ReverbZone { .. }
+        )
+    }) {
         icon::SPEAKER_HIGH
     } else if has(|c| matches!(c, ComponentDef::ParticleEmitter { .. })) {
         icon::SPARKLE
@@ -1011,7 +1049,12 @@ fn entity_icon(entity: &EntityDef) -> &'static str {
         icon::POLYGON
     } else if has(|c| matches!(c, ComponentDef::Marker { .. })) {
         icon::MAP_PIN
-    } else if has(|c| matches!(c, ComponentDef::Trigger { .. } | ComponentDef::Collider { .. })) {
+    } else if has(|c| {
+        matches!(
+            c,
+            ComponentDef::Trigger { .. } | ComponentDef::Collider { .. }
+        )
+    }) {
         icon::BOUNDING_BOX
     } else {
         icon::CIRCLE

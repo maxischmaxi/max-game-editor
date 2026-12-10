@@ -98,7 +98,10 @@ fn uses(json: &Value) -> Vec<Option<Use>> {
     (found.into_iter())
         .map(|found| {
             let first = found.first().copied().flatten()?;
-            found.iter().all(|what| *what == Some(first)).then_some(first)
+            found
+                .iter()
+                .all(|what| *what == Some(first))
+                .then_some(first)
         })
         .collect()
 }
@@ -159,8 +162,10 @@ pub fn split(
     gone.dedup();
     let taken: Vec<usize> = baked.iter().map(|(image, ..)| *image).collect();
     let read_elsewhere = |view: usize| {
-        let by_image = (json["images"].as_array().into_iter().flatten().enumerate())
-            .any(|(image, def)| !taken.contains(&image) && def["bufferView"].as_u64() == Some(view as u64));
+        let by_image =
+            (json["images"].as_array().into_iter().flatten().enumerate()).any(|(image, def)| {
+                !taken.contains(&image) && def["bufferView"].as_u64() == Some(view as u64)
+            });
         let by_accessor = (json["accessors"].as_array().into_iter().flatten())
             .any(|accessor| accessor["bufferView"].as_u64() == Some(view as u64));
         by_image || by_accessor
@@ -247,7 +252,10 @@ mod tests {
         );
         let (json, bin) = parts(&split.glb).unwrap();
         assert_eq!(json["images"][0], json!({"uri": "my%20car.glb.0.srgb.tex"}));
-        assert_eq!(json["images"][1], json!({"uri": "my%20car.glb.1.linear.tex"}));
+        assert_eq!(
+            json["images"][1],
+            json!({"uri": "my%20car.glb.1.linear.tex"})
+        );
         // the mesh is still read through the second view
         let view = &json["bufferViews"][1];
         let start = view["byteOffset"].as_u64().unwrap() as usize;

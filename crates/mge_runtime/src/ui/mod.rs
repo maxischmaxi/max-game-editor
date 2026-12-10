@@ -34,14 +34,16 @@ use bevy::prelude::*;
 use bevy::transform::TransformSystems;
 use bevy::ui::UiSystems;
 
+pub use fonts::UiFonts;
+pub use motion::UiMotionEnabled;
 pub use navigate::{
     BINDINGS, REBIND, RESET_BINDINGS, UiFocus, UiNavigation, handle_rebind_actions,
     publish_bindings,
 };
-pub use fonts::UiFonts;
-pub use motion::UiMotionEnabled;
 pub use screens::{Ui, UiBlocksGame};
-pub use spawn::{MgeUi, MgeUiLoader, UiFiles, UiHandles, UiNode, UiRoot, UiSlot, node_of, place_self};
+pub use spawn::{
+    MgeUi, MgeUiLoader, UiFiles, UiHandles, UiNode, UiRoot, UiSlot, node_of, place_self,
+};
 pub use values::{UiInItem, UiItem, UiNumberFormat, UiValue, UiValues, UiValuesOverride};
 pub use widgets::UiFocused;
 pub use world::{UiFollow, UiWorldCamera};
@@ -106,7 +108,13 @@ impl Plugin for InterfacePlugin {
             )
             .add_systems(
                 Update,
-                (widgets::repeat, widgets::flash, screens::block, fields::submit).chain(),
+                (
+                    widgets::repeat,
+                    widgets::flash,
+                    screens::block,
+                    fields::submit,
+                )
+                    .chain(),
             )
             .add_systems(
                 PostUpdate,
@@ -123,7 +131,13 @@ impl Plugin for InterfacePlugin {
                         bind::flags,
                         bind::bars,
                         (bind::images, widgets::colors).chain(),
-                        (widgets::follow, fields::fields, fields::follow, fields::show).chain(),
+                        (
+                            widgets::follow,
+                            fields::fields,
+                            fields::follow,
+                            fields::show,
+                        )
+                            .chain(),
                         widgets::show,
                         widgets::glyphs,
                         widgets::sheet_frames,

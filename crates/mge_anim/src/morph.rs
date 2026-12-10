@@ -1,8 +1,8 @@
 use mge_format::{AnimClipDef, AnimatorDef};
 
-use crate::{ClipInfo, Machine, Sample, eval};
 #[cfg(test)]
 use crate::Step;
+use crate::{ClipInfo, Machine, Sample, eval};
 
 /// Which morph targets of a model the tracks of a clip weigh.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -35,7 +35,10 @@ impl MorphBinding {
 /// Writes the weights a clip gives at a time, targets it does not name are left alone.
 pub fn sample_morphs(clip: &AnimClipDef, binding: &MorphBinding, time: f32, out: &mut [f32]) {
     for (track, slot) in &binding.pairs {
-        let value = clip.morphs.get(*track).and_then(|def| eval(&def.weight, time));
+        let value = clip
+            .morphs
+            .get(*track)
+            .and_then(|def| eval(&def.weight, time));
         if let (Some(value), Some(out)) = (value, out.get_mut(*slot)) {
             *out = value;
         }
@@ -187,7 +190,10 @@ mod tests {
         machine.advance(&def, &infos, 0.5, &mut Step::default());
         morph_layers(&def, &machine, &infos, &clip, 3, &mut scratch, &mut out);
         let got: Vec<f32> = out.iter().map(|weight| weight.unwrap()).collect();
-        assert!((got[0] - 0.5).abs() < 1e-4 && (got[1] - 0.25).abs() < 1e-4, "{got:?}");
+        assert!(
+            (got[0] - 0.5).abs() < 1e-4 && (got[1] - 0.25).abs() < 1e-4,
+            "{got:?}"
+        );
 
         // a second layer adds its own on top, as much as it weighs
         let mut face = LayerDef::new("face");

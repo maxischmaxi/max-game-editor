@@ -24,10 +24,10 @@
 
 use std::collections::VecDeque;
 
-use bevy::prelude::*;
-use mge_runtime::combat::{DamageElsewhere, Loadout, Rewind, WeaponIntent, WeaponState};
 use avian3d::interpolation::{NoTranslationEasing, TransformEasingSystems};
 use avian3d::prelude::{AngularVelocity, LinearVelocity};
+use bevy::prelude::*;
+use mge_runtime::combat::{DamageElsewhere, Loadout, Rewind, WeaponIntent, WeaponState};
 use mge_runtime::controller::{
     Carry, CharacterController, CharacterSim, CharacterSnapshot, CharacterState, CharacterTick,
     Led, MoveIntent, Puppet, has_physics,
@@ -532,7 +532,11 @@ fn correct_rounds(
         };
         // what the steps after it counted is not known any more, the steps
         // from now on are compared again
-        for later in trail.steps.iter_mut().filter(|later| later.number > sync.input) {
+        for later in trail
+            .steps
+            .iter_mut()
+            .filter(|later| later.number > sync.input)
+        {
             later.rounds = None;
         }
         stats.rounds += 1;
@@ -811,7 +815,15 @@ fn adopt(
     led: Query<(Entity, &NetOwner), (With<Led>, Changed<NetOwner>)>,
     mut commands: Commands,
 ) {
-    let own = || (Puppet, Predicted, Trail::default(), Shown::default(), NoTranslationEasing);
+    let own = || {
+        (
+            Puppet,
+            Predicted,
+            Trail::default(),
+            Shown::default(),
+            NoTranslationEasing,
+        )
+    };
     for (entity, owner) in &fresh {
         if owner.is_some_and(|owner| owner.0 == client.id()) {
             commands.entity(entity).insert(own());
@@ -948,7 +960,9 @@ fn predict(
         if walk.jump {
             walk.jump = false;
         }
-        let before_step = sim.snapshot(entity).map_or(start.position, |now| now.position);
+        let before_step = sim
+            .snapshot(entity)
+            .map_or(start.position, |now| now.position);
         // the floor it stood on, from where it was shown to where it is now
         let last = trail.steps.back().and_then(|step| step.floor);
         let carried = last.and_then(|(floor, from)| {

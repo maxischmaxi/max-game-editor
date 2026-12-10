@@ -129,7 +129,11 @@ impl Glide {
                 number.from = number.shown.amount().unwrap_or(to);
                 number.to = to;
                 number.time = if jump { self.seconds } else { 0.0 };
-                number.shown = if jump { value.clone() } else { number.shown.clone() };
+                number.shown = if jump {
+                    value.clone()
+                } else {
+                    number.shown.clone()
+                };
                 // the kind of the value decides how it is written
                 if matches!(value, UiValue::Big(_)) != matches!(number.shown, UiValue::Big(_)) {
                     number.shown = value.clone();
@@ -178,7 +182,9 @@ impl Glide {
 
     fn shown(&self, name: &str) -> Option<&UiValue> {
         let mut numbers = self.numbers.iter();
-        numbers.find(|number| number.name == name).map(|number| &number.shown)
+        numbers
+            .find(|number| number.name == name)
+            .map(|number| &number.shown)
     }
 }
 
@@ -424,14 +430,20 @@ pub(crate) fn bars(
         if !rebind.now && !glide.as_ref().is_some_and(|glide| glide.active) {
             continue;
         }
-        let mut part = values.of(of.interface).number(&bar.value, item).unwrap_or(0.0);
+        let mut part = values
+            .of(of.interface)
+            .number(&bar.value, item)
+            .unwrap_or(0.0);
         if let Some(glide) = &mut glide {
             let glide = glide.bypass_change_detection();
             if rebind.now {
                 glide.aim(&bar.value, Some(&UiValue::Number(part)), !moving.0);
             }
             glide.step(time.delta_secs());
-            part = glide.shown(&bar.value).and_then(UiValue::amount).map_or(part, Big::to_f64);
+            part = glide
+                .shown(&bar.value)
+                .and_then(UiValue::amount)
+                .map_or(part, Big::to_f64);
         }
         let part = if part.is_finite() {
             part.clamp(0.0, 1.0)

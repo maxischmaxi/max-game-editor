@@ -819,9 +819,7 @@ impl Editor {
                 (project.interfaces.get(*index)).map(|doc| doc.name.clone())
             }
             RenameTarget::Cue(index) => project.cues.get(*index).map(|doc| doc.name.clone()),
-            RenameTarget::Effect(index) => {
-                project.effects.get(*index).map(|doc| doc.name.clone())
-            }
+            RenameTarget::Effect(index) => project.effects.get(*index).map(|doc| doc.name.clone()),
             RenameTarget::Sheet(index) => project.sheets.get(*index).map(|doc| doc.name.clone()),
             RenameTarget::File(file) => {
                 let base = file
@@ -1045,18 +1043,27 @@ impl Editor {
             return Err(format!("there is no entity {}", id.0));
         };
         let instances = || {
-            entity.components.iter().filter_map(|component| match component {
-                ComponentDef::PrefabInstance(instance) => Some(instance),
-                _ => None,
-            })
+            entity
+                .components
+                .iter()
+                .filter_map(|component| match component {
+                    ComponentDef::PrefabInstance(instance) => Some(instance),
+                    _ => None,
+                })
         };
         let changed = instances().find(|instance| !instance.overrides.is_empty());
         let Some(instance) = changed.or_else(|| instances().next()).cloned() else {
             return Err(format!("{:?} is no instance of a prefab", entity.name));
         };
         let prefabs = &self.project.prefabs;
-        let Some(index) = prefabs.iter().position(|prefab| prefab.path == instance.prefab) else {
-            return Err(format!("the project has no prefab {}", instance.prefab.as_str()));
+        let Some(index) = prefabs
+            .iter()
+            .position(|prefab| prefab.path == instance.prefab)
+        else {
+            return Err(format!(
+                "the project has no prefab {}",
+                instance.prefab.as_str()
+            ));
         };
         if self.active_prefab == Some(index) {
             return Err("a prefab cannot be written into itself".to_owned());
@@ -1118,7 +1125,8 @@ impl Editor {
             if let ComponentDef::PrefabInstance(instance) = component {
                 instances += 1;
                 let before = instance.overrides.len();
-                (instance.overrides).retain(|patch| target.is_some_and(|only| patch.target != only));
+                (instance.overrides)
+                    .retain(|patch| target.is_some_and(|only| patch.target != only));
                 dropped += before - instance.overrides.len();
             }
         }
@@ -1424,12 +1432,18 @@ impl Editor {
     /// The sound cue the inspector shows.
     pub fn cue_doc(&self) -> Option<&crate::project::CueDoc> {
         // a material takes the inspector first
-        let name = self.selected_cue.as_deref().filter(|_| self.selected_material.is_none())?;
+        let name = self
+            .selected_cue
+            .as_deref()
+            .filter(|_| self.selected_material.is_none())?;
         self.project.cues.iter().find(|doc| doc.name == name)
     }
 
     pub fn cue_doc_mut(&mut self) -> Option<&mut crate::project::CueDoc> {
-        let name = self.selected_cue.as_deref().filter(|_| self.selected_material.is_none())?;
+        let name = self
+            .selected_cue
+            .as_deref()
+            .filter(|_| self.selected_material.is_none())?;
         self.project.cues.iter_mut().find(|doc| doc.name == name)
     }
 
@@ -1704,7 +1718,10 @@ impl Editor {
     pub fn step_to(&mut self, stamp: Option<u64>) -> usize {
         let (undo, redo) = self.timeline();
         let back = undo.iter().filter(|step| Some(step.stamp) > stamp).count();
-        let forward = redo.iter().take_while(|step| Some(step.stamp) <= stamp).count();
+        let forward = redo
+            .iter()
+            .take_while(|step| Some(step.stamp) <= stamp)
+            .count();
         let mut moved = 0;
         for _ in 0..back {
             if !self.undo_scene() {
@@ -1940,7 +1957,9 @@ impl Editor {
         let mut after = before.clone();
         after.layers.remove(index);
         // what grows on the layer goes with it, the layers above move down
-        after.cover.retain(|cover| usize::from(cover.layer) != index);
+        after
+            .cover
+            .retain(|cover| usize::from(cover.layer) != index);
         for cover in &mut after.cover {
             if usize::from(cover.layer) > index {
                 cover.layer -= 1;
@@ -2279,7 +2298,11 @@ impl Editor {
         self.below(&self.outline.hidden, Some(&self.outline.locked))
     }
 
-    fn below(&self, one: &HashSet<EntityId>, other: Option<&HashSet<EntityId>>) -> HashSet<EntityId> {
+    fn below(
+        &self,
+        one: &HashSet<EntityId>,
+        other: Option<&HashSet<EntityId>>,
+    ) -> HashSet<EntityId> {
         let ids: Vec<EntityId> = (one.iter())
             .chain(other.into_iter().flatten())
             .copied()
@@ -2459,7 +2482,9 @@ impl Editor {
             Ok(()) => "saved".to_owned(),
             Err(error) => format!("save failed: {error}"),
         };
-        let held = |doc: &&crate::project::ClipDoc| doc.dirty && matches!(doc.disk, Disk::Changed | Disk::Broken);
+        let held = |doc: &&crate::project::ClipDoc| {
+            doc.dirty && matches!(doc.disk, Disk::Changed | Disk::Broken)
+        };
         let held = self.project.clips.iter().filter(held).count();
         if held > 0 {
             self.status = format!(
@@ -2628,9 +2653,8 @@ mod tests {
     /// What the copies of the switch point at.
     fn targets(editor: &Editor, originals: &[EntityId]) -> Vec<Vec<Option<EntityId>>> {
         let entities = editor.map().def.entities.iter();
-        let copies = entities.filter(|entity| {
-            entity.name.starts_with("switch") && !originals.contains(&entity.id)
-        });
+        let copies = entities
+            .filter(|entity| entity.name.starts_with("switch") && !originals.contains(&entity.id));
         copies
             .map(|entity| {
                 let mut entity = entity.clone();
@@ -2844,12 +2868,17 @@ mod tests {
         // a rectangle of autotiles is one step of undo
         let mut entity = editor.entity(id).unwrap().clone();
         if let ComponentDef::TilemapLayer(layer) = &mut entity.components[0] {
-            layer.autotiles.push(mge_format::AutotileDef::from_first("ground", 100));
+            layer
+                .autotiles
+                .push(mge_format::AutotileDef::from_first("ground", 100));
         }
         editor.set_entity(entity, false);
         let cells = mge_format::rectangle(IVec2::ZERO, IVec2::new(2, 1));
         editor.ink_tiles(&cells, TileInk::Autotile(0), false);
-        assert_eq!(editor.selected_layer().unwrap().tile(IVec2::X), 100 + 1 + 2 + 8);
+        assert_eq!(
+            editor.selected_layer().unwrap().tile(IVec2::X),
+            100 + 1 + 2 + 8
+        );
         editor.undo();
         assert!(editor.selected_layer().unwrap().chunks.is_empty());
         let _ = std::fs::remove_dir_all(&root);
@@ -3032,7 +3061,13 @@ mod tests {
         assert!(editor.sea_changed && editor.sync == Sync::None);
         // dragging the level is one step
         for level in [1.0, 2.0, 3.0] {
-            editor.set_sea(Some(SeaDef { level, ..Default::default() }), true);
+            editor.set_sea(
+                Some(SeaDef {
+                    level,
+                    ..Default::default()
+                }),
+                true,
+            );
         }
         assert_eq!(editor.map().def.sea.as_ref().unwrap().level, 3.0);
         editor.undo();

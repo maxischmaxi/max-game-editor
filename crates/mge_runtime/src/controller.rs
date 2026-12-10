@@ -345,9 +345,9 @@ pub fn drive_animator(
 }
 
 #[cfg(feature = "avian3d")]
-pub use physics::{CharacterSim, has_physics};
-#[cfg(feature = "avian3d")]
 pub(crate) use physics::plugin;
+#[cfg(feature = "avian3d")]
+pub use physics::{CharacterSim, has_physics};
 
 #[cfg(feature = "avian3d")]
 mod physics {
@@ -648,7 +648,11 @@ mod physics {
         pub fn ground(&self, entity: Entity) -> Option<Entity> {
             let (_, state, ..) = self.bodies.get(entity).ok()?;
             let ground = state.ground_entity.filter(|_| state.grounded)?;
-            Some(self.holders.get(ground).map_or(ground, |holder| holder.body))
+            Some(
+                self.holders
+                    .get(ground)
+                    .map_or(ground, |holder| holder.body),
+            )
         }
 
         /// Where the physics has a body and how it is turned.

@@ -60,18 +60,23 @@ fn place(app: &App, entity: Entity) -> Vec3 {
 fn a_hinge_to_the_world_lets_the_body_swing_around_its_anchor() {
     let mut app = app();
     let body = ball(&mut app, Vec3::new(1.0, 5.0, 0.0));
-    app.world_mut().entity_mut(body).insert(Joint::new(JointDef {
-        kind: JointKind::Hinge,
-        anchor: Vec3::new(-1.0, 0.0, 0.0),
-        axis: Vec3::Z,
-        ..default()
-    }));
+    app.world_mut()
+        .entity_mut(body)
+        .insert(Joint::new(JointDef {
+            kind: JointKind::Hinge,
+            anchor: Vec3::new(-1.0, 0.0, 0.0),
+            axis: Vec3::Z,
+            ..default()
+        }));
     let pivot = Vec3::new(0.0, 5.0, 0.0);
     let mut lowest = f32::MAX;
     for _ in 0..12 {
         run(&mut app, 0.1);
         let at = place(&app, body);
-        assert!((at.distance(pivot) - 1.0).abs() < 0.05, "left its circle: {at}");
+        assert!(
+            (at.distance(pivot) - 1.0).abs() < 0.05,
+            "left its circle: {at}"
+        );
         assert!(at.z.abs() < 0.02, "left its plane: {at}");
         lowest = lowest.min(at.y);
     }
@@ -83,13 +88,15 @@ fn a_hinge_to_the_world_lets_the_body_swing_around_its_anchor() {
 fn a_hinge_stops_at_its_limits() {
     let mut app = app();
     let body = ball(&mut app, Vec3::new(1.0, 5.0, 0.0));
-    app.world_mut().entity_mut(body).insert(Joint::new(JointDef {
-        kind: JointKind::Hinge,
-        anchor: Vec3::new(-1.0, 0.0, 0.0),
-        axis: Vec3::Z,
-        limits: Some([30.0, -30.0]),
-        ..default()
-    }));
+    app.world_mut()
+        .entity_mut(body)
+        .insert(Joint::new(JointDef {
+            kind: JointKind::Hinge,
+            anchor: Vec3::new(-1.0, 0.0, 0.0),
+            axis: Vec3::Z,
+            limits: Some([30.0, -30.0]),
+            ..default()
+        }));
     let mut lowest = f32::MAX;
     for _ in 0..20 {
         run(&mut app, 0.1);
@@ -130,11 +137,13 @@ fn a_distance_joint_keeps_two_bodies_as_far_apart_as_they_were() {
 fn a_rope_with_limits_only_holds_when_it_is_taut() {
     let mut app = app();
     let body = ball(&mut app, Vec3::new(0.0, 8.0, 0.0));
-    app.world_mut().entity_mut(body).insert(Joint::new(JointDef {
-        kind: JointKind::Distance,
-        limits: Some([0.0, 1.5]),
-        ..default()
-    }));
+    app.world_mut()
+        .entity_mut(body)
+        .insert(Joint::new(JointDef {
+            kind: JointKind::Distance,
+            limits: Some([0.0, 1.5]),
+            ..default()
+        }));
     run(&mut app, 0.25);
     let early = place(&app, body).y;
     assert!(early < 7.8, "does not fall freely: {early}");
@@ -162,8 +171,14 @@ fn a_motor_turns_a_hinge_at_its_speed() {
     ));
     run(&mut app, 2.0);
     let spin = app.world().get::<AngularVelocity>(body).unwrap().0;
-    assert!((spin.y.abs() - std::f32::consts::PI).abs() < 0.3, "it spins at {spin}");
-    assert!(spin.x.abs() < 0.1 && spin.z.abs() < 0.1, "it tumbles: {spin}");
+    assert!(
+        (spin.y.abs() - std::f32::consts::PI).abs() < 0.3,
+        "it spins at {spin}"
+    );
+    assert!(
+        spin.x.abs() < 0.1 && spin.z.abs() < 0.1,
+        "it tumbles: {spin}"
+    );
     assert!(place(&app, body).distance(Vec3::new(0.0, 5.0, 0.0)) < 0.05);
 }
 
@@ -172,29 +187,49 @@ fn a_joint_that_is_pulled_too_hard_breaks() {
     let mut app = app();
     let strong = ball(&mut app, Vec3::new(0.0, 5.0, 0.0));
     let weak = ball(&mut app, Vec3::new(4.0, 5.0, 0.0));
-    app.world_mut().entity_mut(strong).insert(Joint::new(JointDef::default()));
+    app.world_mut()
+        .entity_mut(strong)
+        .insert(Joint::new(JointDef::default()));
     // ten kilograms pull with about a hundred newton
-    app.world_mut().entity_mut(weak).insert(Joint::new(JointDef {
-        breaks_at: 30.0,
-        ..default()
-    }));
+    app.world_mut()
+        .entity_mut(weak)
+        .insert(Joint::new(JointDef {
+            breaks_at: 30.0,
+            ..default()
+        }));
     let broke = Arc::new(Mutex::new(Vec::new()));
     let seen = broke.clone();
     app.add_observer(move |event: On<JointBroke>| seen.lock().unwrap().push(event.entity));
     run(&mut app, 1.5);
-    assert!((place(&app, strong).y - 5.0).abs() < 0.02, "{}", place(&app, strong));
-    assert!(place(&app, weak).y < 3.0, "still hangs: {}", place(&app, weak));
+    assert!(
+        (place(&app, strong).y - 5.0).abs() < 0.02,
+        "{}",
+        place(&app, strong)
+    );
+    assert!(
+        place(&app, weak).y < 3.0,
+        "still hangs: {}",
+        place(&app, weak)
+    );
     assert_eq!(*broke.lock().unwrap(), vec![weak]);
     let joint = app.world().get::<Joint>(weak).unwrap();
     assert!(joint.broken() && !joint.holds());
 
     // mended it holds again where it is now, until it breaks again
     let fell = place(&app, weak).y;
-    app.world_mut().get_mut::<Joint>(weak).unwrap().def.breaks_at = 0.0;
+    app.world_mut()
+        .get_mut::<Joint>(weak)
+        .unwrap()
+        .def
+        .breaks_at = 0.0;
     app.world_mut().get_mut::<Joint>(weak).unwrap().mend();
     app.world_mut().get_mut::<LinearVelocity>(weak).unwrap().0 = Vec3::ZERO;
     run(&mut app, 1.0);
-    assert!(place(&app, weak).y > fell - 0.5, "{} from {fell}", place(&app, weak));
+    assert!(
+        place(&app, weak).y > fell - 0.5,
+        "{} from {fell}",
+        place(&app, weak)
+    );
 }
 
 #[test]
@@ -203,8 +238,10 @@ fn two_bodies_fixed_to_each_other_move_as_one() {
     let first = ball(&mut app, Vec3::new(0.0, 5.0, 0.0));
     let second = ball(&mut app, Vec3::new(1.0, 5.0, 0.0));
     app.world_mut().entity_mut(first).insert(GravityScale(0.0));
-    (app.world_mut().entity_mut(second))
-        .insert((GravityScale(0.0), Joint::new(JointDef::default()).with_other(first)));
+    (app.world_mut().entity_mut(second)).insert((
+        GravityScale(0.0),
+        Joint::new(JointDef::default()).with_other(first),
+    ));
     run(&mut app, 0.1);
     app.world_mut().get_mut::<LinearVelocity>(first).unwrap().0 = Vec3::new(0.0, 0.0, 2.0);
     run(&mut app, 1.0);
@@ -217,7 +254,9 @@ fn two_bodies_fixed_to_each_other_move_as_one() {
 fn a_joint_that_is_taken_away_lets_go() {
     let mut app = app();
     let body = ball(&mut app, Vec3::new(0.0, 5.0, 0.0));
-    app.world_mut().entity_mut(body).insert(Joint::new(JointDef::default()));
+    app.world_mut()
+        .entity_mut(body)
+        .insert(Joint::new(JointDef::default()));
     run(&mut app, 0.5);
     assert!((place(&app, body).y - 5.0).abs() < 0.02);
     let joints = |app: &mut App| {
@@ -228,5 +267,9 @@ fn a_joint_that_is_taken_away_lets_go() {
     app.world_mut().entity_mut(body).remove::<Joint>();
     run(&mut app, 1.0);
     assert_eq!(joints(&mut app), 0);
-    assert!(place(&app, body).y < 3.0, "still hangs: {}", place(&app, body));
+    assert!(
+        place(&app, body).y < 3.0,
+        "still hangs: {}",
+        place(&app, body)
+    );
 }

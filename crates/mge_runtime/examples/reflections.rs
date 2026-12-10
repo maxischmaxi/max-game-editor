@@ -60,7 +60,10 @@ fn setup(
         Transform::from_xyz(0.5, 0.05, 4.5),
     ));
     // a material of the engine with its own shader, drawn deferred as well
-    let template = shaders.add(Shader::from_wesl(TEMPLATE_SHADER, "reflections/template.wesl"));
+    let template = shaders.add(Shader::from_wesl(
+        TEMPLATE_SHADER,
+        "reflections/template.wesl",
+    ));
     commands.spawn((
         Mesh3d(meshes.add(Sphere::new(0.8).mesh().uv(48, 24))),
         MeshMaterial3d(custom.add(MgeShaderMaterial {
@@ -137,7 +140,12 @@ fn toggle(keys: Res<ButtonInput<KeyCode>>, mut graphics: ResMut<GraphicsSettings
     }
 }
 
-fn take(mut commands: Commands, shot: Res<Shot>, mut frames: Local<u32>, mut exit: MessageWriter<AppExit>) {
+fn take(
+    mut commands: Commands,
+    shot: Res<Shot>,
+    mut frames: Local<u32>,
+    mut exit: MessageWriter<AppExit>,
+) {
     let Some(file) = &shot.0 else {
         return;
     };

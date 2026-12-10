@@ -78,12 +78,15 @@ fn two_bones(joints: &[Vec3], target: Vec3, bend: Vec3, solved: &mut Vec<Vec3>) 
     }
     // a bone much shorter than the other leaves no room between the limits
     let low = least + reach * 1e-4;
-    let distance = wanted.length().clamp(low.min(reach * 0.9999), reach * 0.9999);
+    let distance = wanted
+        .length()
+        .clamp(low.min(reach * 0.9999), reach * 0.9999);
     let side = (bend - along * bend.dot(along))
         .try_normalize()
         .unwrap_or_else(|| beside(along));
-    let near = ((upper * upper + distance * distance - lower * lower) / (2.0 * upper * distance).max(f32::EPSILON))
-        .clamp(-1.0, 1.0);
+    let near = ((upper * upper + distance * distance - lower * lower)
+        / (2.0 * upper * distance).max(f32::EPSILON))
+    .clamp(-1.0, 1.0);
     let middle = top + (along * near + side * (1.0 - near * near).sqrt()) * upper;
     solved.extend([top, middle, top + along * distance]);
 }
@@ -188,7 +191,11 @@ pub fn solve_ik_with(
     let world = &scratch.world;
     let joints = &mut scratch.joints;
     joints.clear();
-    joints.extend(chain.iter().map(|bone| Vec3::from(world[*bone].translation)));
+    joints.extend(
+        chain
+            .iter()
+            .map(|bone| Vec3::from(world[*bone].translation)),
+    );
     let solved = &mut scratch.solved;
     solved.clear();
     match chain.len() {

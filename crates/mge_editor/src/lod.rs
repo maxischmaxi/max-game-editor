@@ -513,11 +513,12 @@ fn generate(mut editor: ResMut<Editor>) {
     }
     let def = doc.def.clone();
     let background = crate::jobs::Priority::Background;
-    let work = crate::jobs::Job::pooled("Generating levels of detail", background, move |context| {
-        mge_lod::generate(&def, &meshes, stamp, context.cancel())
-            .map_err(|_| "cancelled".to_owned())
-    })
-    .stoppable();
+    let work =
+        crate::jobs::Job::pooled("Generating levels of detail", background, move |context| {
+            mge_lod::generate(&def, &meshes, stamp, context.cancel())
+                .map_err(|_| "cancelled".to_owned())
+        })
+        .stoppable();
     editor.lod.job = Some(Job {
         work,
         doc: index,

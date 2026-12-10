@@ -2,11 +2,12 @@
 
 use bevy::prelude::*;
 use mge_anim::{
-    BoneTransform, ClipBinding, ClipInfo, Machine, MorphBinding, MorphScratch, ParamValue, PoseScratch, Step, layer_masks, morph_layers, pose_layers,
+    BoneTransform, ClipBinding, ClipInfo, Machine, MorphBinding, MorphScratch, ParamValue,
+    PoseScratch, Step, layer_masks, morph_layers, pose_layers,
 };
 use mge_format::{
-    AnimClipDef, AnimatorDef, AssetRef, LayerDef, LevelDef, LevelDefMut, MotionDef, StateDef, SubMachineDef,
-    TransitionDef, TransitionFrom,
+    AnimClipDef, AnimatorDef, AssetRef, LayerDef, LevelDef, LevelDefMut, MotionDef, StateDef,
+    SubMachineDef, TransitionDef, TransitionFrom,
 };
 
 use crate::{project::AnimatorDoc, state::Editor, workspace::Workspace};
@@ -202,7 +203,11 @@ impl Editor {
 
     /// Shows the states inside a machine state of the shown level.
     pub fn enter_machine(&mut self, state: usize) {
-        if self.graph_level().and_then(|level| level.inner(state)).is_none() {
+        if self
+            .graph_level()
+            .and_then(|level| level.inner(state))
+            .is_none()
+        {
             return;
         }
         self.anim.machine.path.push(state);
@@ -461,7 +466,12 @@ pub fn group(level: &mut LevelDefMut, picked: &[usize]) -> Option<usize> {
     if picked.is_empty() {
         return None;
     }
-    let inside = |state: u32| picked.binary_search(&(state as usize)).ok().map(|at| at as u32);
+    let inside = |state: u32| {
+        picked
+            .binary_search(&(state as usize))
+            .ok()
+            .map(|at| at as u32)
+    };
     let outside = |state: u32| state - picked.partition_point(|at| *at < state as usize) as u32;
     let machine = (level.states.len() - picked.len()) as u32;
 
@@ -521,7 +531,11 @@ pub fn group(level: &mut LevelDefMut, picked: &[usize]) -> Option<usize> {
     }
     if let Some(exits) = level.exits.as_deref_mut() {
         for exit in exits.iter_mut() {
-            *exit = if inside(*exit).is_some() { machine } else { outside(*exit) };
+            *exit = if inside(*exit).is_some() {
+                machine
+            } else {
+                outside(*exit)
+            };
         }
         exits.sort_unstable();
         exits.dedup();
@@ -556,7 +570,11 @@ fn forget_inside(level: LevelDefMut, path: &[usize], gone: u32) {
     for transition in level.transitions.iter_mut() {
         let leads = transition.to as usize == *first
             && transition.into.len() > rest.len()
-            && transition.into.iter().zip(rest).all(|(at, on)| *at as usize == *on);
+            && transition
+                .into
+                .iter()
+                .zip(rest)
+                .all(|(at, on)| *at as usize == *on);
         if !leads {
             continue;
         }
@@ -588,7 +606,12 @@ pub fn ungroup(level: &mut LevelDefMut, state: usize) -> bool {
     let start = base + inner.level().first().unwrap_or(0) as u32;
     let leaving: Vec<u32> = match inner.exits.is_empty() {
         true => (0..count).collect(),
-        false => inner.exits.iter().copied().filter(|at| *at < count).collect(),
+        false => inner
+            .exits
+            .iter()
+            .copied()
+            .filter(|at| *at < count)
+            .collect(),
     };
     let outer = |state: u32| if state > machine { state - 1 } else { state };
     // the place of the machine among the states of the level
@@ -735,9 +758,8 @@ pub(crate) fn run(mut editor: ResMut<Editor>, time: Res<Time>) {
     let mut body = None;
     for index in 0..live.docs.len() {
         let doc = live.docs[index].and_then(|doc| editor.project.clips.get(doc));
-        let foreign = doc.filter(|doc| {
-            doc.def.model.is_some() && doc.def.model != editor.anim.model
-        });
+        let foreign =
+            doc.filter(|doc| doc.def.model.is_some() && doc.def.model != editor.anim.model);
         let Some(doc) = foreign else {
             if live.made[index].take().is_some() {
                 live.bound[index] = None;
@@ -816,7 +838,10 @@ pub(crate) fn run(mut editor: ResMut<Editor>, time: Res<Time>) {
     let clip = |index: u32| {
         let index = index as usize;
         let doc = clips.get((*docs.get(index)?)?)?;
-        Some((played(made, index, &doc.def), &bound.get(index)?.as_ref()?.1))
+        Some((
+            played(made, index, &doc.def),
+            &bound.get(index)?.as_ref()?.1,
+        ))
     };
     pose_layers(
         &live.def,
@@ -832,7 +857,10 @@ pub(crate) fn run(mut editor: ResMut<Editor>, time: Res<Time>) {
     let clip = |index: u32| {
         let index = index as usize;
         let doc = clips.get((*docs.get(index)?)?)?;
-        Some((played(made, index, &doc.def), &morphs.get(index)?.as_ref()?.1))
+        Some((
+            played(made, index, &doc.def),
+            &morphs.get(index)?.as_ref()?.1,
+        ))
     };
     morph_layers(
         &live.def,
@@ -938,7 +966,11 @@ mod tests {
                     TransitionFrom::State(state) => name(state),
                     TransitionFrom::Any => "*".into(),
                 };
-                (from, name(transition.to), format!("{:.1}", transition.duration))
+                (
+                    from,
+                    name(transition.to),
+                    format!("{:.1}", transition.duration),
+                )
             })
             .collect();
         links.sort();
@@ -969,10 +1001,20 @@ mod tests {
         let MotionDef::Machine(inner) = &layer.states[2].motion else {
             panic!("no machine");
         };
-        assert_eq!(links(inner.level()), [link("b", "c", "0.2"), link("c", "c", "0.5")]);
+        assert_eq!(
+            links(inner.level()),
+            [link("b", "c", "0.2"), link("c", "c", "0.5")]
+        );
         // it is entered where the transition went and left where the other one came from
         assert_eq!((inner.default_state, &inner.exits[..]), (0, &[1][..]));
-        assert_eq!(AnimatorDef { layers: vec![layer.clone()], ..default() }.check(), Ok(()));
+        assert_eq!(
+            AnimatorDef {
+                layers: vec![layer.clone()],
+                ..default()
+            }
+            .check(),
+            Ok(())
+        );
 
         assert!(!ungroup(&mut layer.level_mut(), 0));
         assert!(ungroup(&mut layer.level_mut(), 2));
@@ -1008,8 +1050,12 @@ mod tests {
 
         // a machine without states goes without a trace
         let mut layer = row();
-        layer.states.push(StateDef::new("empty", MotionDef::Machine(default())));
-        layer.transitions.push(TransitionDef::new(TransitionFrom::State(0), 4));
+        layer
+            .states
+            .push(StateDef::new("empty", MotionDef::Machine(default())));
+        layer
+            .transitions
+            .push(TransitionDef::new(TransitionFrom::State(0), 4));
         assert!(ungroup(&mut layer.level_mut(), 4));
         assert_eq!(links(layer.level()), links(row().level()));
     }
@@ -1032,7 +1078,12 @@ mod tests {
         level.at(&[machine]).unwrap().remove_state(0);
         forget_inside(layer.level_mut(), &[machine], 0);
         let level = layer.level();
-        assert!(level.transitions.iter().all(|transition| transition.into.is_empty()));
+        assert!(
+            level
+                .transitions
+                .iter()
+                .all(|transition| transition.into.is_empty())
+        );
     }
 
     #[test]
@@ -1040,9 +1091,7 @@ mod tests {
         use crate::anim::{Shape, tests::bones};
         use crate::glb_write::{Imported, Node, write};
         use bevy::ecs::system::RunSystemOnce;
-        use mge_format::{
-            Document, MorphTrackDef, NamedRef, RotChannel, ScalarCurve, ScalarKey,
-        };
+        use mge_format::{Document, MorphTrackDef, NamedRef, RotChannel, ScalarCurve, ScalarKey};
 
         let (mut editor, root) = editor("animator_other_model");
         let node = |name: &str, parent, translation: Vec3| Node {
@@ -1116,9 +1165,17 @@ mod tests {
         world.run_system_once(run).unwrap();
 
         let editor = world.resource::<Editor>();
-        let pose = editor.anim.machine.pose(4).expect("the animator poses the stage");
+        let pose = editor
+            .anim
+            .machine
+            .pose(4)
+            .expect("the animator poses the stage");
         // no bone of the staged model has the names of the clip, the body parts carry it over
-        assert!(pose[1].rotation.angle_between(bend) < 1e-3, "{}", editor.status);
+        assert!(
+            pose[1].rotation.angle_between(bend) < 1e-3,
+            "{}",
+            editor.status
+        );
         assert_eq!(editor.anim.machine.shape(0), Some(1.0));
         // a shape no clip has is left to the model
         assert_eq!(editor.anim.machine.shape(1), None);
@@ -1166,7 +1223,10 @@ mod tests {
         assert_eq!(editor.anim.machine.path, [machine, 1]);
         let layer = editor.graph_layer().unwrap().level();
         let name = layer.name_of(&[machine, 1, 0]).unwrap();
-        assert_eq!(layer.find(&name), mge_format::FoundState::At(vec![machine, 1, 0]));
+        assert_eq!(
+            layer.find(&name),
+            mge_format::FoundState::At(vec![machine, 1, 0])
+        );
         assert_eq!(editor.animator_doc().unwrap().def.check(), Ok(()));
 
         editor.leave_machine(1);
@@ -1183,7 +1243,13 @@ mod tests {
 
         // the machine the graph is in goes with an undo of what made it
         editor.enter_machine(1);
-        while editor.graph_layer().unwrap().level().at(&[machine, 1]).is_some() {
+        while editor
+            .graph_layer()
+            .unwrap()
+            .level()
+            .at(&[machine, 1])
+            .is_some()
+        {
             editor.undo();
         }
         editor.keep_graph_path();
@@ -1191,7 +1257,12 @@ mod tests {
         editor.leave_machine(0);
         editor.ungroup_state(machine);
         let level = editor.graph_level().unwrap();
-        assert!(level.states.iter().all(|state| !matches!(state.motion, MotionDef::Machine(_))));
+        assert!(
+            level
+                .states
+                .iter()
+                .all(|state| !matches!(state.motion, MotionDef::Machine(_)))
+        );
         assert_eq!(editor.animator_doc().unwrap().def.check(), Ok(()));
     }
 }

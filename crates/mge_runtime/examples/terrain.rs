@@ -160,7 +160,10 @@ fn take(
     let grown = covers.iter().all(|cover| cover.growing() == 0);
     if ready.is_none() && (grown && *frames > 240 || *frames > 3000) {
         let chunks: usize = covers.iter().map(|cover| cover.grown()).sum();
-        info!("{chunks} chunks of ground cover grown after {} frames", *frames);
+        info!(
+            "{chunks} chunks of ground cover grown after {} frames",
+            *frames
+        );
         *ready = Some(*frames);
     }
     let Some(at) = *ready else {
@@ -172,7 +175,10 @@ fn take(
     if *frames == at + 320 {
         after.sort_by(f32::total_cmp);
         let mean = after.iter().sum::<f32>() / after.len() as f32;
-        info!("after growing: {mean:.2} ms a frame, median {:.2} ms", after[after.len() / 2]);
+        info!(
+            "after growing: {mean:.2} ms a frame, median {:.2} ms",
+            after[after.len() / 2]
+        );
     }
     if *frames == at + 320 {
         commands

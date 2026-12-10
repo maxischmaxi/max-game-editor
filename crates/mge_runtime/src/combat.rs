@@ -350,19 +350,18 @@ pub(crate) fn plugin(app: &mut App) {
     engine::<Weapon>(app);
     engine::<Inventory>(app);
     engine::<Loadout>(app);
-    app.add_message::<Damage>()
-        .add_systems(
-            FixedUpdate,
-            (
-                (hand, fire, fly)
-                    .chain()
-                    // a game may leave the physics out, then nothing shoots
-                    .run_if(resource_exists::<avian3d::collider_tree::ColliderTrees>),
-                hurt,
-            )
+    app.add_message::<Damage>().add_systems(
+        FixedUpdate,
+        (
+            (hand, fire, fly)
                 .chain()
-                .after(CharacterTick),
-        );
+                // a game may leave the physics out, then nothing shoots
+                .run_if(resource_exists::<avian3d::collider_tree::ColliderTrees>),
+            hurt,
+        )
+            .chain()
+            .after(CharacterTick),
+    );
 }
 
 /// Who a collider belongs to and how much a hit on it counts.

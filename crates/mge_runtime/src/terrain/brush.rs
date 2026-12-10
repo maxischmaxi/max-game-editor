@@ -453,8 +453,8 @@ pub fn remove_layer(field: &mut TerrainField, layer: u8) {
     for coord in field.coords() {
         // a tile without the layer or a higher one stays as it is, not
         // marked changed
-        let touched = (field.tile(coord))
-            .is_some_and(|tile| tile.layer_ids.iter().any(|id| *id >= layer));
+        let touched =
+            (field.tile(coord)).is_some_and(|tile| tile.layer_ids.iter().any(|id| *id >= layer));
         if !touched {
             continue;
         }

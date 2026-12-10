@@ -244,7 +244,10 @@ fn world_buses(ui: &mut egui::Ui, audio: &AudioDef) -> Option<Act> {
                             act = Some(Act::Parent(at, parent));
                         }
                         let mut volume = bus.volume;
-                        fill(ui, theme::Slider::new(&mut volume, 0.0..=2.0).fixed_decimals(2));
+                        fill(
+                            ui,
+                            theme::Slider::new(&mut volume, 0.0..=2.0).fixed_decimals(2),
+                        );
                         if volume != bus.volume {
                             act = Some(Act::Volume(at, volume));
                         }
@@ -298,7 +301,10 @@ fn bus_choice(ui: &mut egui::Ui, id: &str, bus: &mut AudioBus, buses: &[AudioBus
         .selected_text(shown)
         .show_ui(ui, |ui| {
             for option in buses {
-                if ui.selectable_label(option == bus, bus_name(option)).clicked() {
+                if ui
+                    .selectable_label(option == bus, bus_name(option))
+                    .clicked()
+                {
                     *bus = option.clone();
                 }
             }

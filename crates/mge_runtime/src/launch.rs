@@ -232,7 +232,9 @@ impl Launch {
 
     /// `project://<world file>`, when the world is known.
     pub fn world_path(&self) -> Option<String> {
-        self.world.as_ref().map(|world| format!("{SOURCE}://{world}"))
+        self.world
+            .as_ref()
+            .map(|world| format!("{SOURCE}://{world}"))
     }
 }
 
@@ -344,7 +346,10 @@ impl Plugin for LaunchPlugin {
             }
             mods => {
                 let folder = folder.to_string_lossy();
-                app.register_asset_source(SOURCE, AssetSourceBuilder::platform_default(&folder, None));
+                app.register_asset_source(
+                    SOURCE,
+                    AssetSourceBuilder::platform_default(&folder, None),
+                );
                 app.insert_resource(mods.unwrap_or_default());
             }
         }
@@ -466,7 +471,10 @@ mod tests {
         let (launch, _) = Launch::detect_in(var, Some(&exe), Some(Path::new("/"))).unwrap();
         assert_eq!(launch.project, Some(exe.join(DATA_DIR)));
         assert_eq!(launch.world.as_deref(), Some("game.world.bin"));
-        assert_eq!(launch.world_path().as_deref(), Some("project://game.world.bin"));
+        assert_eq!(
+            launch.world_path().as_deref(),
+            Some("project://game.world.bin")
+        );
         assert_eq!(launch.map.as_deref(), Some("cave"));
         assert!(launch.shipped);
         let _ = std::fs::remove_dir_all(&exe);
@@ -480,7 +488,10 @@ mod tests {
         // without data among the resources the folder of the program counts
         assert_eq!(data_parent(&contents.join("MacOS")), contents.join("MacOS"));
         std::fs::create_dir_all(contents.join("Resources").join(DATA_DIR)).unwrap();
-        assert_eq!(data_parent(&contents.join("MacOS")), contents.join("Resources"));
+        assert_eq!(
+            data_parent(&contents.join("MacOS")),
+            contents.join("Resources")
+        );
         assert_eq!(data_parent(&root), root);
         let _ = std::fs::remove_dir_all(&root);
     }

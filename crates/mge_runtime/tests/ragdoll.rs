@@ -117,7 +117,10 @@ fn bone(app: &mut App, name: &str) -> Option<Entity> {
 /// Where a bone is in the world.
 fn at(app: &mut App, name: &str) -> Vec3 {
     let bone = bone(app, name).unwrap();
-    app.world().get::<GlobalTransform>(bone).unwrap().translation()
+    app.world()
+        .get::<GlobalTransform>(bone)
+        .unwrap()
+        .translation()
 }
 
 /// The doll above a floor, its bones there.
@@ -162,9 +165,15 @@ fn an_active_ragdoll_falls_and_stays_in_one_piece() {
     let (mut app, doll) = staged("ragdoll_falls", true);
     run(&mut app, 4.0);
     assert!(app.world().get::<Limp>(doll).is_some());
-    assert_eq!(app.world().get::<Ragdoll>(doll).unwrap().parts().count(), 11);
+    assert_eq!(
+        app.world().get::<Ragdoll>(doll).unwrap().parts().count(),
+        11
+    );
     let (head, hips) = (at(&mut app, "Head"), at(&mut app, "Hips"));
-    assert!(head.y < 0.7 && hips.y < 0.6, "it still stands: head {head}, hips {hips}");
+    assert!(
+        head.y < 0.7 && hips.y < 0.6,
+        "it still stands: head {head}, hips {hips}"
+    );
     // on the floor, not in it
     for name in ["Head", "Hips", "LeftLeg", "RightForeArm"] {
         let place = at(&mut app, name);
@@ -182,7 +191,10 @@ fn an_active_ragdoll_falls_and_stays_in_one_piece() {
     ];
     for (above, below, length) in lengths {
         let apart = at(&mut app, above).distance(at(&mut app, below));
-        assert!((apart - length).abs() < 0.05, "{above} to {below} is {apart}");
+        assert!(
+            (apart - length).abs() < 0.05,
+            "{above} to {below} is {apart}"
+        );
     }
     // the entity itself did not go anywhere
     let place = app.world().get::<Transform>(doll).unwrap().translation;

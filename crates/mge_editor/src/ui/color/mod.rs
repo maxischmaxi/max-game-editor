@@ -322,7 +322,9 @@ fn hex_field(ui: &mut egui::Ui, id: Id, size: Vec2, color: &mut Rgba, kind: Kind
         let (base, _) = convert::split_hdr(rgb_of(*color));
         convert::hex([base[0], base[1], base[2], color.0[3]], kind.alpha)
     };
-    let mut text = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_else(|| shown.clone());
+    let mut text = ui
+        .data(|data| data.get_temp::<String>(id))
+        .unwrap_or_else(|| shown.clone());
     let response = ui.add_sized(
         size,
         egui::TextEdit::singleline(&mut text)

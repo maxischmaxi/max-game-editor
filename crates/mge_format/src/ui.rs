@@ -40,7 +40,9 @@ pub enum UiUsage {
     Flag,
     Number,
     /// Items with the values the repeated nodes read.
-    List { fields: Vec<UiBinding> },
+    List {
+        fields: Vec<UiBinding>,
+    },
     Color,
     /// An image, or the path of one as a text.
     Image,
@@ -184,7 +186,11 @@ impl UiEase {
 
     /// How far a tween is after the share `at` of its time, both from zero to one.
     pub fn at(self, at: f32) -> f32 {
-        let at = if at.is_finite() { at.clamp(0.0, 1.0) } else { 1.0 };
+        let at = if at.is_finite() {
+            at.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         let left = 1.0 - at;
         match self {
             UiEase::Linear => at,
@@ -274,7 +280,8 @@ impl UiTween {
     /// The pose `time` seconds into swinging to its pose and back, over and over.
     pub fn swing(&self, time: f32) -> UiPose {
         let at = (time / self.seconds.max(1e-4)).rem_euclid(1.0);
-        self.pose.weighted(self.ease.at(1.0 - (2.0 * at - 1.0).abs()))
+        self.pose
+            .weighted(self.ease.at(1.0 - (2.0 * at - 1.0).abs()))
     }
 
     /// Whether settling is over after `time` seconds.
@@ -799,7 +806,10 @@ impl UiDef {
     }
 
     /// The same with what tooltip interfaces read, `other` finds them.
-    pub fn bindings_with(&self, other: &dyn Fn(&AssetRef) -> Option<Vec<UiBinding>>) -> Vec<UiBinding> {
+    pub fn bindings_with(
+        &self,
+        other: &dyn Fn(&AssetRef) -> Option<Vec<UiBinding>>,
+    ) -> Vec<UiBinding> {
         let mut found = Vec::new();
         for node in &self.nodes {
             let mut uses = Vec::new();
@@ -822,7 +832,10 @@ impl UiDef {
             bind(&mut uses, &node.motion.pulse_if, UiUsage::Flag);
             // a tooltip reads in the place of its node
             let mut lists = Vec::new();
-            for binding in (node.tooltip_ui.as_ref()).and_then(other).unwrap_or_default() {
+            for binding in (node.tooltip_ui.as_ref())
+                .and_then(other)
+                .unwrap_or_default()
+            {
                 match binding.usage {
                     UiUsage::List { .. } => lists.push(binding),
                     usage => bind(&mut uses, &binding.name, usage),
@@ -974,7 +987,10 @@ pub enum ValueFormat {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TemplatePart {
     Literal(String),
-    Value { name: String, format: ValueFormat },
+    Value {
+        name: String,
+        format: ValueFormat,
+    },
     /// `{count|one:# coin|other:# coins}`: the form of the category the
     /// number falls in, `#` in it is the number.
     Plural {
@@ -1078,7 +1094,5 @@ pub fn parse_template(text: &str) -> Vec<TemplatePart> {
 
 /// Whether a text holds a placeholder.
 pub fn has_placeholders(parts: &[TemplatePart]) -> bool {
-    parts
-        .iter()
-        .any(|part| part.name().is_some())
+    parts.iter().any(|part| part.name().is_some())
 }

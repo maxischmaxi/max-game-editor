@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use bevy_egui::egui::{self, DragValue};
 use mge_format::{
-    AssetRef, AuroraDef, BodyLight, BodyLightDef, BodyStyle, CloudPreset, CloudsDef, DayStyle, EntityId,
-    MAX_SKY_BODIES, MAX_SKY_PARAMS, MAX_SKY_TEXTURES, MeteorsDef, NightStyle, ShaderParam,
-    ShaderTexture, SkyBloomDef, SkyBodyDef, SkyBodyKind, SkyDef, SkyFogDef, SkyPreset, SkyProblem,
-    SkyShaderDef, SkyTonemapping, is_directional,
+    AssetRef, AuroraDef, BodyLight, BodyLightDef, BodyStyle, CloudPreset, CloudsDef, DayStyle,
+    EntityId, MAX_SKY_BODIES, MAX_SKY_PARAMS, MAX_SKY_TEXTURES, MeteorsDef, NightStyle,
+    ShaderParam, ShaderTexture, SkyBloomDef, SkyBodyDef, SkyBodyKind, SkyDef, SkyFogDef, SkyPreset,
+    SkyProblem, SkyShaderDef, SkyTonemapping, is_directional,
 };
 
 use super::inspector::{choice, color_opaque, drag, fill, grid, pick_required, row};

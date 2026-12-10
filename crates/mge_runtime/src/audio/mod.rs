@@ -341,13 +341,18 @@ mod tests {
         assert_eq!(zone.weight(&place, Vec3::new(14.5, 0.0, 0.0)), 0.0);
         // a zone that is scaled and turned fades over the same metres
         let turn = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
-        let big = Transform::from_xyz(10.0, 0.0, 0.0).with_scale(Vec3::new(2.0, 1.0, 1.0)).with_rotation(turn);
+        let big = Transform::from_xyz(10.0, 0.0, 0.0)
+            .with_scale(Vec3::new(2.0, 1.0, 1.0))
+            .with_rotation(turn);
         let place = GlobalTransform::from(big);
         // its x, 8 m long now, lies along z
         assert_eq!(zone.weight(&place, Vec3::new(10.0, 0.0, 3.9)), 1.0);
         let half = zone.weight(&place, Vec3::new(10.0, 0.0, 5.0));
         assert!((half - 0.5).abs() < 1e-4, "{half}");
-        let sharp = ReverbZone::new(ReverbZoneDef { fade: 0.0, ..zone.def });
+        let sharp = ReverbZone::new(ReverbZoneDef {
+            fade: 0.0,
+            ..zone.def
+        });
         assert_eq!(sharp.weight(&place, Vec3::new(10.0, 0.0, 4.1)), 0.0);
     }
 

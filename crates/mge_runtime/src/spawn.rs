@@ -13,11 +13,11 @@ use mge_format::{
 };
 
 use crate::anim::MgeAnimator;
-use crate::ik::MgeRig;
 use crate::assets::{Deps, MgeMap, MgeMaterial, MgePrefab, MgeWorld, color_of};
 use crate::components::*;
 use crate::dof::MgeDepthOfField;
 use crate::game::{GameComponents, MgeIndex};
+use crate::ik::MgeRig;
 use crate::lod::ModelLod;
 use crate::sky::{MapSky, MapSkyShader, SkyChild};
 use crate::stream::StreamAnchor;
@@ -181,7 +181,10 @@ impl Spawner<'_, '_> {
             let walks = (def.components.iter())
                 .any(|component| matches!(component, ComponentDef::CharacterController(_)));
             let own = |component: &&ComponentDef| {
-                matches!(component, ComponentDef::Collider(_) | ComponentDef::RigidBody(_))
+                matches!(
+                    component,
+                    ComponentDef::Collider(_) | ComponentDef::RigidBody(_)
+                )
             };
             if walks && def.components.iter().any(|component| own(&component)) {
                 warn!(
@@ -289,7 +292,9 @@ impl Spawner<'_, '_> {
             }
             ComponentDef::Camera(camera) => {
                 let looks = crate::water::WantsDepthPrepass;
-                self.commands.entity(entity).insert((MgeCamera(*camera), looks));
+                self.commands
+                    .entity(entity)
+                    .insert((MgeCamera(*camera), looks));
             }
             ComponentDef::DepthOfField(dof) => {
                 self.commands.entity(entity).insert(MgeDepthOfField(*dof));
@@ -340,7 +345,9 @@ impl Spawner<'_, '_> {
                     .insert(crate::perception::Perception::new(def.clone()));
             }
             ComponentDef::NavAgent(def) => {
-                self.commands.entity(entity).insert(crate::nav::NavAgent::new(*def));
+                self.commands
+                    .entity(entity)
+                    .insert(crate::nav::NavAgent::new(*def));
             }
             ComponentDef::NavObstacle(def) => {
                 self.commands
@@ -348,12 +355,16 @@ impl Spawner<'_, '_> {
                     .insert(crate::nav::NavObstacle::new(*def));
             }
             ComponentDef::ReverbZone(def) => {
-                self.commands.entity(entity).insert(crate::audio::ReverbZone::new(*def));
+                self.commands
+                    .entity(entity)
+                    .insert(crate::audio::ReverbZone::new(*def));
             }
             // only the bake reads these
             ComponentDef::NavModifier(_) => {}
             ComponentDef::Path(def) => {
-                self.commands.entity(entity).insert(crate::spline::Path::new(def.clone()));
+                self.commands
+                    .entity(entity)
+                    .insert(crate::spline::Path::new(def.clone()));
             }
             ComponentDef::Water(def) => {
                 let map = (def.look.normal_map.as_ref()).and_then(|map| deps.normals.get(map));
@@ -370,11 +381,14 @@ impl Spawner<'_, '_> {
                 self.commands.entity(entity).insert(probe);
             }
             ComponentDef::FogVolume(def) => {
-                self.commands.entity(entity).insert(crate::fog::MgeFogVolume::new(*def));
+                self.commands
+                    .entity(entity)
+                    .insert(crate::fog::MgeFogVolume::new(*def));
             }
             ComponentDef::LightVolume(def) => {
                 let stored = def.baked.as_ref().and_then(|baked| deps.lights.get(baked));
-                let volume = crate::volume::LightVolume::new(def.clone()).with_stored(stored.cloned());
+                let volume =
+                    crate::volume::LightVolume::new(def.clone()).with_stored(stored.cloned());
                 self.commands.entity(entity).insert(volume);
             }
             ComponentDef::PathFollower(def) => {
@@ -394,7 +408,9 @@ impl Spawner<'_, '_> {
                 self.commands.entity(entity).insert(vehicle);
             }
             ComponentDef::Ragdoll(def) => {
-                self.commands.entity(entity).insert(crate::ragdoll::Ragdoll::new(*def));
+                self.commands
+                    .entity(entity)
+                    .insert(crate::ragdoll::Ragdoll::new(*def));
             }
             ComponentDef::Joint(def) => {
                 let mut joint = crate::joint::Joint::new(*def);
@@ -440,7 +456,9 @@ impl Spawner<'_, '_> {
                     // the frame is cut out once the sheet is there
                     let sheet = SpriteSheet(sheet.clone());
                     let frame = SheetSprite::new(sprite);
-                    self.commands.entity(entity).insert((shown, anchor, sheet, frame));
+                    self.commands
+                        .entity(entity)
+                        .insert((shown, anchor, sheet, frame));
                     return;
                 }
                 let Some(image) = deps.images.get(&sprite.image) else {
@@ -745,12 +763,12 @@ pub fn patch_entity(commands: &mut EntityCommands, def: &EntityDef) {
             ComponentDef::Perception(def) => {
                 let def = def.clone();
                 // what it knows of stays
-                commands.queue(move |mut entity: EntityWorldMut| {
-                    match entity.get_mut::<crate::perception::Perception>() {
-                        Some(mut perception) => perception.def = def,
-                        None => {
-                            entity.insert(crate::perception::Perception::new(def));
-                        }
+                commands.queue(move |mut entity: EntityWorldMut| match entity
+                    .get_mut::<crate::perception::Perception>(
+                ) {
+                    Some(mut perception) => perception.def = def,
+                    None => {
+                        entity.insert(crate::perception::Perception::new(def));
                     }
                 });
             }
@@ -785,12 +803,12 @@ pub fn patch_entity(commands: &mut EntityCommands, def: &EntityDef) {
             ComponentDef::ReflectionProbe(def) => {
                 let def = def.clone();
                 // the picture is taken anew where it no longer fits
-                commands.queue(move |mut entity: EntityWorldMut| {
-                    match entity.get_mut::<crate::probe::ReflectionProbe>() {
-                        Some(mut probe) => probe.def = def,
-                        None => {
-                            entity.insert(crate::probe::ReflectionProbe::new(def));
-                        }
+                commands.queue(move |mut entity: EntityWorldMut| match entity
+                    .get_mut::<crate::probe::ReflectionProbe>(
+                ) {
+                    Some(mut probe) => probe.def = def,
+                    None => {
+                        entity.insert(crate::probe::ReflectionProbe::new(def));
                     }
                 });
             }
@@ -829,12 +847,12 @@ pub fn patch_entity(commands: &mut EntityCommands, def: &EntityDef) {
             ComponentDef::FollowCamera(def) => {
                 let def = *def;
                 // where the player looked stays
-                commands.queue(move |mut entity: EntityWorldMut| {
-                    match entity.get_mut::<crate::follow::FollowCamera>() {
-                        Some(mut camera) => camera.def = def,
-                        None => {
-                            entity.insert(crate::follow::FollowCamera::new(def));
-                        }
+                commands.queue(move |mut entity: EntityWorldMut| match entity
+                    .get_mut::<crate::follow::FollowCamera>(
+                ) {
+                    Some(mut camera) => camera.def = def,
+                    None => {
+                        entity.insert(crate::follow::FollowCamera::new(def));
                     }
                 });
             }
@@ -1024,7 +1042,8 @@ pub(crate) fn spawn_maps(
             if to == entities.len() {
                 let ids = std::mem::take(&mut spawning.ids);
                 let mut root = spawner.commands.entity(entity);
-                root.remove::<MapSpawning>().insert((MgeIndex(ids), MgeSpawned));
+                root.remove::<MapSpawning>()
+                    .insert((MgeIndex(ids), MgeSpawned));
                 spawner.commands.trigger(MapReady { entity });
             }
             continue;
@@ -1109,7 +1128,8 @@ pub(crate) fn spawn_maps(
             }
         }
         if let Some(sea) = &map.def.sea {
-            let normal = (sea.look.normal_map.as_ref()).and_then(|normal| map.deps.normals.get(normal));
+            let normal =
+                (sea.look.normal_map.as_ref()).and_then(|normal| map.deps.normals.get(normal));
             let sea = crate::water::Sea::new(sea, normal.cloned());
             let place = Transform::from_xyz(0.0, sea.level, 0.0);
             (spawner.commands).spawn((sea, place, Visibility::default(), ChildOf(entity)));
@@ -1269,7 +1289,13 @@ pub(crate) fn respawn_entities(
     mut spawner: Spawner,
     maps: Res<Assets<MgeMap>>,
     mut roots: Query<
-        (Entity, &MapRoot, &Respawn, &MgeIndex, Option<&mut MapStream>),
+        (
+            Entity,
+            &MapRoot,
+            &Respawn,
+            &MgeIndex,
+            Option<&mut MapStream>,
+        ),
         With<MgeSpawned>,
     >,
 ) {

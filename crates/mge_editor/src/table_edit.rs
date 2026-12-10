@@ -541,8 +541,14 @@ mod tests {
         assert_eq!(read(&ColumnKind::Modifier, &written(&double)), Some(double));
         assert_eq!(read(&list, &written(&both)), Some(both));
         assert_eq!(read(&ColumnKind::Modifier, "2"), None);
-        assert_eq!(column_kind(&FieldKind::Modifier), Some(ColumnKind::Modifier));
-        assert_eq!(column_kind(&FieldKind::List(Box::new(FieldKind::Modifier))), Some(list));
+        assert_eq!(
+            column_kind(&FieldKind::Modifier),
+            Some(ColumnKind::Modifier)
+        );
+        assert_eq!(
+            column_kind(&FieldKind::List(Box::new(FieldKind::Modifier))),
+            Some(list)
+        );
     }
 
     #[test]

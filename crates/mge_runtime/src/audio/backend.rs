@@ -8,15 +8,16 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy_seedling::firewheel::dsp::distance_attenuation::{DistanceAttenuation, DistanceModel};
 use bevy_seedling::prelude::{
-    AudioGraphOutput, AudioGraphTemplate, AudioSample, Connect, Disconnect, EffectsQuery, FreeverbNode,
-    LimiterNode, MainBus, PlaybackSettings, PoolLabel, SampleEffects, SamplePlayer, SamplerPool,
-    SeedlingPlugins, SendNode, SpatialBasicNode, SpatialListener3D, Volume, VolumeNode, sample_effects,
+    AudioGraphOutput, AudioGraphTemplate, AudioSample, Connect, Disconnect, EffectsQuery,
+    FreeverbNode, LimiterNode, MainBus, PlaybackSettings, PoolLabel, SampleEffects, SamplePlayer,
+    SamplerPool, SeedlingPlugins, SendNode, SpatialBasicNode, SpatialListener3D, Volume,
+    VolumeNode, sample_effects,
 };
 use mge_format::{AudioBus, CueDef};
 
 use super::{
-    AudioListener, AudioSettings, AudioSource, AudioSourcesEnabled, CueState, Order, Orders, ReverbZone,
-    gain,
+    AudioListener, AudioSettings, AudioSource, AudioSourcesEnabled, CueState, Order, Orders,
+    ReverbZone, gain,
 };
 use crate::assets::{MgeLoadError, MgeWorld, read_document};
 use crate::paths::{resolve, world_root};
@@ -226,7 +227,10 @@ impl Plugin for AudioPlugin {
             .init_resource::<Room>()
             .add_systems(PreStartup, graph)
             .add_systems(PreUpdate, (collect, mix))
-            .add_systems(PostUpdate, (sources, play, fade, rooms, volumes, listen).chain())
+            .add_systems(
+                PostUpdate,
+                (sources, play, fade, rooms, volumes, listen).chain(),
+            )
             .add_observer(anim_sounds);
         #[cfg(feature = "ui")]
         app.add_systems(PostUpdate, ui_click.before(play));
@@ -239,7 +243,10 @@ impl Plugin for AudioPlugin {
 fn pools(commands: &mut Commands, slot: usize, node: Entity, reverb: Entity) {
     let label = slot as u32;
     commands
-        .spawn((SamplerPool(Flat(label)), sample_effects![VolumeNode::default()]))
+        .spawn((
+            SamplerPool(Flat(label)),
+            sample_effects![VolumeNode::default()],
+        ))
         .connect(node);
     commands
         .spawn((
@@ -577,7 +584,10 @@ impl Desk<'_, '_> {
                 entity.try_insert((base, Flat(slot), sample_effects![level]));
                 0.0
             }
-            Place::At { position, occlusion } => {
+            Place::At {
+                position,
+                occlusion,
+            } => {
                 entity.try_insert((
                     base,
                     Spatial(slot),
@@ -989,14 +999,23 @@ fn blocked(_: &Walls, _: Option<Entity>, _: Vec3, _: Vec3) -> bool {
 /// How dull and how quiet a sound is that is `share` behind a wall.
 fn muffling(share: f32) -> (f32, f32) {
     let share = share.clamp(0.0, 1.0);
-    (CLEAR_HZ * (MUFFLED_HZ / CLEAR_HZ).powf(share), 1.0 - MUFFLED_QUIETER * share)
+    (
+        CLEAR_HZ * (MUFFLED_HZ / CLEAR_HZ).powf(share),
+        1.0 - MUFFLED_QUIETER * share,
+    )
 }
 
 /// Makes sounds dull that have something between them and the listener.
 fn muffle(
     time: Res<Time<Real>>,
     ears: Query<&GlobalTransform, With<SpatialListener3D>>,
-    mut voices: Query<(Entity, &GlobalTransform, &mut Muffled, &SampleEffects, Option<&ChildOf>)>,
+    mut voices: Query<(
+        Entity,
+        &GlobalTransform,
+        &mut Muffled,
+        &SampleEffects,
+        Option<&ChildOf>,
+    )>,
     mut spatial: Query<&mut SpatialBasicNode>,
     walls: Walls,
 ) {
@@ -1009,7 +1028,11 @@ fn muffle(
         muffled.wait -= delta;
         if muffled.wait <= 0.0 {
             // not every sound looks in the same frame
-            let turn = if muffled.fresh { (entity.index_u32() % 8) as f32 / 8.0 } else { 1.0 };
+            let turn = if muffled.fresh {
+                (entity.index_u32() % 8) as f32 / 8.0
+            } else {
+                1.0
+            };
             muffled.wait = MUFFLE_LOOK * turn.max(0.125);
             let holder = parent.map(ChildOf::parent);
             let behind = blocked(&walls, holder, ear, place.translation());
@@ -1122,7 +1145,10 @@ mod tests {
         // the master is quieter in the background, nothing else is
         assert_eq!((own[0], own[2], own[4], own[5]), (0.5, 1.0, 0.5, 0.5));
         // what plays into the radio passes the radio, the voices and the effects
-        assert_eq!((below[0], below[2], below[4], below[5]), (1.0, 1.0, 0.5, 0.25));
+        assert_eq!(
+            (below[0], below[2], below[4], below[5]),
+            (1.0, 1.0, 0.5, 0.25)
+        );
         settings.set(&voices, 0.0);
         let (_, below) = mixer.levels(&settings, 1.0);
         assert_eq!((below[4], below[5]), (0.0, 0.0));

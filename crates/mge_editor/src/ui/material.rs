@@ -3,8 +3,8 @@
 use bevy::math::Vec4;
 use bevy_egui::egui::{self, DragValue};
 use mge_format::{
-    AlphaModeDef, AssetRef, BlendDef, CustomMaterialDef, GraphMaterialDef, MAX_SHADER_PARAMS, MAX_SHADER_TEXTURES,
-    MaterialDef, ShaderParam, ShaderTexture, StandardMaterialDef,
+    AlphaModeDef, AssetRef, BlendDef, CustomMaterialDef, GraphMaterialDef, MAX_SHADER_PARAMS,
+    MAX_SHADER_TEXTURES, MaterialDef, ShaderParam, ShaderTexture, StandardMaterialDef,
 };
 
 use super::inspector::{

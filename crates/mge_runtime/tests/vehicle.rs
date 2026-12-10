@@ -94,7 +94,10 @@ fn a_car_rests_on_its_springs_with_its_wheels_where_they_are_placed() {
     for wheel in vehicle.wheels() {
         assert!(wheel.drop.abs() < 0.03, "{wheel:?}");
         // each carries a quarter of the car
-        assert!((wheel.load - 1200.0 * 9.81 / 4.0).abs() < 300.0, "{wheel:?}");
+        assert!(
+            (wheel.load - 1200.0 * 9.81 / 4.0).abs() < 300.0,
+            "{wheel:?}"
+        );
     }
     assert!(vehicle.speed().abs() < 0.05);
 }
@@ -109,7 +112,14 @@ fn the_throttle_drives_it_ahead_up_to_its_top_speed() {
     };
     let car = car(&mut app, def, Vec3::new(0.0, REST, 0.0));
     run(&mut app, 0.5);
-    intend(&mut app, car, VehicleIntent { throttle: 1.0, ..default() });
+    intend(
+        &mut app,
+        car,
+        VehicleIntent {
+            throttle: 1.0,
+            ..default()
+        },
+    );
     run(&mut app, 1.0);
     let early = vehicle(&app, car).speed();
     assert!(early > 2.0, "after a second it does {early}");
@@ -127,15 +137,32 @@ fn the_brake_stops_it_and_back_then_drives_it_backwards() {
     let mut app = app();
     ground(&mut app, 0.0);
     let car = car(&mut app, def(), Vec3::new(0.0, REST, 0.0));
-    intend(&mut app, car, VehicleIntent { throttle: 1.0, ..default() });
+    intend(
+        &mut app,
+        car,
+        VehicleIntent {
+            throttle: 1.0,
+            ..default()
+        },
+    );
     run(&mut app, 4.0);
     let fast = vehicle(&app, car).speed();
     assert!(fast > 8.0, "it does {fast}");
     // back against the roll is the brake
-    intend(&mut app, car, VehicleIntent { throttle: -1.0, ..default() });
+    intend(
+        &mut app,
+        car,
+        VehicleIntent {
+            throttle: -1.0,
+            ..default()
+        },
+    );
     run(&mut app, 0.5);
     let slower = vehicle(&app, car).speed();
-    assert!(slower < fast - 2.0 && slower > -0.5, "from {fast} to {slower}");
+    assert!(
+        slower < fast - 2.0 && slower > -0.5,
+        "from {fast} to {slower}"
+    );
     run(&mut app, 6.0);
     let back = vehicle(&app, car).speed();
     assert!(back < -3.0 && back > -8.5, "backwards it does {back}");
@@ -146,13 +173,25 @@ fn steering_right_turns_it_right() {
     let mut app = app();
     ground(&mut app, 0.0);
     let car = car(&mut app, def(), Vec3::new(0.0, REST, 0.0));
-    intend(&mut app, car, VehicleIntent { throttle: 0.6, steer: 1.0, ..default() });
+    intend(
+        &mut app,
+        car,
+        VehicleIntent {
+            throttle: 0.6,
+            steer: 1.0,
+            ..default()
+        },
+    );
     run(&mut app, 3.0);
     assert!(vehicle(&app, car).steering() > 0.5);
     let transform = *app.world().get::<Transform>(car).unwrap();
     let ahead = transform.forward();
     assert!(ahead.x > 0.4, "it looks along {ahead:?}");
-    assert!(transform.translation.x > 1.0, "it is at {}", transform.translation);
+    assert!(
+        transform.translation.x > 1.0,
+        "it is at {}",
+        transform.translation
+    );
     // and it stays on its wheels
     assert!(transform.up().y > 0.95, "it leans: {:?}", transform.up());
 }
@@ -172,7 +211,8 @@ fn it_stays_where_it_is_parked_on_a_slope_and_rolls_when_it_does_not_park() {
                 Collider::cuboid(1.8, 0.6, 4.0),
                 Mass(1200.0),
                 NoAutoMass,
-                Transform::from_translation(turn * Vec3::new(0.0, REST + 0.1, 0.0)).with_rotation(turn),
+                Transform::from_translation(turn * Vec3::new(0.0, REST + 0.1, 0.0))
+                    .with_rotation(turn),
                 Vehicle::new(def),
             ))
             .id();
@@ -191,14 +231,32 @@ fn the_handbrake_holds_the_wheels_that_have_one() {
     let mut app = app();
     ground(&mut app, 0.0);
     let car = car(&mut app, def(), Vec3::new(0.0, REST, 0.0));
-    intend(&mut app, car, VehicleIntent { throttle: 1.0, ..default() });
+    intend(
+        &mut app,
+        car,
+        VehicleIntent {
+            throttle: 1.0,
+            ..default()
+        },
+    );
     run(&mut app, 4.0);
     let fast = vehicle(&app, car).speed();
-    intend(&mut app, car, VehicleIntent { handbrake: true, ..default() });
+    intend(
+        &mut app,
+        car,
+        VehicleIntent {
+            handbrake: true,
+            ..default()
+        },
+    );
     let rolled = vehicle(&app, car).wheels()[3].roll;
     run(&mut app, 1.0);
     let after = vehicle(&app, car);
-    assert!(after.speed() < fast - 2.0, "from {fast} to {}", after.speed());
+    assert!(
+        after.speed() < fast - 2.0,
+        "from {fast} to {}",
+        after.speed()
+    );
     assert_eq!(after.wheels()[3].roll, rolled, "a held wheel does not roll");
     assert!(after.wheels()[0].roll > 1.0, "the front wheels still roll");
 }
@@ -207,7 +265,15 @@ fn the_handbrake_holds_the_wheels_that_have_one() {
 fn in_the_air_no_wheel_touches_and_nothing_pushes() {
     let mut app = app();
     let car = car(&mut app, def(), Vec3::new(0.0, 50.0, 0.0));
-    intend(&mut app, car, VehicleIntent { throttle: 1.0, steer: 1.0, ..default() });
+    intend(
+        &mut app,
+        car,
+        VehicleIntent {
+            throttle: 1.0,
+            steer: 1.0,
+            ..default()
+        },
+    );
     run(&mut app, 1.0);
     let vehicle = vehicle(&app, car);
     assert_eq!(vehicle.grounded(), 0);
@@ -221,8 +287,18 @@ fn a_car_that_nobody_drives_falls_asleep_and_wakes_when_it_is_driven() {
     ground(&mut app, 0.0);
     let car = car(&mut app, def(), Vec3::new(0.0, REST + 0.1, 0.0));
     run(&mut app, 4.0);
-    assert!(app.world().get::<Sleeping>(car).is_some(), "it does not come to rest");
-    intend(&mut app, car, VehicleIntent { throttle: 1.0, ..default() });
+    assert!(
+        app.world().get::<Sleeping>(car).is_some(),
+        "it does not come to rest"
+    );
+    intend(
+        &mut app,
+        car,
+        VehicleIntent {
+            throttle: 1.0,
+            ..default()
+        },
+    );
     run(&mut app, 2.0);
     assert!(app.world().get::<Sleeping>(car).is_none());
     let vehicle = app.world().get::<Vehicle>(car).unwrap();

@@ -145,8 +145,19 @@ pub(crate) fn apply(
         .filter(|_| config.enabled)
         .and_then(|map| skies.get(map).ok());
     let settings = &config.cameras;
-    for (entity, own, excluded, owned, fog, hdr, bloom, tonemapping, environment, ambient, layers) in
-        &mut cameras
+    for (
+        entity,
+        own,
+        excluded,
+        owned,
+        fog,
+        hdr,
+        bloom,
+        tonemapping,
+        environment,
+        ambient,
+        layers,
+    ) in &mut cameras
     {
         let before = owned.copied().unwrap_or_default();
         // the sky is drawn on the first layer only

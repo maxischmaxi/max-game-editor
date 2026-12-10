@@ -2,44 +2,44 @@
 
 mod anim;
 mod anim_graph;
-mod behavior_graph;
 mod assets;
+mod behavior_graph;
 mod bones;
 mod build;
 mod clips;
 mod collider;
-mod cue;
 mod color;
+mod cue;
 mod curves;
+mod data;
+mod decal;
 mod dialogs;
 mod fields;
 mod game;
-mod history;
-mod profiler;
 mod hierarchy;
+mod history;
 mod import;
 mod inspector;
 mod lod;
-mod data;
-mod decal;
 mod material;
 mod material_graph;
-mod reflect;
 mod nav;
 mod numbers;
+mod profiler;
+mod reflect;
 pub mod settings;
 mod sky;
+mod sprites;
 pub mod switch;
 mod terraform;
+mod texts;
 mod timeline;
 mod tree;
 mod ui_canvas;
 mod ui_inspector;
 mod ui_nodes;
 mod ui_preview;
-mod texts;
 mod ui_styles;
-mod sprites;
 mod vfx_curves;
 mod vfx_emitters;
 mod vfx_properties;
@@ -355,7 +355,10 @@ fn status_bar(ui: &mut egui::Ui, editor: &mut Editor) {
             let text = if conversion.cancelled() {
                 format!("Finishing {}", conversion.current)
             } else {
-                format!("Importing {at} of {}: {}", conversion.total, conversion.current)
+                format!(
+                    "Importing {at} of {}: {}",
+                    conversion.total, conversion.current
+                )
             };
             ui.label(egui::RichText::new(text).color(theme::TEXT_WEAK));
             let more = conversion.total > conversion.done + 1 && !conversion.cancelled();
@@ -372,7 +375,10 @@ fn status_bar(ui: &mut egui::Ui, editor: &mut Editor) {
         if editor.light_baking > 0 {
             theme::divider(ui);
             ui.spinner();
-            let text = format!("Taking in the light of {} probes and volumes", editor.light_baking);
+            let text = format!(
+                "Taking in the light of {} probes and volumes",
+                editor.light_baking
+            );
             ui.label(egui::RichText::new(text).color(theme::TEXT_WEAK));
         }
 
@@ -1006,16 +1012,29 @@ fn edit_menu(ui: &mut egui::Ui, editor: &mut Editor) {
     {
         editor.copy(id);
     }
-    if item(ui, !editor.clipboard.is_empty(), "Paste", &key(editor, Command::Paste)) {
+    if item(
+        ui,
+        !editor.clipboard.is_empty(),
+        "Paste",
+        &key(editor, Command::Paste),
+    ) {
         editor.paste();
     }
-    if item(ui, selection.is_some(), "Duplicate", &key(editor, Command::Duplicate))
-        && let Some(id) = selection
+    if item(
+        ui,
+        selection.is_some(),
+        "Duplicate",
+        &key(editor, Command::Duplicate),
+    ) && let Some(id) = selection
     {
         editor.duplicate(id);
     }
-    if item(ui, selection.is_some(), "Delete", &key(editor, Command::Delete))
-        && let Some(id) = selection
+    if item(
+        ui,
+        selection.is_some(),
+        "Delete",
+        &key(editor, Command::Delete),
+    ) && let Some(id) = selection
     {
         editor.delete(id);
     }
@@ -1043,11 +1062,10 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoS
         set_snap(gizmo, &editor.settings, snap);
     }
     theme::labeled_switch(ui, &mut editor.show_colliders, "Show Colliders");
-    theme::labeled_switch(ui, &mut editor.show_cells, "Show Stream Cells")
-        .on_hover_text(
-            "The squares of scenery the game spawns and despawns, brighter where a camera \
+    theme::labeled_switch(ui, &mut editor.show_cells, "Show Stream Cells").on_hover_text(
+        "The squares of scenery the game spawns and despawns, brighter where a camera \
              at the focus of the view would hold them, and the terrain distance in orange.",
-        );
+    );
     theme::labeled_switch(ui, &mut editor.show_lod, "Show Detail Levels");
     theme::labeled_switch(ui, &mut editor.preview_dof, "Preview Depth of Field")
         .on_hover_text("Looks through the lens of the selected camera.");
@@ -1055,7 +1073,12 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoS
         .on_hover_text("Fog, hdr, bloom and tonemapping the sky of the map asks for.");
     theme::labeled_switch(ui, &mut editor.show_messages, "Messages");
     ui.separator();
-    if item(ui, editor.selection.is_some(), "Focus Selection", &key(editor, Command::Focus)) {
+    if item(
+        ui,
+        editor.selection.is_some(),
+        "Focus Selection",
+        &key(editor, Command::Focus),
+    ) {
         editor.focus_requested = true;
     }
 }
@@ -1148,7 +1171,10 @@ fn map_menu(ui: &mut egui::Ui, editor: &mut Editor) {
                 let label = map_label(&map.name, map.dirty);
                 let hint = "Shows the map in the viewport next to the open one. \
                             It can be looked at, not selected or changed.";
-                if theme::labeled_switch(ui, &mut shown, label).on_hover_text(hint).changed() {
+                if theme::labeled_switch(ui, &mut shown, label)
+                    .on_hover_text(hint)
+                    .changed()
+                {
                     match shown {
                         true => editor.shown_maps.insert(index),
                         false => editor.shown_maps.remove(&index),
@@ -1552,14 +1578,27 @@ pub fn presets(editor: &Editor) -> Vec<(&'static str, Vec<ComponentDef>)> {
         ("marker", marker()),
         (
             "navigation modifier",
-            vec![ComponentDef::NavModifier(mge_format::NavModifierDef::default())],
+            vec![ComponentDef::NavModifier(
+                mge_format::NavModifierDef::default(),
+            )],
         ),
-        ("path", vec![ComponentDef::Path(mge_format::PathDef::default())]),
-        ("water", vec![ComponentDef::Water(mge_format::WaterDef::default())]),
-        ("decal", vec![ComponentDef::Decal(mge_format::DecalDef::default())]),
+        (
+            "path",
+            vec![ComponentDef::Path(mge_format::PathDef::default())],
+        ),
+        (
+            "water",
+            vec![ComponentDef::Water(mge_format::WaterDef::default())],
+        ),
+        (
+            "decal",
+            vec![ComponentDef::Decal(mge_format::DecalDef::default())],
+        ),
         (
             "reflection probe",
-            vec![ComponentDef::ReflectionProbe(mge_format::ReflectionProbeDef::default())],
+            vec![ComponentDef::ReflectionProbe(
+                mge_format::ReflectionProbeDef::default(),
+            )],
         ),
         (
             "light volume",
@@ -1567,14 +1606,21 @@ pub fn presets(editor: &Editor) -> Vec<(&'static str, Vec<ComponentDef>)> {
                 mge_format::LightVolumeDef::default(),
             )],
         ),
-        ("fog volume", vec![ComponentDef::FogVolume(mge_format::FogVolumeDef::default())]),
+        (
+            "fog volume",
+            vec![ComponentDef::FogVolume(mge_format::FogVolumeDef::default())],
+        ),
         (
             "audio source",
-            vec![ComponentDef::AudioSource(mge_format::AudioSourceDef::default())],
+            vec![ComponentDef::AudioSource(
+                mge_format::AudioSourceDef::default(),
+            )],
         ),
         (
             "particle effect",
-            vec![ComponentDef::ParticleEmitter(mge_format::ParticleEmitterDef::default())],
+            vec![ComponentDef::ParticleEmitter(
+                mge_format::ParticleEmitterDef::default(),
+            )],
         ),
         (
             "trigger",
@@ -1777,8 +1823,12 @@ mod tests {
             ColumnKind::Asset,
             ColumnKind::Growth,
             ColumnKind::Enum(vec!["a".into(), "b".into()]),
-            ColumnKind::Row { table: "upgrades".into() },
-            ColumnKind::Row { table: String::new() },
+            ColumnKind::Row {
+                table: "upgrades".into(),
+            },
+            ColumnKind::Row {
+                table: String::new(),
+            },
             ColumnKind::Modifier,
             ColumnKind::List(Box::new(ColumnKind::Int)),
             ColumnKind::List(Box::new(ColumnKind::Growth)),
@@ -1816,7 +1866,12 @@ mod tests {
 
         let ctx = context();
         let mut report = Vec::new();
-        for (row, column) in [(None, None), (Some(0), Some(6)), (Some(3), Some(3)), (Some(1), Some(10))] {
+        for (row, column) in [
+            (None, None),
+            (Some(0), Some(6)),
+            (Some(3), Some(3)),
+            (Some(1), Some(10)),
+        ] {
             editor.data.row = row;
             editor.data.column = column;
             let found = clashes(&ctx, |ui| {
@@ -1827,7 +1882,11 @@ mod tests {
                     columns[3].push_id("row", |ui| data::row(ui, &mut editor));
                 });
             });
-            report.extend(found.into_iter().map(|clash| format!("{row:?} {column:?}: {clash}")));
+            report.extend(
+                found
+                    .into_iter()
+                    .map(|clash| format!("{row:?} {column:?}: {clash}")),
+            );
         }
         assert!(report.is_empty(), "{}", report.join("\n"));
         let _ = std::fs::remove_dir_all(&root);
@@ -1893,7 +1952,10 @@ mod tests {
         let mut settings = editor.map().def.nav.clone();
         settings.enabled = true;
         // two areas of one name, as while typing
-        let area = NavAreaDef { name: "road".into(), cost: 0.5 };
+        let area = NavAreaDef {
+            name: "road".into(),
+            cost: 0.5,
+        };
         settings.areas = vec![area.clone(), area];
         editor.set_nav(settings);
 
@@ -1915,8 +1977,14 @@ mod tests {
         path.points.push(path.points[1]);
         let track = editor.add_entity("track", None, vec![ComponentDef::Path(path.clone())]);
         editor.add_entity("track", None, vec![ComponentDef::Path(path.clone())]);
-        let follower = PathFollowerDef { path: Some(track), ..Default::default() };
-        let both = vec![ComponentDef::Path(path), ComponentDef::PathFollower(follower)];
+        let follower = PathFollowerDef {
+            path: Some(track),
+            ..Default::default()
+        };
+        let both = vec![
+            ComponentDef::Path(path),
+            ComponentDef::PathFollower(follower),
+        ];
         let cart = editor.add_entity("cart", None, both);
         editor.select(Some(cart));
 
@@ -1930,7 +1998,8 @@ mod tests {
     fn the_water_panels_use_no_id_twice() {
         use mge_format::{SeaDef, WaterDef};
 
-        let root = std::env::temp_dir().join(format!("mge_editor_water_ids_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("mge_editor_water_ids_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mut editor = Editor::new(Project::open(&root).unwrap());
         editor.set_sea(Some(SeaDef::default()), false);
@@ -1951,7 +2020,8 @@ mod tests {
     fn the_decal_inspector_uses_no_id_twice() {
         use mge_format::DecalDef;
 
-        let root = std::env::temp_dir().join(format!("mge_editor_decal_ids_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("mge_editor_decal_ids_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mut editor = Editor::new(Project::open(&root).unwrap());
         // two decals on one entity
@@ -1982,9 +2052,19 @@ mod tests {
             nodes.push(ui_edit::add_node(doc, Some(top), ui_edit::widget_of(kind)).unwrap());
         }
         let text = |text: &str| UiWidgetDef::Text { text: text.into() };
-        let list = doc.def.nodes.iter().position(|node| matches!(node.widget, UiWidgetDef::List { .. }));
+        let list = doc
+            .def
+            .nodes
+            .iter()
+            .position(|node| matches!(node.widget, UiWidgetDef::List { .. }));
         let list = doc.def.nodes[list.unwrap()].id;
-        let UiWidgetDef::List { items } = &mut doc.def.nodes.iter_mut().find(|node| node.id == list).unwrap().widget
+        let UiWidgetDef::List { items } = &mut doc
+            .def
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == list)
+            .unwrap()
+            .widget
         else {
             unreachable!();
         };
@@ -2003,13 +2083,17 @@ mod tests {
             });
         }
         doc.def.styles[1].look.style = "plain".into();
-        doc.def.preview.values.insert("gone".into(), mge_format::PropertyValue::Bool(true));
+        doc.def
+            .preview
+            .values
+            .insert("gone".into(), mge_format::PropertyValue::Bool(true));
         editor.open_interface(index);
         assert_eq!(editor.workspace, Workspace::Ui);
 
         let ctx = context();
         let mut report = Vec::new();
-        let mut picks: Vec<(Option<u32>, Option<String>)> = vec![(None, None), (None, Some("loud".into()))];
+        let mut picks: Vec<(Option<u32>, Option<String>)> =
+            vec![(None, None), (None, Some("loud".into()))];
         picks.extend(nodes.iter().map(|id| (Some(*id), None)));
         for (node, style) in picks {
             editor.ui_edit.node = node;
@@ -2024,7 +2108,11 @@ mod tests {
                     columns[4].push_id("inspector", |ui| ui_inspector::ui(ui, &mut editor));
                 });
             });
-            report.extend(found.into_iter().map(|clash| format!("{node:?} {style:?}: {clash}")));
+            report.extend(
+                found
+                    .into_iter()
+                    .map(|clash| format!("{node:?} {style:?}: {clash}")),
+            );
         }
         assert!(report.is_empty(), "{}", report.join("\n"));
         let _ = std::fs::remove_dir_all(&root);
@@ -2039,9 +2127,17 @@ mod tests {
         let mut editor = Editor::new(Project::open(&root).unwrap());
         let shapes = [
             EmitShape::Point,
-            EmitShape::Cone { angle: 25.0, radius: 0.1 },
-            EmitShape::Sphere { radius: 0.5, surface: true },
-            EmitShape::Box { size: bevy::math::Vec3::ONE },
+            EmitShape::Cone {
+                angle: 25.0,
+                radius: 0.1,
+            },
+            EmitShape::Sphere {
+                radius: 0.5,
+                surface: true,
+            },
+            EmitShape::Box {
+                size: bevy::math::Vec3::ONE,
+            },
             EmitShape::Circle { radius: 0.5 },
         ];
         let emitters = (shapes.into_iter().enumerate())
@@ -2056,7 +2152,10 @@ mod tests {
                 ..Default::default()
             })
             .collect();
-        let index = editor.project.add_effect("sparks", EffectDef { emitters }).unwrap();
+        let index = editor
+            .project
+            .add_effect("sparks", EffectDef { emitters })
+            .unwrap();
         editor.open_effect(index);
         assert_eq!(editor.workspace, Workspace::Vfx);
 
@@ -2071,7 +2170,11 @@ mod tests {
                     columns[1].push_id("properties", |ui| vfx_properties::ui(ui, &mut editor));
                 });
             });
-            report.extend(found.into_iter().map(|clash| format!("emitter {emitter}: {clash}")));
+            report.extend(
+                found
+                    .into_iter()
+                    .map(|clash| format!("emitter {emitter}: {clash}")),
+            );
         }
         assert!(report.is_empty(), "{}", report.join("\n"));
         let _ = std::fs::remove_dir_all(&root);
@@ -2081,7 +2184,8 @@ mod tests {
     fn the_sprite_panels_use_no_id_twice() {
         use mge_format::{AssetRef, FrameDef, GridDef, SpriteAnimDef, SpriteSheetDef};
 
-        let root = std::env::temp_dir().join(format!("mge_editor_sheet_ids_{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("mge_editor_sheet_ids_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mut editor = Editor::new(Project::open(&root).unwrap());
         std::fs::create_dir_all(root.join("assets")).unwrap();
@@ -2103,7 +2207,10 @@ mod tests {
             events: vec![(1, "step".into())],
             ..Default::default()
         };
-        let idle = SpriteAnimDef { name: "idle".into(), ..Default::default() };
+        let idle = SpriteAnimDef {
+            name: "idle".into(),
+            ..Default::default()
+        };
         let def = SpriteSheetDef {
             image: AssetRef::new("assets/hero.png"),
             image_size: bevy::math::UVec2::new(64, 32),
@@ -2129,7 +2236,10 @@ mod tests {
             editor.sheet.animation = animation;
             editor.sheet.place = place;
             editor.sheet.slice = slice.then_some(crate::sheet_edit::Slice {
-                grid: GridDef { cell: bevy::math::UVec2::splat(16), ..Default::default() },
+                grid: GridDef {
+                    cell: bevy::math::UVec2::splat(16),
+                    ..Default::default()
+                },
                 skip_empty: true,
             });
             let found = clashes(&ctx, |ui| {
@@ -2262,7 +2372,11 @@ mod tests {
         assert!(found.is_empty(), "{found:#?}");
 
         // a behavior tree: nothing open, then nodes of every kind with one picked each
-        for part in [behavior_graph::trees, behavior_graph::graph, behavior_graph::node] {
+        for part in [
+            behavior_graph::trees,
+            behavior_graph::graph,
+            behavior_graph::node,
+        ] {
             let found = clashes(&ctx, |ui| part(ui, &mut editor));
             assert!(found.is_empty(), "{found:#?}");
         }
@@ -2281,7 +2395,11 @@ mod tests {
         }
         for kind in mge_format::BehaviorKind::all() {
             editor.add_behavior_node(kind, bevy::math::Vec2::ZERO, Some(0));
-            for part in [behavior_graph::trees, behavior_graph::graph, behavior_graph::node] {
+            for part in [
+                behavior_graph::trees,
+                behavior_graph::graph,
+                behavior_graph::node,
+            ] {
                 let found = clashes(&ctx, |ui| part(ui, &mut editor));
                 assert!(found.is_empty(), "{found:#?}");
             }
@@ -2441,12 +2559,18 @@ mod tests {
                 });
             };
             let input = || egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 2400.0))),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 2400.0),
+                )),
                 ..Default::default()
             };
             ctx.run_ui(input(), &mut draw).textures_delta.clear();
             ctx.run_ui(input(), &mut draw).textures_delta.clear();
-            assert!(right <= width + 0.5, "at {width} the inspector reaches to {right}");
+            assert!(
+                right <= width + 0.5,
+                "at {width} the inspector reaches to {right}"
+            );
         }
         let _ = std::fs::remove_dir_all(&root);
     }

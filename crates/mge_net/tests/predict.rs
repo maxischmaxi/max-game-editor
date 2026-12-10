@@ -358,7 +358,11 @@ fn a_client_cannot_choose_when_it_saw_the_others() {
     CharacterController::teleport(&mut server.world_mut().commands(), b, to);
     server.world_mut().flush();
     run(&mut server, &mut [&mut one], 30);
-    assert!(tick(&server) - away > 50.0, "{} ticks", tick(&server) - away);
+    assert!(
+        tick(&server) - away > 50.0,
+        "{} ticks",
+        tick(&server) - away
+    );
     one.add_systems(FixedFirst, move |mut view: ResMut<NetView>| {
         view.shown = away;
     });
@@ -370,7 +374,10 @@ fn a_client_cannot_choose_when_it_saw_the_others() {
         closest = closest.min(place(&server, a).distance(place(&server, b)));
     }
     let radius = CharacterControllerDef::default().radius;
-    assert!(closest > radius * 2.0 - 0.05, "it walked through: {closest}");
+    assert!(
+        closest > radius * 2.0 - 0.05,
+        "it walked through: {closest}"
+    );
 }
 
 #[test]
@@ -434,7 +441,10 @@ fn a_platform_carries_who_stands_on_it_without_corrections() {
     }
     let (ours, theirs) = (place(&one, here), place(&server, there));
     let on = place(&server, floor);
-    assert!(theirs.y > on.y + 0.4, "it fell off: {theirs}, the floor at {on}");
+    assert!(
+        theirs.y > on.y + 0.4,
+        "it fell off: {theirs}, the floor at {on}"
+    );
     assert!(ours.distance(theirs) < 0.01, "{ours} and {theirs}");
     let stats = stats(&one);
     assert!(stats.corrections <= 2, "{stats:?}");
@@ -471,7 +481,11 @@ fn the_magazine_is_counted_like_the_server_counts_it() {
     // the server takes some, while the client goes on shooting
     aim(&mut one, true);
     run(&mut server, &mut [&mut one], 4);
-    server.world_mut().get_mut::<WeaponState>(there).unwrap().ammo -= 5;
+    server
+        .world_mut()
+        .get_mut::<WeaponState>(there)
+        .unwrap()
+        .ammo -= 5;
     run(&mut server, &mut [&mut one], 6);
     aim(&mut one, false);
     run(&mut server, &mut [&mut one], 40);
@@ -544,7 +558,10 @@ fn a_projectile_hits_what_the_shooter_saw() {
     one.world_mut().get_mut::<WeaponIntent>(here).unwrap().fire = false;
     run(&mut server, &mut [&mut one], 60);
     let health = |app: &App, entity| *app.world().get::<Health>(entity).unwrap();
-    assert!(health(&server, target).current < 100.0, "the projectiles missed");
+    assert!(
+        health(&server, target).current < 100.0,
+        "the projectiles missed"
+    );
     assert_eq!(health(&server, shooter).current, 100.0);
 }
 
@@ -574,10 +591,16 @@ fn a_stronger_player_pushes_another_one_away() {
     run(&mut server, &mut [&mut one, &mut two], 90);
     let (pushed, pusher) = (place(&server, b), place(&server, a));
     assert!(pusher.x > start.x + 1.0, "it was stopped at {pusher}");
-    assert!(pushed.distance(start) > 0.5, "it was not pushed: {start} {pushed}");
+    assert!(
+        pushed.distance(start) > 0.5,
+        "it was not pushed: {start} {pushed}"
+    );
     let radius = CharacterControllerDef::default().radius;
     let gap = pushed.distance(pusher);
-    assert!(gap > radius * 2.0 - 0.05, "they are inside each other: {gap}");
+    assert!(
+        gap > radius * 2.0 - 0.05,
+        "they are inside each other: {gap}"
+    );
 
     // the pusher was never put right, the pushed one is where the server has it
     assert_eq!(stats(&one).corrections, 0, "{:?}", stats(&one));

@@ -514,9 +514,15 @@ mod tests {
     #[test]
     fn indices_past_the_corners_do_not_fit() {
         let corners = vec![Vec3::ZERO, Vec3::X, Vec3::Y];
-        let fits = BakedGeometry::Trimesh { vertices: corners.clone(), indices: vec![[0, 1, 2]] };
+        let fits = BakedGeometry::Trimesh {
+            vertices: corners.clone(),
+            indices: vec![[0, 1, 2]],
+        };
         assert!(fits.indices_fit());
-        let past = BakedGeometry::Hull { points: corners, indices: vec![[0, 1, 3]] };
+        let past = BakedGeometry::Hull {
+            points: corners,
+            indices: vec![[0, 1, 3]],
+        };
         assert!(!past.indices_fit());
         assert!(BakedGeometry::Sphere { radius: 1.0 }.indices_fit());
     }

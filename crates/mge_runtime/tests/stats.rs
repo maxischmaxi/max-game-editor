@@ -53,8 +53,16 @@ fn nothing_set_leaves_the_base() {
 fn sources_add_up() {
     let mut stats = Stats::default();
     stats.set("plough", &[add("production", 5.0)], 1);
-    stats.set("barn", &[add("production", 5.0), increase("production", 0.5)], 1);
-    stats.set("market", &[increase("production", 0.5), more("production", 2.0)], 1);
+    stats.set(
+        "barn",
+        &[add("production", 5.0), increase("production", 0.5)],
+        1,
+    );
+    stats.set(
+        "market",
+        &[increase("production", 0.5), more("production", 2.0)],
+        1,
+    );
     stats.set("fair", &[more("production", 3.0)], 1);
     let total = stats.total("production");
     assert_eq!(total.add, big(10.0));
@@ -69,7 +77,11 @@ fn sources_add_up() {
 #[test]
 fn levels_repeat_a_source() {
     let mut stats = Stats::default();
-    let effects = [add("click", 2.0), increase("click", 0.25), more("click", 2.0)];
+    let effects = [
+        add("click", 2.0),
+        increase("click", 0.25),
+        more("click", 2.0),
+    ];
     stats.set("gloves", &effects, 4);
     assert_eq!(stats.level("gloves"), 4);
     let total = stats.total("click");
@@ -185,7 +197,10 @@ fn rows_and_components_hold_modifiers() {
     assert_eq!(row.fields[1].kind, list);
     let component = schema.component("Buff").unwrap();
     assert_eq!(component.fields[0].kind, FieldKind::Modifier);
-    assert_eq!(component.fields[0].default, PropertyValue::Modifier(Modifier::default()));
+    assert_eq!(
+        component.fields[0].default,
+        PropertyValue::Modifier(Modifier::default())
+    );
     assert_eq!(component.fields[1].kind, list);
 
     let double = more("production/farm", 2.0);
@@ -206,7 +221,8 @@ fn rows_and_components_hold_modifiers() {
         effect: double.clone(),
         effects: vec![double, faster],
     };
-    let buff = mge_runtime::game::instance(std::any::TypeId::of::<Buff>(), &fields, &registry, &ids);
+    let buff =
+        mge_runtime::game::instance(std::any::TypeId::of::<Buff>(), &fields, &registry, &ids);
     assert_eq!(buff.unwrap().downcast_ref::<Buff>(), Some(&wanted));
     // and back the way the editor stores it
     let stored = mge_runtime::game::from_reflect(&wanted).unwrap();
@@ -217,7 +233,12 @@ fn rows_and_components_hold_modifiers() {
         let ReflectMut::Struct(target) = row.reflect_mut() else {
             panic!("not a struct");
         };
-        assert!(mge_runtime::game::apply(target.field_mut(name).unwrap(), value, &registry, &ids));
+        assert!(mge_runtime::game::apply(
+            target.field_mut(name).unwrap(),
+            value,
+            &registry,
+            &ids
+        ));
     }
     assert_eq!(row.effect, wanted.effect);
     assert_eq!(row.effects, wanted.effects);

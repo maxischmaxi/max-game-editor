@@ -29,7 +29,10 @@ fn texts_round_trip() {
     texts.collect("de", &mut german);
     assert_eq!(german.texts.len(), 1);
     assert_eq!(german.texts["shop.title"], "Laden");
-    assert_eq!(LangDef::decode(&german.to_bytes().unwrap()).unwrap(), german);
+    assert_eq!(
+        LangDef::decode(&german.to_bytes().unwrap()).unwrap(),
+        german
+    );
     assert_eq!(lang_file("pt-BR"), "text/pt-BR.lang");
 }
 
@@ -86,7 +89,13 @@ fn plural_forms_are_parsed() {
     );
     assert!(has_placeholders(&parts));
     let parts = parse_template("{gold:short|other:# gold}");
-    assert!(matches!(&parts[0], TemplatePart::Plural { format: ValueFormat::Short, .. }));
+    assert!(matches!(
+        &parts[0],
+        TemplatePart::Plural {
+            format: ValueFormat::Short,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -107,7 +116,10 @@ fn shown_strings_are_visited() {
         ],
         rows: vec![RowDef {
             id: "mine".into(),
-            cells: vec![PropertyValue::String("#gen.mine".into()), PropertyValue::Int(5)],
+            cells: vec![
+                PropertyValue::String("#gen.mine".into()),
+                PropertyValue::Int(5),
+            ],
         }],
     };
     let mut seen = Vec::new();

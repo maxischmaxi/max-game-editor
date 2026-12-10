@@ -343,11 +343,13 @@ fn paint_badge(painter: &egui::Painter, right: egui::Pos2, text: &str, fade: f32
     let font = FontId::new(10.0, strong_family());
     let galley = painter.layout_no_wrap(text.to_owned(), font, TEXT_WEAK.gamma_multiply(fade));
     let size = galley.size() + Vec2::new(12.0, 4.0);
-    let rect = egui::Rect::from_min_size(
-        egui::pos2(right.x - size.x, right.y - size.y / 2.0),
-        size,
+    let rect =
+        egui::Rect::from_min_size(egui::pos2(right.x - size.x, right.y - size.y / 2.0), size);
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(4),
+        SURFACE_ACTIVE.gamma_multiply(fade),
     );
-    painter.rect_filled(rect, CornerRadius::same(4), SURFACE_ACTIVE.gamma_multiply(fade));
     painter.galley(
         rect.min + Vec2::new(6.0, 2.0),
         galley,
@@ -404,7 +406,9 @@ pub fn project_row(ui: &mut Ui, row: &ProjectRow, reserve: f32) -> Response {
     painter.rect_filled(
         tile,
         CornerRadius::same(8),
-        SURFACE.lerp_to_gamma(ACCENT_SOFT, hover).gamma_multiply(fade),
+        SURFACE
+            .lerp_to_gamma(ACCENT_SOFT, hover)
+            .gamma_multiply(fade),
     );
     painter.text(
         tile.center(),
@@ -488,11 +492,9 @@ pub fn nav_item(ui: &mut Ui, selected: bool, icon: &str, text: &str) -> Response
 pub fn progress_bar(ui: &mut Ui, progress: f32) -> Response {
     let size = Vec2::new(ui.available_width(), 6.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    let shown = ui.ctx().animate_value_with_time(
-        response.id.with("fill"),
-        progress.clamp(0.0, 1.0),
-        0.3,
-    );
+    let shown =
+        ui.ctx()
+            .animate_value_with_time(response.id.with("fill"), progress.clamp(0.0, 1.0), 0.3);
     let radius = CornerRadius::same(3);
     ui.painter().rect_filled(rect, radius, SURFACE);
     let mut fill = rect;
@@ -1111,11 +1113,15 @@ impl<N: Numeric> egui::Widget for Slider<'_, N> {
         let number = {
             let text = format!(
                 "{}{}",
-                egui::emath::format_with_decimals_in_range(before, self.decimals.unwrap_or(0)..=self.decimals.unwrap_or(3)),
+                egui::emath::format_with_decimals_in_range(
+                    before,
+                    self.decimals.unwrap_or(0)..=self.decimals.unwrap_or(3)
+                ),
                 self.suffix.as_deref().unwrap_or("")
             );
             let font = egui::TextStyle::Button.resolve(ui.style());
-            let text_width = ui.fonts_mut(|fonts| fonts.layout_no_wrap(text, font, Color32::WHITE).size().x);
+            let text_width =
+                ui.fonts_mut(|fonts| fonts.layout_no_wrap(text, font, Color32::WHITE).size().x);
             (text_width + 2.0 * ui.spacing().button_padding.x).max(ui.spacing().interact_size.x)
         };
         // what the number took last time, egui shows more decimals than guessed
@@ -1130,7 +1136,8 @@ impl<N: Numeric> egui::Widget for Slider<'_, N> {
         let took = response.rect.width() - rail - ui.spacing().item_spacing.x;
         if took > number + 0.5 {
             ui.data_mut(|data| data.insert_temp(seen, took));
-            ui.ctx().request_discard("a slider number was wider than guessed");
+            ui.ctx()
+                .request_discard("a slider number was wider than guessed");
         }
 
         if fine {

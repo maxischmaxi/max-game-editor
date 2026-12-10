@@ -133,5 +133,8 @@ fn gradients_blend_stops() {
     // a stop dragged past another keeps its colour
     assert_eq!(gradient.slide(0, 0.75), 1);
     assert_eq!(gradient.stops[1], (0.75, Rgba::BLACK));
-    assert_eq!(EffectGradient { stops: Vec::new() }.sample(0.3), Rgba::WHITE);
+    assert_eq!(
+        EffectGradient { stops: Vec::new() }.sample(0.3),
+        Rgba::WHITE
+    );
 }

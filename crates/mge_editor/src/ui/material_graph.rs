@@ -33,17 +33,28 @@ fn size(kind: &MaterialNodeKind) -> egui::Vec2 {
 }
 
 fn input_pin(area: Rect, input: usize) -> Pos2 {
-    Pos2::new(area.left(), area.top() + HEADER + (input as f32 + 0.5) * PIN_ROW)
+    Pos2::new(
+        area.left(),
+        area.top() + HEADER + (input as f32 + 0.5) * PIN_ROW,
+    )
 }
 
 fn output_pin(area: Rect, output: usize) -> Pos2 {
-    Pos2::new(area.right(), area.top() + HEADER + (output as f32 + 0.5) * PIN_ROW)
+    Pos2::new(
+        area.right(),
+        area.top() + HEADER + (output as f32 + 0.5) * PIN_ROW,
+    )
 }
 
 fn wire(painter: &egui::Painter, from: Pos2, to: Pos2, color: Color32) {
     let bend = ((to.x - from.x).abs() * 0.5).max(30.0);
     let curve = egui::epaint::CubicBezierShape::from_points_stroke(
-        [from, from + egui::vec2(bend, 0.0), to - egui::vec2(bend, 0.0), to],
+        [
+            from,
+            from + egui::vec2(bend, 0.0),
+            to - egui::vec2(bend, 0.0),
+            to,
+        ],
         false,
         Color32::TRANSPARENT,
         Stroke::new(2.0, color),
@@ -103,7 +114,10 @@ fn canvas(ui: &mut egui::Ui, editor: &mut Editor, rect: Rect, def: &mut GraphMat
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, egui::CornerRadius::same(theme::RADIUS), theme::BG);
     let view = &mut editor.material_graph;
-    if view.picked.is_some_and(|picked| picked as usize >= def.nodes.len()) {
+    if view
+        .picked
+        .is_some_and(|picked| picked as usize >= def.nodes.len())
+    {
         view.picked = None;
     }
 
@@ -117,11 +131,15 @@ fn canvas(ui: &mut egui::Ui, editor: &mut Editor, rect: Rect, def: &mut GraphMat
         origin + egui::vec2(at.x + shift.x, at.y + shift.y)
     };
     let areas: Vec<Rect> = (def.nodes.iter().enumerate())
-        .map(|(index, node)| Rect::from_min_size(place(index as u32, node.position), size(&node.kind)))
+        .map(|(index, node)| {
+            Rect::from_min_size(place(index as u32, node.position), size(&node.kind))
+        })
         .collect();
 
     let typing = ui.memory(|memory| memory.focused().is_some());
-    let hovering = ui.input(|input| input.pointer.hover_pos()).is_some_and(|at| rect.contains(at));
+    let hovering = ui
+        .input(|input| input.pointer.hover_pos())
+        .is_some_and(|at| rect.contains(at));
     if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
         view.linking = None;
     }
@@ -165,14 +183,24 @@ fn canvas(ui: &mut egui::Ui, editor: &mut Editor, rect: Rect, def: &mut GraphMat
         else {
             continue;
         };
-        wire(&painter, output_pin(*from, link.output.into()), input_pin(*to, link.input.into()), theme::TEXT_WEAK);
+        wire(
+            &painter,
+            output_pin(*from, link.output.into()),
+            input_pin(*to, link.input.into()),
+            theme::TEXT_WEAK,
+        );
     }
     let pointer = ui.input(|input| input.pointer.hover_pos());
     if let Some((from, output)) = view.linking
         && let Some(area) = areas.get(from as usize)
         && let Some(to) = pointer
     {
-        wire(&painter, output_pin(*area, output.into()), to, theme::ACCENT);
+        wire(
+            &painter,
+            output_pin(*area, output.into()),
+            to,
+            theme::ACCENT,
+        );
     }
 
     let font = egui::FontId::proportional(12.0);
@@ -248,15 +276,29 @@ fn canvas(ui: &mut egui::Ui, editor: &mut Editor, rect: Rect, def: &mut GraphMat
         });
 
         let picked = view.picked == Some(index);
-        let fill_color = if picked { theme::SURFACE_ACTIVE } else { theme::SURFACE };
+        let fill_color = if picked {
+            theme::SURFACE_ACTIVE
+        } else {
+            theme::SURFACE
+        };
         painter.rect_filled(area, round, fill_color);
         painter.rect_filled(
             header.shrink(1.0),
-            egui::CornerRadius { nw: theme::RADIUS, ne: theme::RADIUS, sw: 0, se: 0 },
+            egui::CornerRadius {
+                nw: theme::RADIUS,
+                ne: theme::RADIUS,
+                sw: 0,
+                se: 0,
+            },
             tint(&node.kind).gamma_multiply(0.35),
         );
         let edge = if picked { theme::ACCENT } else { theme::BORDER };
-        painter.rect_stroke(area, round, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        painter.rect_stroke(
+            area,
+            round,
+            Stroke::new(1.0, edge),
+            egui::StrokeKind::Inside,
+        );
         painter.text(
             header.left_center() + egui::vec2(8.0, 0.0),
             egui::Align2::LEFT_CENTER,
@@ -266,18 +308,33 @@ fn canvas(ui: &mut egui::Ui, editor: &mut Editor, rect: Rect, def: &mut GraphMat
         );
         if let MaterialNodeKind::Color(value) = &node.kind {
             let [r, g, b, _] = value.0;
-            let swatch = Rect::from_center_size(header.right_center() - egui::vec2(14.0, 0.0), egui::vec2(12.0, 12.0));
+            let swatch = Rect::from_center_size(
+                header.right_center() - egui::vec2(14.0, 0.0),
+                egui::vec2(12.0, 12.0),
+            );
             painter.rect_filled(swatch, 2.0, Color32::from(egui::Rgba::from_rgb(r, g, b)));
         }
         for (input, (name, _)) in info.inputs.iter().enumerate() {
             let at = input_pin(area, input);
             painter.circle_filled(at, PIN, theme::TEXT_WEAK);
-            painter.text(at + egui::vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, *name, small.clone(), theme::TEXT_WEAK);
+            painter.text(
+                at + egui::vec2(10.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                *name,
+                small.clone(),
+                theme::TEXT_WEAK,
+            );
         }
         for (output, name) in info.outputs.iter().enumerate() {
             let at = output_pin(area, output);
             painter.circle_filled(at, PIN, tint(&node.kind));
-            painter.text(at - egui::vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, *name, small.clone(), theme::TEXT_WEAK);
+            painter.text(
+                at - egui::vec2(10.0, 0.0),
+                egui::Align2::RIGHT_CENTER,
+                *name,
+                small.clone(),
+                theme::TEXT_WEAK,
+            );
         }
     }
 
@@ -288,7 +345,9 @@ fn canvas(ui: &mut egui::Ui, editor: &mut Editor, rect: Rect, def: &mut GraphMat
             view.picked = None;
         }
         // a click on an input takes its link away
-        Some((_, _, node, input, true)) => def.links.retain(|link| !(link.to == node && link.input == input)),
+        Some((_, _, node, input, true)) => def
+            .links
+            .retain(|link| !(link.to == node && link.input == input)),
         Some((from, output, node, input, false)) => {
             def.connect(from, output, node, input);
         }
@@ -320,7 +379,12 @@ fn title(kind: &MaterialNodeKind) -> String {
 }
 
 /// What the picked node holds, under the settings of the material.
-pub fn node_ui(ui: &mut egui::Ui, view_picked: Option<u32>, def: &mut GraphMaterialDef, catalog: &Catalog) {
+pub fn node_ui(
+    ui: &mut egui::Ui,
+    view_picked: Option<u32>,
+    def: &mut GraphMaterialDef,
+    catalog: &Catalog,
+) {
     let Some(node) = view_picked.and_then(|picked| def.nodes.get_mut(picked as usize)) else {
         ui.weak("Pick a node in the material graph to change its values");
         return;
@@ -345,10 +409,13 @@ pub fn node_ui(ui: &mut egui::Ui, view_picked: Option<u32>, def: &mut GraphMater
                 row(ui, "value", |ui| vector(ui, value));
             }
             MaterialNodeKind::Texture { texture, data } => {
-                row(ui, "texture", |ui| pick(ui, "graph texture", texture, &catalog.images));
+                row(ui, "texture", |ui| {
+                    pick(ui, "graph texture", texture, &catalog.images)
+                });
                 row(ui, "data", |ui| {
-                    theme::switch(ui, data)
-                        .on_hover_text("Normals, roughness and the like: read linear, not as colour");
+                    theme::switch(ui, data).on_hover_text(
+                        "Normals, roughness and the like: read linear, not as colour",
+                    );
                 });
             }
             _ => {}

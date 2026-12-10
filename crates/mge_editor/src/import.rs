@@ -153,7 +153,10 @@ fn write_clips(dir: &Path, clips: &[(String, AnimClipDef)]) -> Result<usize> {
             n += 1;
         }
         std::fs::create_dir_all(dir)?;
-        write_whole(&dir.join(format!("{file}{CLIP_EXTENSION}")), clip.to_ron()?.as_ref())?;
+        write_whole(
+            &dir.join(format!("{file}{CLIP_EXTENSION}")),
+            clip.to_ron()?.as_ref(),
+        )?;
         taken.push(file);
     }
     Ok(clips.len())
@@ -177,7 +180,9 @@ enum Work {
     /// Reads a model of another format and writes it as glTF.
     Convert(bvh::Options),
     /// Copies the file, the animations of a model are written as clips.
-    Copy { clips: bool },
+    Copy {
+        clips: bool,
+    },
     FlipGreen,
     Pack {
         roughness: Option<PathBuf>,
@@ -203,7 +208,8 @@ impl Job {
         let mut written = Written::default();
         match &self.work {
             Work::Convert(motion) => {
-                let (model, clips) = convert_model(&self.root, &self.source, &self.target, *motion)?;
+                let (model, clips) =
+                    convert_model(&self.root, &self.source, &self.target, *motion)?;
                 written.models = usize::from(model);
                 written.clips = clips;
             }
@@ -412,7 +418,8 @@ impl Conversion {
                     // the thread is gone, nothing more will come
                     let lost = self.total.saturating_sub(self.done);
                     if lost > 0 {
-                        self.failed.push(format!("{lost} file(s) were not imported"));
+                        self.failed
+                            .push(format!("{lost} file(s) were not imported"));
                     }
                     self.total = self.done;
                     self.settled = self.queued;
@@ -516,12 +523,17 @@ pub fn follow_conversion(editor: &mut Editor) {
             name = format!("{wanted}_{n}");
             n += 1;
         }
-        match editor.project.add_material_named(name, MaterialDef::Standard(def)) {
+        match editor
+            .project
+            .add_material_named(name, MaterialDef::Standard(def))
+        {
             Ok(material) => {
                 conversion.materials += 1;
                 first.get_or_insert(material);
             }
-            Err(error) => conversion.failed.push(format!("material {wanted}: {error}")),
+            Err(error) => conversion
+                .failed
+                .push(format!("material {wanted}: {error}")),
         }
     }
     if let Some(material) = first {
@@ -677,7 +689,10 @@ pub fn reimport(editor: &mut Editor, file: &str) -> std::result::Result<(), Stri
         }
         Step::FlipGreen => Work::FlipGreen,
         Step::Pack | Step::WithModel => {
-            return Err(format!("{} cannot be read again on its own", source.display()));
+            return Err(format!(
+                "{} cannot be read again on its own",
+                source.display()
+            ));
         }
     };
     let root = editor.project.root.clone();
@@ -879,28 +894,46 @@ mod tests {
         let (root, mut editor) = scratch("reimport");
         let source = root.join("source");
         picture(&source.join("hero.png"), [200, 100, 50]);
-        let plan = import_plan::plan(std::slice::from_ref(&source.join("hero.png")), &editor.project);
+        let plan = import_plan::plan(
+            std::slice::from_ref(&source.join("hero.png")),
+            &editor.project,
+        );
         run(&mut editor, &plan);
         wait(&mut editor);
         let file = "assets/textures/hero.png";
         let import = &editor.project.world.imports[&AssetRef::new(file)];
-        assert!(import.source.as_deref().unwrap().ends_with("source/hero.png"));
+        assert!(
+            import
+                .source
+                .as_deref()
+                .unwrap()
+                .ends_with("source/hero.png")
+        );
 
         // the artist paints it again, the reimport takes the new pixels
         picture(&source.join("hero.png"), [10, 20, 30]);
         reimport(&mut editor, file).unwrap();
         wait(&mut editor);
-        let pixel = image::open(root.join("project").join(file)).unwrap().to_rgb8();
+        let pixel = image::open(root.join("project").join(file))
+            .unwrap()
+            .to_rgb8();
         assert_eq!(pixel.get_pixel(0, 0).0, [10, 20, 30]);
 
         // a setting of the file stays through a rename and goes with a delete
         (editor.project).set_filter(file, mge_format::TextureFilter::Nearest);
         let renamed = editor.project.rename_asset(file, "knight").unwrap();
         let world = &editor.project.world;
-        assert_eq!(world.filter(&AssetRef::new(&renamed)), mge_format::TextureFilter::Nearest);
+        assert_eq!(
+            world.filter(&AssetRef::new(&renamed)),
+            mge_format::TextureFilter::Nearest
+        );
         assert!(!world.imports.contains_key(&AssetRef::new(file)));
         std::fs::remove_file(source.join("hero.png")).unwrap();
-        assert!(reimport(&mut editor, &renamed).unwrap_err().ends_with("is gone"));
+        assert!(
+            reimport(&mut editor, &renamed)
+                .unwrap_err()
+                .ends_with("is gone")
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -927,17 +960,30 @@ mod tests {
         let project = root.join("project");
         assert!(project.join("assets/models/quad.glb").is_file());
         assert!(!project.join("assets/models/broken.glb").exists());
-        assert!(editor.status.contains("could not import 1 of"), "{}", editor.status);
+        assert!(
+            editor.status.contains("could not import 1 of"),
+            "{}",
+            editor.status
+        );
         assert!(editor.status.contains("broken.fbx"), "{}", editor.status);
         // what arrived is in the list of the project without a scan by hand
         let listed = |path: &str| editor.project.assets.iter().any(|asset| asset == path);
         assert!(listed("assets/models/quad.glb"));
         if motion.is_some() {
             assert!(!project.join("assets/models/motion.glb").exists());
-            assert!(editor.project.assets.iter().any(|asset| asset.ends_with(".anim.ron")));
+            assert!(
+                editor
+                    .project
+                    .assets
+                    .iter()
+                    .any(|asset| asset.ends_with(".anim.ron"))
+            );
         }
         // nothing is left half written
-        let parts = walk(&project).into_iter().filter(|file| file.ends_with(".part")).count();
+        let parts = walk(&project)
+            .into_iter()
+            .filter(|file| file.ends_with(".part"))
+            .count();
         assert_eq!(parts, 0);
         let _ = std::fs::remove_dir_all(root);
     }

@@ -104,7 +104,9 @@ impl Edit {
                     return format!("Rename {} to {}", named(before), named(after));
                 } else if before.parent != after.parent {
                     "Reparent"
-                } else if before.components == after.components && before.transform != after.transform {
+                } else if before.components == after.components
+                    && before.transform != after.transform
+                {
                     "Move"
                 } else if before.components.len() < after.components.len() {
                     "Add component to"
@@ -132,12 +134,11 @@ impl Edit {
                 [] => "Nothing".to_owned(),
                 [one] => one.label(),
                 // the same thing done to many reads as one
-                [first, rest @ ..] if rest.iter().all(|edit| same_kind(first, edit)) => {
-                    match first {
-                        Edit::Entity { .. } => format!("Change {} entities", edits.len()),
-                        _ => first.label(),
-                    }
-                }
+                [first, rest @ ..] if rest.iter().all(|edit| same_kind(first, edit)) => match first
+                {
+                    Edit::Entity { .. } => format!("Change {} entities", edits.len()),
+                    _ => first.label(),
+                },
                 [first, rest @ ..] => format!("{} and {} more", first.label(), rest.len()),
             },
         }
@@ -604,7 +605,9 @@ impl ProjectEdit {
                 let name = name.split('.').next().unwrap_or(name);
                 format!("Change material {name}")
             }
-            ProjectEdit::DefaultMap { after: Some(map), .. } => format!("Start with map {map}"),
+            ProjectEdit::DefaultMap {
+                after: Some(map), ..
+            } => format!("Start with map {map}"),
             ProjectEdit::DefaultMap { after: None, .. } => "Clear the start map".to_owned(),
         }
     }

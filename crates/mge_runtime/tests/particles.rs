@@ -280,7 +280,10 @@ fn sub_emitters_burst_where_particles_die() {
     steps(&mut app, 3);
     let counts = |app: &App| -> Vec<usize> {
         let state = app.world().get::<EffectState>(effect).unwrap();
-        state.emitters().map(|emitter| emitter.particles.len()).collect()
+        state
+            .emitters()
+            .map(|emitter| emitter.particles.len())
+            .collect()
     };
     assert_eq!(counts(&app), [2, 0]);
     let trails = app.world().get::<EffectState>(effect).unwrap();
@@ -291,7 +294,10 @@ fn sub_emitters_burst_where_particles_die() {
     assert_eq!(counts(&app), [0, 12]);
     let state = app.world().get::<EffectState>(effect).unwrap();
     let sparks = &state.emitters().nth(1).unwrap().particles;
-    assert!(sparks.iter().all(|spark| spark.position.y > 1.0), "{sparks:?}");
+    assert!(
+        sparks.iter().all(|spark| spark.position.y > 1.0),
+        "{sparks:?}"
+    );
     assert!(app.world().get::<EffectAlive>(effect).is_some());
 
     steps(&mut app, 20);

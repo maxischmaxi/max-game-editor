@@ -23,15 +23,21 @@ mod game_config;
 mod game_crate;
 mod glb_textures;
 mod glb_write;
-mod handoff;
 mod gltf_anim;
+mod handoff;
 mod headless;
 mod history;
 mod hit;
 mod import;
 mod import_plan;
+mod impostor;
+mod impostor_check;
+mod incremental;
 mod jobs;
 mod keys;
+mod launcher;
+mod lod;
+mod mac;
 mod mcp;
 mod nav;
 mod nav_bake;
@@ -39,21 +45,16 @@ mod opener;
 mod ops;
 mod pace;
 mod path_edit;
-mod save;
-mod scan;
-mod serve;
-mod impostor;
-mod incremental;
-mod impostor_check;
-mod launcher;
-mod lod;
-mod mac;
 mod preload;
 mod preview;
 mod project;
 mod quiet;
 mod recent;
+mod save;
+mod scan;
+mod serve;
 mod settings;
+mod sheet_edit;
 mod sound;
 mod state;
 mod steam;
@@ -65,12 +66,11 @@ mod theme;
 mod thumbnails;
 mod ui;
 mod ui_edit;
-mod sheet_edit;
-mod vfx_edit;
-mod volume_fit;
-mod vfx_stage;
 mod ui_stage;
 mod undo_tree;
+mod vfx_edit;
+mod vfx_stage;
+mod volume_fit;
 mod water_presets;
 mod workspace;
 mod zip;
@@ -154,7 +154,9 @@ fn main() {
         let added = std::env::args_os()
             .nth(2)
             .ok_or_else(|| "name the project folder".to_owned())
-            .and_then(|root| project::Project::open(std::path::Path::new(&root)).map_err(|e| e.to_string()))
+            .and_then(|root| {
+                project::Project::open(std::path::Path::new(&root)).map_err(|e| e.to_string())
+            })
             .and_then(|mut project| incremental::add(&mut project).map_err(|e| e.to_string()));
         // an optional third argument names the crate of the game
         if let (Some(root), Some(folder)) = (std::env::args_os().nth(2), std::env::args_os().nth(3))
@@ -194,7 +196,12 @@ fn main() {
         }
         return;
     }
-    let flag = |name: &str| args.iter().skip(2).position(|arg| arg == name).map(|at| at + 2);
+    let flag = |name: &str| {
+        args.iter()
+            .skip(2)
+            .position(|arg| arg == name)
+            .map(|at| at + 2)
+    };
     let bench = mge_runtime::bench::BenchConfig::from_args(&args, "editor");
     let export = args.get(2).is_some_and(|arg| arg == "--export");
     // writes a picture of the viewport and ends
@@ -377,7 +384,9 @@ fn main() {
     // before the plugins of the editor, their startup systems look for it
     match finish {
         Some(finish) => preload::plugin(&mut app, finish),
-        None if preloads => preload::plugin(&mut app, preload::Finish::OpenWindow(Box::new(window))),
+        None if preloads => {
+            preload::plugin(&mut app, preload::Finish::OpenWindow(Box::new(window)))
+        }
         None if handoff => preload::announce(&mut app),
         None => {}
     }

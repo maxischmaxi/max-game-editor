@@ -3,8 +3,8 @@
 
 use std::{f32::consts::TAU, fs, path::Path};
 
-use mge_format::*;
 use mge_format::num::{Big, Growth};
+use mge_format::*;
 
 use crate::project::Project;
 use crate::text_edit;
@@ -45,9 +45,17 @@ fn generators() -> TableDef {
         row_type: ROW_TYPE.to_owned(),
         columns: vec![
             column("name", ColumnKind::String, ""),
-            column("base_cost", ColumnKind::Growth, "What the next one costs, by how many are owned."),
+            column(
+                "base_cost",
+                ColumnKind::Growth,
+                "What the next one costs, by how many are owned.",
+            ),
             column("production", ColumnKind::Big, "Units per second of one."),
-            column("unlock_at", ColumnKind::Big, "Money that has to be owned before it shows up."),
+            column(
+                "unlock_at",
+                ColumnKind::Big,
+                "Money that has to be owned before it shows up.",
+            ),
         ],
         rows: GENERATORS
             .iter()
@@ -213,7 +221,10 @@ mod tests {
         templates::create(Template::Blank3d, &root).unwrap();
         let mut project = Project::open(&root).unwrap();
         let added = add(&mut project).unwrap();
-        assert!(added.0.contains(&"table generators".to_owned()), "{added:?}");
+        assert!(
+            added.0.contains(&"table generators".to_owned()),
+            "{added:?}"
+        );
         assert!(added.0.contains(&"language de".to_owned()), "{added:?}");
         assert!(added.0.contains(&"cue music".to_owned()), "{added:?}");
 
@@ -222,10 +233,19 @@ mod tests {
         let table = &project.tables[project.table(TABLE).unwrap()].def;
         assert_eq!(table.row_type, ROW_TYPE);
         assert_eq!(table.rows.len(), GENERATORS.len());
-        assert!(table.rows.iter().all(|row| row.cells.len() == table.columns.len()));
+        assert!(
+            table
+                .rows
+                .iter()
+                .all(|row| row.cells.len() == table.columns.len())
+        );
         assert_eq!(project.world.languages, ["en", "de"]);
         let texts = &project.texts[project.text(TEXTS).unwrap()].def;
-        let coins = texts.entries.iter().find(|entry| entry.key == "hud.coins").unwrap();
+        let coins = texts
+            .entries
+            .iter()
+            .find(|entry| entry.key == "hud.coins")
+            .unwrap();
         assert!(coins.texts["de"].contains("Münzen"));
         let music = &project.cues[project.cue("music").unwrap()].def;
         assert_eq!(music.bus, AudioBus::Music);

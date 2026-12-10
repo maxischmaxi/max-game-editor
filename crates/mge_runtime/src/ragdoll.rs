@@ -94,7 +94,15 @@ mod physics {
         sizes: [f32; 4],
     ) -> Limb {
         let [radius, share, swing, twist] = sizes;
-        Limb { bone, above, end, radius, share, swing, twist }
+        Limb {
+            bone,
+            above,
+            end,
+            radius,
+            share,
+            swing,
+            twist,
+        }
     }
 
     use HumanBone::*;
@@ -104,14 +112,54 @@ mod physics {
         limb(&[Hips], &[], TORSO, [0.13, 0.15, 0.0, 0.0]),
         limb(TORSO, &[Hips], &[Neck, Head], [0.14, 0.30, 25.0, 20.0]),
         limb(&[Head], TORSO, &[], [0.10, 0.08, 40.0, 40.0]),
-        limb(&[LeftUpperArm], TORSO, &[LeftLowerArm], [0.05, 0.03, 80.0, 40.0]),
-        limb(&[LeftLowerArm], &[LeftUpperArm], &[LeftHand], [0.04, 0.025, 70.0, 20.0]),
-        limb(&[RightUpperArm], TORSO, &[RightLowerArm], [0.05, 0.03, 80.0, 40.0]),
-        limb(&[RightLowerArm], &[RightUpperArm], &[RightHand], [0.04, 0.025, 70.0, 20.0]),
-        limb(&[LeftUpperLeg], &[Hips], &[LeftLowerLeg], [0.07, 0.10, 60.0, 20.0]),
-        limb(&[LeftLowerLeg], &[LeftUpperLeg], &[LeftFoot], [0.055, 0.065, 70.0, 10.0]),
-        limb(&[RightUpperLeg], &[Hips], &[RightLowerLeg], [0.07, 0.10, 60.0, 20.0]),
-        limb(&[RightLowerLeg], &[RightUpperLeg], &[RightFoot], [0.055, 0.065, 70.0, 10.0]),
+        limb(
+            &[LeftUpperArm],
+            TORSO,
+            &[LeftLowerArm],
+            [0.05, 0.03, 80.0, 40.0],
+        ),
+        limb(
+            &[LeftLowerArm],
+            &[LeftUpperArm],
+            &[LeftHand],
+            [0.04, 0.025, 70.0, 20.0],
+        ),
+        limb(
+            &[RightUpperArm],
+            TORSO,
+            &[RightLowerArm],
+            [0.05, 0.03, 80.0, 40.0],
+        ),
+        limb(
+            &[RightLowerArm],
+            &[RightUpperArm],
+            &[RightHand],
+            [0.04, 0.025, 70.0, 20.0],
+        ),
+        limb(
+            &[LeftUpperLeg],
+            &[Hips],
+            &[LeftLowerLeg],
+            [0.07, 0.10, 60.0, 20.0],
+        ),
+        limb(
+            &[LeftLowerLeg],
+            &[LeftUpperLeg],
+            &[LeftFoot],
+            [0.055, 0.065, 70.0, 10.0],
+        ),
+        limb(
+            &[RightUpperLeg],
+            &[Hips],
+            &[RightLowerLeg],
+            [0.07, 0.10, 60.0, 20.0],
+        ),
+        limb(
+            &[RightLowerLeg],
+            &[RightUpperLeg],
+            &[RightFoot],
+            [0.055, 0.065, 70.0, 10.0],
+        ),
     ];
 
     /// What a part gets when it falls, and loses when it gets up.

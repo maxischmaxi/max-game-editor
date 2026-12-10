@@ -84,9 +84,13 @@ impl Template {
             Template::Blank2d => "An empty 2D map.",
             Template::Primitives3d => "A lit scene of simple shapes with a camera and a sky.",
             Template::Sample2d => "A side view level with a tilemap, sprites and 2D physics.",
-            Template::TerrainIsland => "A generated island with painted layers, boulders and a sky.",
+            Template::TerrainIsland => {
+                "A generated island with painted layers, boulders and a sky."
+            }
             Template::PhysicsPlayground => "Ramps, crates, dominoes and bouncing balls.",
-            Template::Greybox => "A blocked out level with stairs, walls and a camera at eye height.",
+            Template::Greybox => {
+                "A blocked out level with stairs, walls and a camera at eye height."
+            }
             Template::TopDown2d => "A walled room seen from above, without gravity.",
             Template::Incremental => {
                 "An idle game: a table of generators, a hud, texts in two languages, saves."
@@ -154,7 +158,10 @@ pub fn folder_name(name: &str) -> String {
 
 /// Why no project can be created in `root`, if anything.
 pub fn check(root: &Path) -> std::result::Result<(), String> {
-    let name = root.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    let name = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
     if name.is_empty() {
         return Err("The project needs a name".into());
     }
@@ -167,7 +174,10 @@ pub fn check(root: &Path) -> std::result::Result<(), String> {
     }
     let empty = fs::read_dir(root).map_or(true, |mut entries| entries.next().is_none());
     if !empty {
-        return Err(format!("{} already exists and is not empty", root.display()));
+        return Err(format!(
+            "{} already exists and is not empty",
+            root.display()
+        ));
     }
     Ok(())
 }
@@ -230,7 +240,10 @@ fn fill(template: Template, root: &Path) -> Result {
 fn incremental(root: &Path) -> Result {
     const INTERFACES: [(&str, &str); 2] = [
         ("hud", include_str!("../assets/incremental/hud.ui.ron")),
-        ("welcome_back", include_str!("../assets/incremental/welcome_back.ui.ron")),
+        (
+            "welcome_back",
+            include_str!("../assets/incremental/welcome_back.ui.ron"),
+        ),
     ];
     let mut project = Project::open(root)?;
     crate::incremental::add(&mut project)?;
@@ -243,9 +256,18 @@ fn incremental(root: &Path) -> Result {
     // the hud names keys of a game that walks, this one earns by hand
     if let Some(at) = project.text("game") {
         let doc = &mut project.texts[at];
-        if let Some(entry) = doc.def.entries.iter_mut().find(|entry| entry.key == "hud.keys") {
-            entry.texts.insert("en".to_owned(), "Space earns a coin".to_owned());
-            entry.texts.insert("de".to_owned(), "Leertaste bringt eine Münze".to_owned());
+        if let Some(entry) = doc
+            .def
+            .entries
+            .iter_mut()
+            .find(|entry| entry.key == "hud.keys")
+        {
+            entry
+                .texts
+                .insert("en".to_owned(), "Space earns a coin".to_owned());
+            entry
+                .texts
+                .insert("de".to_owned(), "Leertaste bringt eine Münze".to_owned());
             doc.touch();
         }
     }
@@ -634,7 +656,11 @@ fn primitives(pack: &mut Pack) {
     }
     pack.map(
         "main",
-        map(MapKind::D3, scene, Some(sky(SkyPreset::ClearDay, sun, 14.0))),
+        map(
+            MapKind::D3,
+            scene,
+            Some(sky(SkyPreset::ClearDay, sun, 14.0)),
+        ),
     );
 }
 
@@ -720,7 +746,11 @@ fn playground(pack: &mut Pack) {
     }
     pack.map(
         "main",
-        map(MapKind::D3, scene, Some(sky(SkyPreset::ClearDay, sun, 10.0))),
+        map(
+            MapKind::D3,
+            scene,
+            Some(sky(SkyPreset::ClearDay, sun, 10.0)),
+        ),
     );
 }
 
@@ -733,20 +763,39 @@ fn greybox(pack: &mut Pack) {
     scene.sun();
     // a camera at eye height stands in for the player
     scene.camera("player", Vec3::new(0.0, 1.7, 9.0), 0.0);
-    scene.block(
-        "floor",
-        Vec3::Y * -0.1,
-        Vec3::new(24.0, 0.2, 24.0),
-        "floor",
-    );
+    scene.block("floor", Vec3::Y * -0.1, Vec3::new(24.0, 0.2, 24.0), "floor");
     let walls = [
-        ("wall north", Vec3::new(0.0, 1.5, -12.0), Vec3::new(24.0, 3.0, 0.4)),
-        ("wall south", Vec3::new(0.0, 1.5, 12.0), Vec3::new(24.0, 3.0, 0.4)),
-        ("wall west", Vec3::new(-12.0, 1.5, 0.0), Vec3::new(0.4, 3.0, 24.0)),
-        ("wall east", Vec3::new(12.0, 1.5, 0.0), Vec3::new(0.4, 3.0, 24.0)),
+        (
+            "wall north",
+            Vec3::new(0.0, 1.5, -12.0),
+            Vec3::new(24.0, 3.0, 0.4),
+        ),
+        (
+            "wall south",
+            Vec3::new(0.0, 1.5, 12.0),
+            Vec3::new(24.0, 3.0, 0.4),
+        ),
+        (
+            "wall west",
+            Vec3::new(-12.0, 1.5, 0.0),
+            Vec3::new(0.4, 3.0, 24.0),
+        ),
+        (
+            "wall east",
+            Vec3::new(12.0, 1.5, 0.0),
+            Vec3::new(0.4, 3.0, 24.0),
+        ),
         // a wall with a doorway in the middle of the room
-        ("divider left", Vec3::new(-7.0, 1.5, 2.0), Vec3::new(10.0, 3.0, 0.4)),
-        ("divider right", Vec3::new(7.0, 1.5, 2.0), Vec3::new(10.0, 3.0, 0.4)),
+        (
+            "divider left",
+            Vec3::new(-7.0, 1.5, 2.0),
+            Vec3::new(10.0, 3.0, 0.4),
+        ),
+        (
+            "divider right",
+            Vec3::new(7.0, 1.5, 2.0),
+            Vec3::new(10.0, 3.0, 0.4),
+        ),
         ("lintel", Vec3::new(0.0, 2.6, 2.0), Vec3::new(4.0, 0.8, 0.4)),
     ];
     for (name, at, size) in walls {
@@ -787,9 +836,13 @@ fn greybox(pack: &mut Pack) {
             ],
         );
     }
-    for (index, at) in [Vec3::new(4.0, 0.5, 6.0), Vec3::new(5.2, 0.5, 6.3), Vec3::new(4.5, 1.5, 6.1)]
-        .into_iter()
-        .enumerate()
+    for (index, at) in [
+        Vec3::new(4.0, 0.5, 6.0),
+        Vec3::new(5.2, 0.5, 6.3),
+        Vec3::new(4.5, 1.5, 6.1),
+    ]
+    .into_iter()
+    .enumerate()
     {
         scene.block(&format!("cover {index}"), at, Vec3::ONE, "accent");
     }
@@ -873,7 +926,11 @@ fn island(pack: &mut Pack) {
 
     let mut scene = Scene::default();
     let sun = scene.sun();
-    let mut def = map(MapKind::D3, scene, Some(sky(SkyPreset::ClearDay, sun, 16.0)));
+    let mut def = map(
+        MapKind::D3,
+        scene,
+        Some(sky(SkyPreset::ClearDay, sun, 16.0)),
+    );
     def.terrain = Some(terrain);
     def.sea = Some(mge_format::SeaDef {
         level: 1.5,
@@ -969,7 +1026,10 @@ fn coin(pack: &mut Pack) {
         image_size: UVec2::splat(32),
         frames,
         animations: vec![spin],
-        grid: Some(GridDef { cell: UVec2::splat(16), ..Default::default() }),
+        grid: Some(GridDef {
+            cell: UVec2::splat(16),
+            ..Default::default()
+        }),
         pixels_per_unit: 16.0,
         pixelated: true,
     };
@@ -1155,7 +1215,13 @@ fn top_down(pack: &mut Pack) {
             }),
         ],
     );
-    let boxes = [(-4.0, -4.0), (-3.0, -4.0), (-3.5, -3.0), (4.5, 3.5), (2.0, 5.0)];
+    let boxes = [
+        (-4.0, -4.0),
+        (-3.0, -4.0),
+        (-3.5, -3.0),
+        (4.5, 3.5),
+        (2.0, 5.0),
+    ];
     for (index, (x, y)) in boxes.into_iter().enumerate() {
         scene.add(
             &format!("box {index}"),
@@ -1196,7 +1262,10 @@ mod tests {
         let base = std::env::temp_dir().join(format!("mge_game_crates_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
-        let target = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/game_crates"));
+        let target = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../target/game_crates"
+        ));
         for template in [
             Template::Blank3d,
             Template::Blank2d,
@@ -1231,7 +1300,11 @@ mod tests {
             let project = Project::open(&root).unwrap();
             assert_eq!(project.maps.len(), 1, "{template:?}");
             assert_eq!(project.maps[0].def.kind, template.kind(), "{template:?}");
-            let effects: Vec<&str> = project.effects.iter().map(|doc| doc.name.as_str()).collect();
+            let effects: Vec<&str> = project
+                .effects
+                .iter()
+                .map(|doc| doc.name.as_str())
+                .collect();
             assert_eq!(effects, STARTERS, "{template:?}");
             // a second project does not fit into the same folder
             assert!(create(template, &root).is_err());

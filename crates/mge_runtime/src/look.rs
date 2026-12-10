@@ -728,7 +728,11 @@ mod tests {
         assert!((offset - (-25.0 / 100.0)).abs() < 1e-5, "{offset}");
 
         // the camera goes up, the profile stays and moves along
-        app.world_mut().get_mut::<Transform>(camera).unwrap().translation.y = 80.0;
+        app.world_mut()
+            .get_mut::<Transform>(camera)
+            .unwrap()
+            .translation
+            .y = 80.0;
         steps(&mut app);
         let world = app.world_mut();
         let volume = volumes.single(world).unwrap();
@@ -764,7 +768,9 @@ mod tests {
         let world = app.world_mut();
         assert!(world.get::<VolumetricFog>(camera).is_some());
         assert!(world.get::<VolumetricLight>(sun).is_some());
-        let mut parts = world.query_filtered::<(&FogVolume, &Transform, &ChildOf), With<crate::fog::FogVolumePart>>();
+        let mut parts = world
+            .query_filtered::<(&FogVolume, &Transform, &ChildOf), With<crate::fog::FogVolumePart>>(
+            );
         let (fog, at, parent) = parts.single(world).unwrap();
         assert_eq!(parent.parent(), volume);
         assert_eq!(at.scale, def.size);
@@ -778,10 +784,16 @@ mod tests {
             density: 1.0,
             ..def
         };
-        app.world_mut().get_mut::<crate::fog::MgeFogVolume>(volume).unwrap().def = thick;
+        app.world_mut()
+            .get_mut::<crate::fog::MgeFogVolume>(volume)
+            .unwrap()
+            .def = thick;
         steps(&mut app);
         let world = app.world_mut();
-        let densities: Vec<f32> = parts.iter(world).map(|(fog, ..)| fog.density_factor).collect();
+        let densities: Vec<f32> = parts
+            .iter(world)
+            .map(|(fog, ..)| fog.density_factor)
+            .collect();
         assert_eq!(densities, vec![1.0]);
         app.world_mut().entity_mut(volume).despawn();
         steps(&mut app);

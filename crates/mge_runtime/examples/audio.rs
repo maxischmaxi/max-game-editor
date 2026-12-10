@@ -100,7 +100,10 @@ fn main() {
                 commands.insert_resource(ActiveWorld(server.load("audio.world.ron")));
                 // who listens stands in a hall, what has a place in it echoes
                 commands.spawn((AudioListener, Transform::default()));
-                commands.spawn((ReverbZone::new(ReverbZoneDef::default()), Transform::default()));
+                commands.spawn((
+                    ReverbZone::new(ReverbZoneDef::default()),
+                    Transform::default(),
+                ));
             },
         )
         .add_systems(Update, perform)

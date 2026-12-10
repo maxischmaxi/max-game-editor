@@ -179,18 +179,20 @@ fn setup(
         ));
     } else {
         commands.spawn((
-        DirectionalLight {
-            illuminance: 20000.0,
-            shadow_maps_enabled: true,
-            ..default()
-        },
-        Transform::from_xyz(10.0, 7.0, 1.0).looking_at(Vec3::ZERO, Vec3::Y),
+            DirectionalLight {
+                illuminance: 20000.0,
+                shadow_maps_enabled: true,
+                ..default()
+            },
+            Transform::from_xyz(10.0, 7.0, 1.0).looking_at(Vec3::ZERO, Vec3::Y),
         ));
     }
     let stored = files.stored.as_ref().map(|file| {
         let bytes = std::fs::read(file).expect("the light file is there");
-        let def = <mge_runtime::format::LightBakeDef as mge_runtime::format::Document>::from_bytes(&bytes)
-            .expect("the light file is read");
+        let def = <mge_runtime::format::LightBakeDef as mge_runtime::format::Document>::from_bytes(
+            &bytes,
+        )
+        .expect("the light file is read");
         bakes.add(MgeLightBake { def })
     });
     commands.spawn((
@@ -271,7 +273,8 @@ fn take(
     if let Some(keep) = &files.keep {
         for mut volume in &mut volumes {
             if let Some(bake) = volume.take_fresh() {
-                let bytes = mge_runtime::format::Document::to_bytes(&bake).expect("the light is written");
+                let bytes =
+                    mge_runtime::format::Document::to_bytes(&bake).expect("the light is written");
                 std::fs::write(keep, bytes).expect("the light file is written");
                 info!("the light was kept in {keep}");
             }

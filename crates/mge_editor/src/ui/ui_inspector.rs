@@ -3,8 +3,8 @@
 use bevy::math::Vec2;
 use bevy_egui::egui;
 use mge_format::{
-    AssetRef, Rgba, UiAlign, UiAnchorDef, UiBorder, UiCorner, UiDef, UiDirection, UiEdges, UiFill,
-    UiEase, UiJustify, UiLayoutDef, UiLookDef, UiMotionDef, UiNodeDef, UiPose, UiScaleMode,
+    AssetRef, Rgba, UiAlign, UiAnchorDef, UiBorder, UiCorner, UiDef, UiDirection, UiEase, UiEdges,
+    UiFill, UiJustify, UiLayoutDef, UiLookDef, UiMotionDef, UiNodeDef, UiPose, UiScaleMode,
     UiScroll, UiSize, UiStateLook, UiTextAlign, UiTextLook, UiTween, UiUsage, UiWidgetDef,
 };
 
@@ -112,7 +112,10 @@ fn shown_text(
         field.on_hover_text(tip);
     });
     let listed = ui.id().with((label, "keys"));
-    let Some(key) = value.strip_prefix('#').filter(|rest| !rest.starts_with('#')) else {
+    let Some(key) = value
+        .strip_prefix('#')
+        .filter(|rest| !rest.starts_with('#'))
+    else {
         ui.data_mut(|data| data.remove::<bool>(listed));
         return;
     };
@@ -707,10 +710,15 @@ fn widget(ui: &mut egui::Ui, widget: &mut UiWidgetDef, own: &str, options: &Opti
                 frame,
                 value,
             } => {
-                let sheets: Vec<&str> = options.sheets.iter().map(|(path, _)| path.as_str()).collect();
+                let sheets: Vec<&str> = options
+                    .sheets
+                    .iter()
+                    .map(|(path, _)| path.as_str())
+                    .collect();
                 row(ui, "sheet", |ui| {
                     pick(ui, "sheet", sheet, &sheets);
-                    ui.response().on_hover_text("shows a frame of a sprite sheet instead of an image");
+                    ui.response()
+                        .on_hover_text("shows a frame of a sprite sheet instead of an image");
                 });
                 match sheet {
                     None => row(ui, "image", |ui| {
@@ -720,7 +728,11 @@ fn widget(ui: &mut egui::Ui, widget: &mut UiWidgetDef, own: &str, options: &Opti
                         let frames = (options.sheets.iter())
                             .find(|(path, _)| path == sheet.as_str())
                             .map_or(&[][..], |(_, frames)| frames.as_slice());
-                        let shown = if frame.is_empty() { "choose a frame" } else { frame.as_str() };
+                        let shown = if frame.is_empty() {
+                            "choose a frame"
+                        } else {
+                            frame.as_str()
+                        };
                         egui::ComboBox::from_id_salt("frame")
                             .selected_text(shown.to_owned())
                             .show_ui(ui, |ui| {
@@ -826,8 +838,9 @@ fn widget(ui: &mut egui::Ui, widget: &mut UiWidgetDef, own: &str, options: &Opti
             } => {
                 row(ui, "value", |ui| {
                     text(ui, value, "code");
-                    ui.response()
-                        .on_hover_text("a text value the field shows, empty keeps what was written");
+                    ui.response().on_hover_text(
+                        "a text value the field shows, empty keeps what was written",
+                    );
                 });
                 row(ui, "placeholder", |ui| {
                     text(ui, placeholder, "paste a save here");
@@ -848,8 +861,9 @@ fn widget(ui: &mut egui::Ui, widget: &mut UiWidgetDef, own: &str, options: &Opti
             UiWidgetDef::Tabs { value, action } => {
                 row(ui, "value", |ui| {
                     text(ui, value, "page");
-                    ui.response()
-                        .on_hover_text("a number value that picks the child, empty lets the player pick");
+                    ui.response().on_hover_text(
+                        "a number value that picks the child, empty lets the player pick",
+                    );
                 });
                 row(ui, "action", |ui| {
                     text(ui, action, "open_page");
@@ -889,14 +903,22 @@ fn tween(ui: &mut egui::Ui, label: &str, tip: &str, tween: &mut Option<UiTween>,
     };
     ui.push_id(label, |ui| {
         row(ui, "  offset", |ui| vec2(ui, &mut tween.pose.offset, 0.5));
-        row(ui, "  scale", |ui| drag(ui, &mut tween.pose.scale, 0.01, 0.0));
+        row(ui, "  scale", |ui| {
+            drag(ui, &mut tween.pose.scale, 0.01, 0.0)
+        });
         row(ui, "  opacity", |ui| {
             ui.add(theme::Slider::new(&mut tween.pose.opacity, 0.0..=1.0));
         });
         row(ui, "  rotation", |ui| {
-            ui.add(egui::DragValue::new(&mut tween.pose.rotation).speed(0.5).suffix("°"));
+            ui.add(
+                egui::DragValue::new(&mut tween.pose.rotation)
+                    .speed(0.5)
+                    .suffix("°"),
+            );
         });
-        row(ui, "  seconds", |ui| drag(ui, &mut tween.seconds, 0.01, 0.0));
+        row(ui, "  seconds", |ui| {
+            drag(ui, &mut tween.seconds, 0.01, 0.0)
+        });
         row(ui, "  delay", |ui| drag(ui, &mut tween.delay, 0.01, 0.0));
         row(ui, "  ease", |ui| {
             let eases = UiEase::ALL.map(|ease| (ease_name(ease), ease));
@@ -939,7 +961,9 @@ fn motion(ui: &mut egui::Ui, motion: &mut UiMotionDef, options: &Options) {
         let tip = "swings to this pose and back while a flag is set";
         tween(ui, "pulse", tip, &mut motion.pulse, pop);
         if motion.pulse.is_some() {
-            row(ui, "  while", |ui| flag(ui, &mut motion.pulse_if, &options.flags));
+            row(ui, "  while", |ui| {
+                flag(ui, &mut motion.pulse_if, &options.flags)
+            });
         }
         row(ui, "glide", |ui| {
             drag(ui, &mut motion.glide, 0.01, 0.0);
@@ -1060,10 +1084,13 @@ fn document(ui: &mut egui::Ui, def: &mut UiDef, own: &str, options: &Options) {
                 )
             };
             let mut nodes: Vec<(&str, Option<u32>)> = vec![("First", None)];
-            nodes.extend((def.nodes.iter().filter(takes_focus)).map(|node| {
-                (node.name.as_str(), Some(node.id))
-            }));
-            let mut focus = def.focus.filter(|id| nodes.iter().any(|(_, node)| *node == Some(*id)));
+            nodes.extend(
+                (def.nodes.iter().filter(takes_focus))
+                    .map(|node| (node.name.as_str(), Some(node.id))),
+            );
+            let mut focus = def
+                .focus
+                .filter(|id| nodes.iter().any(|(_, node)| *node == Some(*id)));
             let width = ui.available_width() - 8.0;
             combo(ui, "focus", width, &mut focus, &nodes);
             ui.response()

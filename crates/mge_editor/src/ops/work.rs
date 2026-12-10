@@ -158,7 +158,12 @@ pub const OPS: &[OpSpec] = &[
                       the middle of it. Sides where no wall is within 100 m are left 4 m open. Put the entity \
                       inside the room first. Needs an editor with a window, whose view casts the rays. One \
                       step of undo.",
-        input_schema: || object(json!({"id": {"type": "integer", "description": "The entity with the light volume."}}), &["id"]),
+        input_schema: || {
+            object(
+                json!({"id": {"type": "integer", "description": "The entity with the light volume."}}),
+                &["id"],
+            )
+        },
         live_only: true,
         read_only: false,
         destructive: false,
@@ -433,7 +438,13 @@ fn export_mod(ctx: &mut Ctx, args: Value) -> Outcome {
     let snapshot = Snapshot::of(&ctx.editor.project);
     let folder = target.clone();
     let job = Job::pooled("Exporting the mod", Priority::Background, move |context| {
-        crate::export::write_mod(snapshot, &folder, base.as_deref(), &info, context.progress())
+        crate::export::write_mod(
+            snapshot,
+            &folder,
+            base.as_deref(),
+            &info,
+            context.progress(),
+        )
     });
     Outcome::Pending(Box::new(move |_| {
         Some(match job.poll()? {
@@ -446,7 +457,9 @@ fn export_mod(ctx: &mut Ctx, args: Value) -> Outcome {
                 ),
                 json!({"path": target, "files": report.kept, "unchanged": report.dropped}),
             )),
-            Err(error) => Err(OpError::failed(format!("the mod could not be written: {error}"))),
+            Err(error) => Err(OpError::failed(format!(
+                "the mod could not be written: {error}"
+            ))),
         })
     }))
 }
@@ -538,12 +551,22 @@ fn light_volume_fit(ctx: &mut Ctx, args: Value) -> Outcome {
         Err(error) => return Outcome::Done(Err(error)),
     };
     let editor = &mut *ctx.editor;
-    let volume = (editor.entity(id))
-        .map(|entity| (entity.components.iter()).any(|component| matches!(component, ComponentDef::LightVolume(_))));
+    let volume = (editor.entity(id)).map(|entity| {
+        (entity.components.iter())
+            .any(|component| matches!(component, ComponentDef::LightVolume(_)))
+    });
     match volume {
-        None => return Outcome::Done(Err(OpError::not_found(format!("there is no entity {}", id.0)))),
+        None => {
+            return Outcome::Done(Err(OpError::not_found(format!(
+                "there is no entity {}",
+                id.0
+            ))));
+        }
         Some(false) => {
-            return Outcome::Done(Err(OpError::invalid(format!("entity {} has no light volume", id.0))));
+            return Outcome::Done(Err(OpError::invalid(format!(
+                "entity {} has no light volume",
+                id.0
+            ))));
         }
         Some(true) => {}
     }
@@ -553,9 +576,13 @@ fn light_volume_fit(ctx: &mut Ctx, args: Value) -> Outcome {
         let editor = &mut *ctx.editor;
         // the view casts the rays once a frame
         let outcome = editor.fit_outcome.take()?;
-        let volume = (editor.entity(id)).map(|entity| (entity.transform.translation, entity.components.clone()));
+        let volume = (editor.entity(id))
+            .map(|entity| (entity.transform.translation, entity.components.clone()));
         Some(match outcome {
-            Ok(said) => Ok(Reply::said(said, json!({"id": id.0, "entity": volume.map(|(at, components)| json!({"translation": at, "components": components}))}))),
+            Ok(said) => Ok(Reply::said(
+                said,
+                json!({"id": id.0, "entity": volume.map(|(at, components)| json!({"translation": at, "components": components}))}),
+            )),
             Err(error) => Err(OpError::failed(error)),
         })
     }))
@@ -694,12 +721,14 @@ mod tests {
             mode: super::super::Mode::Live,
             batch: false,
         };
-        let Outcome::Done(Err(error)) = super::super::start(&mut ctx, "light_volume_fit", json!({"id": plain.0}))
+        let Outcome::Done(Err(error)) =
+            super::super::start(&mut ctx, "light_volume_fit", json!({"id": plain.0}))
         else {
             panic!("an entity without a volume is not fitted");
         };
         assert_eq!(error.code, OpError::INVALID);
-        let Outcome::Pending(mut poll) = super::super::start(&mut ctx, "light_volume_fit", json!({"id": id.0}))
+        let Outcome::Pending(mut poll) =
+            super::super::start(&mut ctx, "light_volume_fit", json!({"id": id.0}))
         else {
             panic!("fitting answers once the view cast its rays");
         };
@@ -723,7 +752,8 @@ mod tests {
             batch: false,
         };
         ctx.mode = super::super::Mode::Headless;
-        let Outcome::Done(Err(error)) = super::super::start(&mut ctx, "light_rebake", json!({})) else {
+        let Outcome::Done(Err(error)) = super::super::start(&mut ctx, "light_rebake", json!({}))
+        else {
             panic!("without a window nothing takes the light in");
         };
         assert_eq!(error.code, OpError::LIVE_ONLY);

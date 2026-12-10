@@ -117,7 +117,11 @@ pub(crate) fn pose(
         let mut pose = UiPose::default();
         let mut active = false;
         if enabled.0 {
-            if let Some(appear) = moved.def.appear.filter(|appear| !appear.settled(moved.appear)) {
+            if let Some(appear) = moved
+                .def
+                .appear
+                .filter(|appear| !appear.settled(moved.appear))
+            {
                 pose = pose.and(appear.settle(moved.appear));
                 active = true;
             }

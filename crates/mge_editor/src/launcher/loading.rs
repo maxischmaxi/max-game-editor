@@ -11,7 +11,10 @@ const COLUMN: f32 = 420.0;
 fn column(ui: &mut egui::Ui, top: f32, add: impl FnOnce(&mut egui::Ui)) {
     let area = ui.available_rect_before_wrap();
     let rect = egui::Rect::from_min_size(
-        egui::pos2(area.center().x - COLUMN / 2.0, area.top() + area.height() * top),
+        egui::pos2(
+            area.center().x - COLUMN / 2.0,
+            area.top() + area.height() * top,
+        ),
         egui::vec2(COLUMN, area.height()),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), add);

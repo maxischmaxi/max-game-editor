@@ -17,7 +17,8 @@ use bevy::{
     shader::{Shader, ShaderRef},
 };
 use mge_format::{
-    BodyStyle, CloudsDef, DayStyle, MAX_SKY_BODIES, MAX_SKY_PARAMS, NightStyle, SkyBodyKind, SkyDef, SkyState,
+    BodyStyle, CloudsDef, DayStyle, MAX_SKY_BODIES, MAX_SKY_PARAMS, NightStyle, SkyBodyKind,
+    SkyDef, SkyState,
 };
 
 use super::sync::SkyChild;
@@ -230,7 +231,12 @@ impl SkyUniform {
             night_drift_b: {
                 let scale = f64::from(sky.night.scale.max(0.05));
                 let between = (motion.gas_far + motion.gas_near) * 0.5 * scale;
-                Vec4::new(fixed(between.x), fixed(between.z), fixed(motion.gas_churn), 0.0)
+                Vec4::new(
+                    fixed(between.x),
+                    fixed(between.z),
+                    fixed(motion.gas_churn),
+                    0.0,
+                )
             },
             stars_a: Vec4::new(
                 sky.stars.density,

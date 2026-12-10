@@ -179,7 +179,10 @@ mod tests {
         apply(&mut layer, &changes);
         assert_eq!(flood(&layer, IVec2::splat(2)).len(), 9);
         assert_eq!(flood(&layer, IVec2::ZERO).len(), 16, "the ring itself");
-        assert!(flood(&layer, IVec2::splat(-3)).is_empty(), "open space is endless");
+        assert!(
+            flood(&layer, IVec2::splat(-3)).is_empty(),
+            "open space is endless"
+        );
     }
 
     #[test]
@@ -198,7 +201,10 @@ mod tests {
         apply(&mut layer, &two);
 
         // a block of three by three has a surrounded middle
-        let block = layer.ink(&rectangle(IVec2::ZERO, IVec2::splat(2)), TileInk::Autotile(0));
+        let block = layer.ink(
+            &rectangle(IVec2::ZERO, IVec2::splat(2)),
+            TileInk::Autotile(0),
+        );
         apply(&mut layer, &block);
         assert_eq!(layer.tile(IVec2::ONE), 115);
         assert_eq!(layer.tile(IVec2::ZERO), 100 + 1 + 2, "up and right");

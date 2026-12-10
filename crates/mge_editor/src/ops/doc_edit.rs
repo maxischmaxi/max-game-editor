@@ -368,7 +368,9 @@ pub(super) fn create(ctx: &mut Ctx, args: Value) -> OpResult {
             project.animators[index].path.as_str().to_owned()
         }
         "behavior" => {
-            let index = project.new_behavior(wished.unwrap_or("new")).map_err(&made)?;
+            let index = project
+                .new_behavior(wished.unwrap_or("new"))
+                .map_err(&made)?;
             project.behaviors[index].path.as_str().to_owned()
         }
         "clip" => {
@@ -677,7 +679,12 @@ mod tests {
         let name = made.unwrap().structured["name"].clone();
         assert_eq!(name, "assets/ai/guard.behavior.ron");
         let listed = run(&mut editor, "doc_list", json!({"kind": "behavior"})).unwrap();
-        assert!(listed.structured["behavior"].as_array().unwrap().contains(&name));
+        assert!(
+            listed.structured["behavior"]
+                .as_array()
+                .unwrap()
+                .contains(&name)
+        );
         // a name is a name, not a way out of the project
         for name in ["../out", "a/b", ".hidden", "a b"] {
             let made = run(
@@ -704,15 +711,28 @@ mod tests {
         );
         let changed = changed.unwrap_or_else(|error| panic!("{}", error.message));
         assert_eq!(changed.structured["changed"], true);
-        let read = run(&mut editor, "doc_get", json!({"kind": "behavior", "name": name}));
+        let read = run(
+            &mut editor,
+            "doc_get",
+            json!({"kind": "behavior", "name": name}),
+        );
         let read = read.unwrap().structured;
         assert_eq!(read["nodes"][1]["kind"]["MoveTo"]["key"], "post");
         assert_eq!(read["nodes"][0]["children"], json!([1, 2]));
 
-        run(&mut editor, "doc_open", json!({"kind": "behavior", "name": name})).unwrap();
+        run(
+            &mut editor,
+            "doc_open",
+            json!({"kind": "behavior", "name": name}),
+        )
+        .unwrap();
         assert_eq!(editor.workspace, crate::workspace::Workspace::Ai);
         assert_eq!(editor.behavior_doc().unwrap().def.nodes.len(), 3);
-        let none = run(&mut editor, "doc_open", json!({"kind": "behavior", "name": "nope"}));
+        let none = run(
+            &mut editor,
+            "doc_open",
+            json!({"kind": "behavior", "name": "nope"}),
+        );
         assert_eq!(none.err().unwrap().code, OpError::NOT_FOUND);
 
         // a tree that cannot run is refused and nothing changes
@@ -726,12 +746,26 @@ mod tests {
             json!({"kind": "behavior", "name": name, "patch": knot}),
         );
         assert_eq!(wrong.err().unwrap().code, OpError::INVALID);
-        let still = run(&mut editor, "doc_get", json!({"kind": "behavior", "name": name}));
+        let still = run(
+            &mut editor,
+            "doc_get",
+            json!({"kind": "behavior", "name": name}),
+        );
         assert_eq!(still.unwrap().structured, read);
 
-        run(&mut editor, "doc_delete", json!({"kind": "behavior", "name": name})).unwrap();
+        run(
+            &mut editor,
+            "doc_delete",
+            json!({"kind": "behavior", "name": name}),
+        )
+        .unwrap();
         let listed = run(&mut editor, "doc_list", json!({"kind": "behavior"})).unwrap();
-        assert!(!listed.structured["behavior"].as_array().unwrap().contains(&name));
+        assert!(
+            !listed.structured["behavior"]
+                .as_array()
+                .unwrap()
+                .contains(&name)
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -189,7 +189,11 @@ impl Raw {
         let data = match self.wide {
             1 => self.data,
             // the high byte of every channel
-            _ => self.data.chunks_exact(2).map(|channel| channel[1]).collect(),
+            _ => self
+                .data
+                .chunks_exact(2)
+                .map(|channel| channel[1])
+                .collect(),
         };
         Pixels {
             data,
@@ -299,7 +303,9 @@ struct Arrays {
 fn flat_metallic(pixels: &Pixels) -> Option<f32> {
     let mut blues = pixels.data.chunks_exact(4).map(|texel| texel[2]);
     let first = blues.next()?;
-    let (low, high) = blues.fold((first, first), |(low, high), blue| (low.min(blue), high.max(blue)));
+    let (low, high) = blues.fold((first, first), |(low, high), blue| {
+        (low.min(blue), high.max(blue))
+    });
     // what compression leaves of a flat channel
     (high - low <= 2).then(|| (f32::from(low) + f32::from(high)) / 510.0)
 }
@@ -593,7 +599,11 @@ fn sync_look(
                     .iter()
                     .map(|layer| layer.clone().map(|handle| handle.map(|handle| handle.id())))
                     .collect();
-                let inert: Vec<bool> = params.surface.iter().map(|surface| surface.y == 0.0).collect();
+                let inert: Vec<bool> = params
+                    .surface
+                    .iter()
+                    .map(|surface| surface.y == 0.0)
+                    .collect();
                 // a layer that turns metallic needs the texture it was packed without
                 let same = look.material.is_some()
                     && look.sources.as_ref() == Some(&ids)
@@ -700,7 +710,8 @@ fn sync_look(
                 material.extension.surface = surface;
                 // the numbers go with the arrays they were made for, from the
                 // raw ones: a packed metallic of 0 could not be divided out
-                let params = (look.raw.clone()).unwrap_or_else(|| material.extension.params.clone());
+                let params =
+                    (look.raw.clone()).unwrap_or_else(|| material.extension.params.clone());
                 material.extension.params = with_packed(params, look.packed.as_ref());
             }
         }

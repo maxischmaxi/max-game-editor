@@ -9,13 +9,24 @@ use std::process::Command;
 
 /// Files that are text and go to the text editor.
 const TEXT: &[&str] = &[
-    "wesl", "wgsl", "glsl", "vert", "frag", "rs", "ron", "json", "toml", "txt", "md", "csv",
-    "tsv", "lua", "js", "ts", "html", "css", "xml", "yaml", "yml", "ini", "cfg", "sh",
+    "wesl", "wgsl", "glsl", "vert", "frag", "rs", "ron", "json", "toml", "txt", "md", "csv", "tsv",
+    "lua", "js", "ts", "html", "css", "xml", "yaml", "yml", "ini", "cfg", "sh",
 ];
 
 /// Editors that need a terminal to show anything.
 const IN_TERMINAL: &[&str] = &[
-    "vi", "vim", "nvim", "nano", "micro", "hx", "helix", "kak", "emacs -nw", "ne", "joe", "mg",
+    "vi",
+    "vim",
+    "nvim",
+    "nano",
+    "micro",
+    "hx",
+    "helix",
+    "kak",
+    "emacs -nw",
+    "ne",
+    "joe",
+    "mg",
 ];
 
 /// Terminals and how each is told what to run, the first one found is taken.
@@ -33,7 +44,10 @@ const TERMINALS: &[(&str, &[&str])] = &[
 
 /// Whether a file goes to the text editor.
 pub fn is_text(path: &Path) -> bool {
-    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
     let name = name.to_ascii_lowercase();
     TEXT.iter().any(|ext| name.ends_with(&format!(".{ext}")))
 }
@@ -101,7 +115,11 @@ pub struct System<'a> {
 impl System<'_> {
     fn real() -> System<'static> {
         System {
-            var: &|name| std::env::var(name).ok().filter(|value| !value.trim().is_empty()),
+            var: &|name| {
+                std::env::var(name)
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+            },
             has: &|program| which(program),
         }
     }
@@ -125,7 +143,10 @@ fn in_terminal(command: Vec<String>, system: &System) -> Option<Vec<String>> {
         .as_deref()
         .and_then(|wanted| {
             let name = Path::new(wanted).file_name()?.to_str()?;
-            Some((wanted.to_owned(), known(name).map_or(&["-e"][..], |(_, run)| *run)))
+            Some((
+                wanted.to_owned(),
+                known(name).map_or(&["-e"][..], |(_, run)| *run),
+            ))
         })
         .filter(|(terminal, _)| (system.has)(terminal))
         .or_else(|| {
@@ -189,7 +210,10 @@ pub fn open_file(path: &Path, text_editor: &str) -> Result<(), String> {
 
 /// Shows a folder in the file manager.
 pub fn reveal(folder: &Path) -> std::io::Result<()> {
-    Command::new(system_opener()).arg(folder).spawn().map(|_| ())
+    Command::new(system_opener())
+        .arg(folder)
+        .spawn()
+        .map(|_| ())
 }
 
 #[cfg(test)]
@@ -199,7 +223,10 @@ mod tests {
     fn system<'a>(
         vars: &'a [(&'a str, &'a str)],
         programs: &'a [&'a str],
-    ) -> (impl Fn(&str) -> Option<String> + 'a, impl Fn(&str) -> bool + 'a) {
+    ) -> (
+        impl Fn(&str) -> Option<String> + 'a,
+        impl Fn(&str) -> bool + 'a,
+    ) {
         let var = move |name: &str| {
             (vars.iter())
                 .find(|(key, _)| *key == name)
@@ -211,7 +238,10 @@ mod tests {
 
     fn line(file: &str, setting: &str, vars: &[(&str, &str)], programs: &[&str]) -> Option<String> {
         let (var, has) = system(vars, programs);
-        let system = System { var: &var, has: &has };
+        let system = System {
+            var: &var,
+            has: &has,
+        };
         text_command(file, setting, &system).map(|line| line.join(" "))
     }
 

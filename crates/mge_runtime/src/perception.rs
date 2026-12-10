@@ -311,7 +311,10 @@ pub struct PerceptionTick;
 pub(crate) fn plugin(app: &mut App) {
     app.add_message::<Noise>()
         .init_resource::<ShotLoudness>()
-        .add_systems(FixedUpdate, sense.in_set(PerceptionTick).before(BehaviorTick));
+        .add_systems(
+            FixedUpdate,
+            sense.in_set(PerceptionTick).before(BehaviorTick),
+        );
     #[cfg(feature = "avian3d")]
     app.add_observer(shot);
 }
@@ -329,8 +332,18 @@ mod tests {
             ..default()
         };
         let forward = Vec3::NEG_Z;
-        assert!(in_view(&def, Vec3::ZERO, forward, Vec3::new(0.0, 0.0, -9.0)));
-        assert!(!in_view(&def, Vec3::ZERO, forward, Vec3::new(0.0, 0.0, -11.0)));
+        assert!(in_view(
+            &def,
+            Vec3::ZERO,
+            forward,
+            Vec3::new(0.0, 0.0, -9.0)
+        ));
+        assert!(!in_view(
+            &def,
+            Vec3::ZERO,
+            forward,
+            Vec3::new(0.0, 0.0, -11.0)
+        ));
         // 40 degrees to the side is inside a cone of 90, 50 is not
         let side = |degrees: f32| {
             let turn = degrees.to_radians();
@@ -340,8 +353,21 @@ mod tests {
         assert!(!in_view(&def, Vec3::ZERO, forward, side(50.0)));
         // right behind it, but close enough to be noticed
         assert!(in_view(&def, Vec3::ZERO, forward, Vec3::new(0.0, 0.0, 0.8)));
-        assert!(!in_view(&def, Vec3::ZERO, forward, Vec3::new(0.0, 0.0, 2.0)));
-        let around = PerceptionDef { angle: 360.0, ..def };
-        assert!(in_view(&around, Vec3::ZERO, forward, Vec3::new(0.0, 0.0, 5.0)));
+        assert!(!in_view(
+            &def,
+            Vec3::ZERO,
+            forward,
+            Vec3::new(0.0, 0.0, 2.0)
+        ));
+        let around = PerceptionDef {
+            angle: 360.0,
+            ..def
+        };
+        assert!(in_view(
+            &around,
+            Vec3::ZERO,
+            forward,
+            Vec3::new(0.0, 0.0, 5.0)
+        ));
     }
 }

@@ -33,7 +33,9 @@ fn keyed<T: Copy>(keys: &[(f32, T)], t: f32, blend: impl Fn(T, T, f32) -> T) -> 
     if t >= last.0 {
         return Some(last.1);
     }
-    let next = keys.partition_point(|key| key.0 <= t).clamp(1, keys.len() - 1);
+    let next = keys
+        .partition_point(|key| key.0 <= t)
+        .clamp(1, keys.len() - 1);
     let (a, b) = (keys[next - 1], keys[next]);
     let span = b.0 - a.0;
     if span <= f32::EPSILON {

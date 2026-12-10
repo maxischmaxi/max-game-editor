@@ -474,13 +474,17 @@ fn an_override_replaces_the_shared_values() {
     let root = roots.iter(app.world()).next().unwrap();
     let mut own = UiValues::default();
     own.set("money", Big::from(2.0));
-    app.world_mut().entity_mut(root).insert(UiValuesOverride(own));
+    app.world_mut()
+        .entity_mut(root)
+        .insert(UiValuesOverride(own));
     app.update();
     assert_eq!(shown(&mut app, 2), "2");
     // the shared values no longer reach this interface
     set(&mut app, "money", Big::from(7000.0));
     assert_eq!(shown(&mut app, 2), "2");
-    app.world_mut().entity_mut(root).remove::<UiValuesOverride>();
+    app.world_mut()
+        .entity_mut(root)
+        .remove::<UiValuesOverride>();
     set(&mut app, "money", Big::from(8000.0));
     assert_eq!(shown(&mut app, 2), "8 K");
 }
@@ -579,7 +583,10 @@ fn the_example_interfaces_are_read() {
     for name in ["hud", "menu", "bindings"] {
         let def = read(name);
         // the styles of a theme count as known
-        let theme = def.theme.as_ref().map(|theme| read(theme.as_str().trim_end_matches(".ui.ron")));
+        let theme = def
+            .theme
+            .as_ref()
+            .map(|theme| read(theme.as_str().trim_end_matches(".ui.ron")));
         let problems = def.problems(&format!("{name}.ui.ron"), theme.as_ref());
         assert!(problems.is_empty(), "{name}: {problems:?}");
     }
@@ -669,7 +676,10 @@ fn a_node_takes_its_colour_from_a_value() {
 fn an_image_shows_the_image_of_a_value() {
     let mut app = app("image");
     let node = find(&mut app, 13).unwrap();
-    let icon = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
+    let icon = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
     set(&mut app, "icon", icon.clone());
     assert_eq!(app.world().get::<ImageNode>(node).unwrap().image, icon);
 }
@@ -702,7 +712,12 @@ fn a_change_pops_the_node() {
 fn tab_parts(app: &mut App, id: u32) -> (Vec<Entity>, Vec<Entity>) {
     let tabs = find(app, id).unwrap();
     let below: Vec<Entity> = app.world().get::<Children>(tabs).unwrap().iter().collect();
-    let buttons = app.world().get::<Children>(below[0]).unwrap().iter().collect();
+    let buttons = app
+        .world()
+        .get::<Children>(below[0])
+        .unwrap()
+        .iter()
+        .collect();
     (buttons, below[1..].to_vec())
 }
 
@@ -724,7 +739,10 @@ fn tabs_show_the_child_of_the_pressed_button() {
     // and the children are in the nodes that are shown and hidden
     let inside = find(&mut app, 33).unwrap();
     let child = find(&mut app, 32).unwrap();
-    assert_eq!(app.world().get::<ChildOf>(child).unwrap().parent(), pages[1]);
+    assert_eq!(
+        app.world().get::<ChildOf>(child).unwrap().parent(),
+        pages[1]
+    );
     assert_eq!(app.world().get::<ChildOf>(inside).unwrap().parent(), child);
 
     app.world_mut().resource_mut::<Sent>().0.clear();
@@ -768,10 +786,18 @@ fn a_field_takes_the_text_of_its_value() {
     use bevy::text::{EditableText, TextEdit, TextReadWriteMode};
     let mut app = app("field");
     let holder = find(&mut app, 38).unwrap();
-    let mut fields = app.world_mut().query_filtered::<Entity, With<EditableText>>();
+    let mut fields = app
+        .world_mut()
+        .query_filtered::<Entity, With<EditableText>>();
     let field = fields.single(app.world()).unwrap();
     assert_eq!(app.world().get::<ChildOf>(field).unwrap().parent(), holder);
-    assert_eq!(app.world().get::<EditableText>(field).unwrap().max_characters, Some(12));
+    assert_eq!(
+        app.world()
+            .get::<EditableText>(field)
+            .unwrap()
+            .max_characters,
+        Some(12)
+    );
     // what stands in it while it is empty
     let hints: Vec<Entity> = (app.world().get::<Children>(holder).unwrap().iter())
         .filter(|child| *child != field)

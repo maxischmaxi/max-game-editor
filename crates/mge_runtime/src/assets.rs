@@ -10,8 +10,8 @@ use bevy::prelude::*;
 use bevy::world_serialization::WorldAsset;
 use mge_format::{
     AlphaModeDef, AssetRef, BlendDef, ColliderAssetDef, ColliderShape, ComponentDef, Document,
-    EntityDef, FormatError, MapDef, MaterialDef, MeshShape, OverridePatch, PrefabDef, Rgba, RigDef,
-    GraphMaterialDef, StandardMaterialDef, TerrainDef, TerrainTile, WorldDef,
+    EntityDef, FormatError, GraphMaterialDef, MapDef, MaterialDef, MeshShape, OverridePatch,
+    PrefabDef, Rgba, RigDef, StandardMaterialDef, TerrainDef, TerrainTile, WorldDef,
 };
 use thiserror::Error;
 
@@ -276,9 +276,16 @@ impl Deps {
                 .entry(material.clone())
                 .or_insert_with(|| ctx.load_dep(resolve(root, material)));
         }
-        for source in (terrain.scatter.iter().filter_map(|kind| kind.source.as_ref()))
-            .chain(terrain.cover.iter().filter_map(|cover| cover.source.as_ref()))
-        {
+        for source in (terrain
+            .scatter
+            .iter()
+            .filter_map(|kind| kind.source.as_ref()))
+        .chain(
+            terrain
+                .cover
+                .iter()
+                .filter_map(|cover| cover.source.as_ref()),
+        ) {
             if source.is_document() {
                 self.prefabs
                     .entry(source.clone())
@@ -743,7 +750,9 @@ impl AssetLoader for MgeMaterialLoader {
             }
         };
         let custom = match (&def, custom) {
-            (MaterialDef::Graph(graph), _) => Some(graph_material(graph, &base, &root, ctx, &mut textures)?),
+            (MaterialDef::Graph(graph), _) => {
+                Some(graph_material(graph, &base, &root, ctx, &mut textures)?)
+            }
             (_, custom) => custom,
         };
         textures.sort_by_key(|texture| texture.id());
@@ -769,7 +778,9 @@ fn graph_material(
     ctx: &mut LoadContext<'_>,
     textures: &mut Vec<Handle<Image>>,
 ) -> Result<Handle<MgeShaderMaterial>, MgeLoadError> {
-    let compiled = graph.compile().map_err(|error| MgeLoadError::Graph(error.to_string()))?;
+    let compiled = graph
+        .compile()
+        .map_err(|error| MgeLoadError::Graph(error.to_string()))?;
     let path = format!("{}.wesl", ctx.path());
     let shader = ctx.add_labeled_asset(
         GRAPH_SHADER_LABEL.to_string(),

@@ -122,7 +122,8 @@ fn with_clouds(sky: &SkyUniform, ray: Vec3, color: Vec3) -> Vec3 {
 
 /// The two cubes of a sky, matte and mirrored, at a brightness of one.
 fn cubes(sky: &SkyUniform) -> (Vec<Vec3>, Vec<Vec3>) {
-    let (mut diffuse, mut specular) = filtered(DIFFUSE, SPECULAR, Vec3::ONE, &|ray, _| radiance(sky, ray));
+    let (mut diffuse, mut specular) =
+        filtered(DIFFUSE, SPECULAR, Vec3::ONE, &|ray, _| radiance(sky, ray));
     let mean = diffuse.iter().map(|color| luminance(*color)).sum::<f32>() / diffuse.len() as f32;
     if mean > 1e-6 {
         for texel in diffuse.iter_mut().chain(&mut specular) {
@@ -284,7 +285,10 @@ mod tests {
         overcast.set_clouds(Some(&storm), &SkyMotion::default(), true);
         // blue overhead turns grey: blue and red come closer together
         let (open, grey) = (radiance(&clear, Vec3::Y), radiance(&overcast, Vec3::Y));
-        assert!((grey.z - grey.x).abs() < (open.z - open.x).abs(), "{open} {grey}");
+        assert!(
+            (grey.z - grey.x).abs() < (open.z - open.x).abs(),
+            "{open} {grey}"
+        );
         assert!(intensity(&state, &overcast) < intensity(&state, &clear));
         assert_ne!(key(&clear), key(&overcast));
         // clouds the game draws itself still light the sky

@@ -31,8 +31,8 @@
 //! [`Launch`](crate::launch::Launch).
 
 use std::any::TypeId;
-use std::marker::PhantomData;
 use std::collections::BTreeMap;
+use std::marker::PhantomData;
 use std::ops::RangeInclusive;
 use std::path::Path;
 
@@ -208,7 +208,11 @@ impl GameComponentsExt for App {
         let mut components = self
             .world_mut()
             .get_resource_or_insert_with(GameComponents::default);
-        if !components.rows.iter().any(|(id, _)| *id == TypeId::of::<T>()) {
+        if !components
+            .rows
+            .iter()
+            .any(|(id, _)| *id == TypeId::of::<T>())
+        {
             components
                 .rows
                 .push((TypeId::of::<T>(), || Box::new(T::default())));

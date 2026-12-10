@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 use bevy::math::{IVec2, Vec2, Vec3};
 use mge_format::{
-    ComponentDef, GroundCoverDef, EntityId, MapKind, NavSettingsDef, SeaDef, SkyDef, TerrainDef, TerrainLayerDef,
+    ComponentDef, EntityId, GroundCoverDef, MapKind, NavSettingsDef, SeaDef, SkyDef, TerrainDef,
+    TerrainLayerDef,
 };
 use mge_runtime::terrain::{
     brush::{self, Brush, BrushEdit},
@@ -834,7 +835,13 @@ fn terrain_cover(ctx: &mut Ctx, args: Value) -> OpResult {
         None => None,
         Some(Value::Null) => Some(None),
         Some(Value::String(path)) => {
-            if !editor.project.kinds.models.iter().any(|model| model == path) {
+            if !editor
+                .project
+                .kinds
+                .models
+                .iter()
+                .any(|model| model == path)
+            {
                 return Err(OpError::not_found(format!("there is no model at {path}")));
             }
             Some(Some(mge_format::AssetRef::new(path.clone())))
@@ -956,9 +963,22 @@ struct Stroke {
 fn terrain_edit(ctx: &mut Ctx, args: Value) -> OpResult {
     let args: Stroke = parse(args)?;
     // a number past f32 arrives as infinity, it would end up in the heights
-    let numbers = [args.radius, args.strength, args.hardness, args.seconds, args.height, args.scale, args.talus];
+    let numbers = [
+        args.radius,
+        args.strength,
+        args.hardness,
+        args.seconds,
+        args.height,
+        args.scale,
+        args.talus,
+    ];
     let points = args.points.iter().flatten().copied();
-    if !numbers.into_iter().flatten().chain(points).all(f32::is_finite) {
+    if !numbers
+        .into_iter()
+        .flatten()
+        .chain(points)
+        .all(f32::is_finite)
+    {
         return Err(OpError::invalid("the numbers of a stroke are finite"));
     }
     let editor = &mut *ctx.editor;
@@ -1226,7 +1246,10 @@ fn tiles_paint(ctx: &mut Ctx, args: Value) -> OpResult {
                 mge_format::FILL_LIMIT
             )));
         }
-        wanted.extend(area.iter().map(|cell| [i64::from(cell.x), i64::from(cell.y), tile]));
+        wanted.extend(
+            area.iter()
+                .map(|cell| [i64::from(cell.x), i64::from(cell.y), tile]),
+        );
     }
     if wanted.is_empty() {
         return Err(OpError::invalid("name cells, a rect or a fill"));
@@ -1295,18 +1318,39 @@ mod tests {
             "tileset": "tiles.png", "tile_size": [16, 16], "world_tile_size": [1.0, 1.0],
             "chunk_size": 8, "autotiles": [{"name": "ground", "tiles": (100..116).collect::<Vec<u16>>()}],
         }});
-        let id = run(&mut editor, "entity_create", json!({"name": "tiles", "components": [layer]}))
-            .unwrap()
-            .structured["id"]
+        let id = run(
+            &mut editor,
+            "entity_create",
+            json!({"name": "tiles", "components": [layer]}),
+        )
+        .unwrap()
+        .structured["id"]
             .as_u64()
             .unwrap();
         // a box of walls, then the inside filled
-        let walls = run(&mut editor, "tiles_paint", json!({"id": id, "rect": [0, 0, 5, 5, 1]}));
+        let walls = run(
+            &mut editor,
+            "tiles_paint",
+            json!({"id": id, "rect": [0, 0, 5, 5, 1]}),
+        );
         assert_eq!(walls.unwrap().structured["changed"], 25);
-        run(&mut editor, "tiles_paint", json!({"id": id, "rect": [1, 1, 3, 3, 65535]})).unwrap();
-        let fill = run(&mut editor, "tiles_paint", json!({"id": id, "fill": [2, 2, 7]}));
+        run(
+            &mut editor,
+            "tiles_paint",
+            json!({"id": id, "rect": [1, 1, 3, 3, 65535]}),
+        )
+        .unwrap();
+        let fill = run(
+            &mut editor,
+            "tiles_paint",
+            json!({"id": id, "fill": [2, 2, 7]}),
+        );
         assert_eq!(fill.unwrap().structured["changed"], 9);
-        let open = run(&mut editor, "tiles_paint", json!({"id": id, "fill": [-4, 0, 7]}));
+        let open = run(
+            &mut editor,
+            "tiles_paint",
+            json!({"id": id, "fill": [-4, 0, 7]}),
+        );
         assert_eq!(open.err().unwrap().code, OpError::INVALID);
 
         let ground = run(
@@ -1317,7 +1361,11 @@ mod tests {
         assert_eq!(ground.unwrap().structured["changed"], 3);
         let layer = editor.layer_of(mge_format::EntityId(id)).unwrap();
         assert_eq!(layer.tile(bevy::math::IVec2::new(11, 0)), 100 + 2 + 8);
-        let wrong = run(&mut editor, "tiles_paint", json!({"id": id, "cells": [[0, 0, 0]], "autotile": 3}));
+        let wrong = run(
+            &mut editor,
+            "tiles_paint",
+            json!({"id": id, "cells": [[0, 0, 0]], "autotile": 3}),
+        );
         assert_eq!(wrong.err().unwrap().code, OpError::INVALID);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1480,9 +1528,19 @@ mod tests {
         .unwrap()
         .structured;
         assert_eq!(grass["cover"][0]["name"], "grass");
-        assert_eq!(grass["cover"][0]["density"], json!(mge_format::GroundCoverDef::MAX_DENSITY));
-        assert_eq!(editor.terrain().unwrap().cover[0].tip_color, [1.0, 1.0, 1.0 - 1.0]);
-        let nowhere = run(&mut editor, "terrain_cover", json!({"action": "add", "layer": 3}));
+        assert_eq!(
+            grass["cover"][0]["density"],
+            json!(mge_format::GroundCoverDef::MAX_DENSITY)
+        );
+        assert_eq!(
+            editor.terrain().unwrap().cover[0].tip_color,
+            [1.0, 1.0, 1.0 - 1.0]
+        );
+        let nowhere = run(
+            &mut editor,
+            "terrain_cover",
+            json!({"action": "add", "layer": 3}),
+        );
         assert_eq!(nowhere.err().unwrap().code, OpError::NOT_FOUND);
         let no_model = run(
             &mut editor,
@@ -1490,10 +1548,25 @@ mod tests {
             json!({"action": "update", "index": 0, "model": "nope.glb"}),
         );
         assert_eq!(no_model.err().unwrap().code, OpError::NOT_FOUND);
-        run(&mut editor, "terrain_cover", json!({"action": "update", "index": 0, "sway": 0})).unwrap();
+        run(
+            &mut editor,
+            "terrain_cover",
+            json!({"action": "update", "index": 0, "sway": 0}),
+        )
+        .unwrap();
         assert_eq!(editor.terrain().unwrap().cover[0].sway, 0.0);
-        run(&mut editor, "terrain_layer", json!({"action": "add", "name": "dirt"})).unwrap();
-        run(&mut editor, "terrain_layer", json!({"action": "remove", "index": 0})).unwrap();
+        run(
+            &mut editor,
+            "terrain_layer",
+            json!({"action": "add", "name": "dirt"}),
+        )
+        .unwrap();
+        run(
+            &mut editor,
+            "terrain_layer",
+            json!({"action": "remove", "index": 0}),
+        )
+        .unwrap();
         assert!(editor.terrain().unwrap().cover.is_empty());
 
         // out as a picture and back in

@@ -134,7 +134,9 @@ fn sync(
             }
             None => {
                 let handle = maps.add(shown_map(document, settings, &server, &mut tiles));
-                let root = commands.spawn((MapRoot(handle.clone()), BesideMap(index))).id();
+                let root = commands
+                    .spawn((MapRoot(handle.clone()), BesideMap(index)))
+                    .id();
                 beside.0.insert(
                     index,
                     Shown {

@@ -7,10 +7,12 @@ use std::ops::RangeInclusive;
 use bevy::math::{EulerRot, Quat, UVec2, Vec2, Vec3};
 use bevy_egui::egui::{self, DragValue};
 use mge_format::{
-    AssetRef, BodyKind, CameraDef, ColliderAssetDef, ColliderDef, ColliderShape, ComponentDef,
-    DepthOfFieldDef, EMPTY_TILE, EntityDef, EntityId, LightDef, LightKind, LodAssetDef, LodDef, LookDef, MapKind,
-    InteractCursor, InteractShape, InteractableDef, MarkerDef, MarkerShape, MassDef, MeshDef, MeshShape, ModelDef, OverridePatch, PrefabInstanceDef, PrefabOverride, TriggerDef,
-    PropertyValue, Rgba, RigidBodyDef, SchemaDef, SpriteDef, TileInk, TilemapLayerDef, TransformDef, AutotileDef,
+    AssetRef, AutotileDef, BodyKind, CameraDef, ColliderAssetDef, ColliderDef, ColliderShape,
+    ComponentDef, DepthOfFieldDef, EMPTY_TILE, EntityDef, EntityId, InteractCursor, InteractShape,
+    InteractableDef, LightDef, LightKind, LodAssetDef, LodDef, LookDef, MapKind, MarkerDef,
+    MarkerShape, MassDef, MeshDef, MeshShape, ModelDef, OverridePatch, PrefabInstanceDef,
+    PrefabOverride, PropertyValue, Rgba, RigidBodyDef, SchemaDef, SpriteDef, TileInk,
+    TilemapLayerDef, TransformDef, TriggerDef,
 };
 
 use super::{fields, material, reflect::reflect_ui};
@@ -137,7 +139,9 @@ pub(super) enum Wish {
 impl<'a> Catalog<'a> {
     /// The sheet at a path of the project.
     fn sheet(&self, path: &AssetRef) -> Option<&'a mge_format::SpriteSheetDef> {
-        (self.sheet_docs.iter()).find(|doc| doc.path == *path).map(|doc| &doc.def)
+        (self.sheet_docs.iter())
+            .find(|doc| doc.path == *path)
+            .map(|doc| &doc.def)
     }
 
     pub fn new(project: &'a Project) -> Self {
@@ -156,7 +160,11 @@ impl<'a> Catalog<'a> {
             sounds: (project.cues.iter().map(|cue| cue.path.as_str()))
                 .chain(project.kinds.sounds.iter().map(String::as_str))
                 .collect(),
-            effects: project.effects.iter().map(|doc| doc.path.as_str()).collect(),
+            effects: project
+                .effects
+                .iter()
+                .map(|doc| doc.path.as_str())
+                .collect(),
             sheets: project.sheets.iter().map(|doc| doc.path.as_str()).collect(),
             sheet_docs: &project.sheets,
             sprite_sheet: None,
@@ -253,10 +261,15 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         (prefab, stand_in, baking, setup)
     });
     for component in &before.components {
-        if let ComponentDef::Decal(mge_format::DecalDef { image: Some(image), .. }) = component
+        if let ComponentDef::Decal(mge_format::DecalDef {
+            image: Some(image), ..
+        }) = component
             && crate::thumbnails::supported(image.as_str())
         {
-            let modified = editor.browser.item(image.as_str()).and_then(|file| file.modified);
+            let modified = editor
+                .browser
+                .item(image.as_str())
+                .and_then(|file| file.modified);
             if let Some(picture) = editor.thumbnails.get(image.as_str(), modified) {
                 catalog.decal_pictures.push((image.clone(), picture));
             }
@@ -266,7 +279,9 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
     let entities = &editor.map().def.entities;
     catalog.entities = entities.iter().map(|e| (e.id, e.name.as_str())).collect();
     catalog.marker_kinds = marker_kinds(entities);
-    let paths = entities.iter().filter(|e| crate::path_edit::path_of(e).is_some());
+    let paths = entities
+        .iter()
+        .filter(|e| crate::path_edit::path_of(e).is_some());
     catalog.paths = paths.map(|e| (e.id, e.name.as_str())).collect();
     catalog.editing_path = editor.editing_path();
     catalog.water_depth = editor.settings.graphics.effects.water_depth;
@@ -287,14 +302,17 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         .iter()
         .any(|component| matches!(component, ComponentDef::Collider(collider) if collider.sensor));
     catalog.sprite_sheet = (before.components.iter()).find_map(|component| match component {
-        ComponentDef::Sprite(SpriteDef { sheet: Some(sheet), .. }) => catalog.sheet(sheet),
+        ComponentDef::Sprite(SpriteDef {
+            sheet: Some(sheet), ..
+        }) => catalog.sheet(sheet),
         _ => None,
     });
     catalog.physical = (before.components.iter())
         .any(|c| matches!(c, ComponentDef::Collider(_) | ComponentDef::RigidBody(_)));
     catalog.camera = (before.components.iter()).any(|c| matches!(c, ComponentDef::Camera(_)));
     catalog.body = (before.components.iter()).any(|c| matches!(c, ComponentDef::RigidBody(_)));
-    catalog.walks = (before.components.iter()).any(|c| matches!(c, ComponentDef::CharacterController(_)));
+    catalog.walks =
+        (before.components.iter()).any(|c| matches!(c, ComponentDef::CharacterController(_)));
     catalog.tiles = editor.selected_layer().map_or(0, |layer| {
         let tiles = layer.chunks.iter().flat_map(|chunk| &chunk.tiles);
         tiles.filter(|tile| **tile != EMPTY_TILE).count()
@@ -398,7 +416,9 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         Some(Wish::ApplyInstance) => {
             editor.status = match editor.apply_instance(before.id) {
                 Ok((prefab, changed)) => {
-                    format!("wrote the changes into the prefab {prefab}, {changed} entities changed")
+                    format!(
+                        "wrote the changes into the prefab {prefab}, {changed} entities changed"
+                    )
                 }
                 Err(error) => error,
             };
@@ -462,14 +482,24 @@ fn tile_palette(ui: &mut egui::Ui, editor: &mut Editor) {
             editor.tile_brush = None;
         }
         if ui
-            .selectable_label(editor.tile_brush == Some(TileInk::Tile(EMPTY_TILE)), "erase")
+            .selectable_label(
+                editor.tile_brush == Some(TileInk::Tile(EMPTY_TILE)),
+                "erase",
+            )
             .clicked()
         {
             editor.tile_brush = Some(TileInk::Tile(EMPTY_TILE));
         }
         ui.separator();
-        for (tool, name) in [(TileTool::Pen, "pen"), (TileTool::Rectangle, "rectangle"), (TileTool::Fill, "fill")] {
-            if ui.selectable_label(editor.tile_tool == tool, name).clicked() {
+        for (tool, name) in [
+            (TileTool::Pen, "pen"),
+            (TileTool::Rectangle, "rectangle"),
+            (TileTool::Fill, "fill"),
+        ] {
+            if ui
+                .selectable_label(editor.tile_tool == tool, name)
+                .clicked()
+            {
                 editor.tile_tool = tool;
             }
         }
@@ -499,8 +529,8 @@ fn tile_palette(ui: &mut egui::Ui, editor: &mut Editor) {
                     };
                     let min = egui::pos2(x as f32 * step.x, y as f32 * step.y);
                     let image = egui::Image::new(texture).uv(egui::Rect::from_min_size(min, step));
-                    let button =
-                        egui::Button::image(image).selected(editor.tile_brush == Some(TileInk::Tile(tile)));
+                    let button = egui::Button::image(image)
+                        .selected(editor.tile_brush == Some(TileInk::Tile(tile)));
                     let response = ui.add(button);
                     if response.clicked() {
                         editor.tile_brush = Some(TileInk::Tile(tile));
@@ -538,15 +568,25 @@ fn autotile_sets(ui: &mut egui::Ui, editor: &mut Editor) {
     for (index, set) in after.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             let ink = TileInk::Autotile(index);
-            if ui.selectable_label(editor.tile_brush == Some(ink), "use").clicked() {
+            if ui
+                .selectable_label(editor.tile_brush == Some(ink), "use")
+                .clicked()
+            {
                 editor.tile_brush = Some(ink);
             }
             ui.add(egui::TextEdit::singleline(&mut set.name).desired_width(90.0));
             let mut first = set.tiles[0];
             if ui.add(DragValue::new(&mut first).prefix("from ")).changed() {
-                *set = AutotileDef { name: set.name.clone(), ..AutotileDef::from_first("", first) };
+                *set = AutotileDef {
+                    name: set.name.clone(),
+                    ..AutotileDef::from_first("", first)
+                };
             }
-            if ui.small_button("✕").on_hover_text("Drop the set, its tiles stay").clicked() {
+            if ui
+                .small_button("✕")
+                .on_hover_text("Drop the set, its tiles stay")
+                .clicked()
+            {
                 drop = Some(index);
             }
         });
@@ -567,7 +607,10 @@ fn new_autotile(editor: &mut Editor, first: u16) {
     let Some(mut sets) = editor.selected_layer().map(|layer| layer.autotiles.clone()) else {
         return;
     };
-    sets.push(AutotileDef::from_first(format!("set {}", sets.len() + 1), first));
+    sets.push(AutotileDef::from_first(
+        format!("set {}", sets.len() + 1),
+        first,
+    ));
     editor.tile_brush = Some(TileInk::Autotile(sets.len() - 1));
     set_autotiles(editor, sets);
 }
@@ -623,9 +666,14 @@ fn map_settings(ui: &mut egui::Ui, editor: &mut Editor) {
             |ui| drag(ui, &mut after.origin_distance, 16.0, 0.0),
         );
         if let Some(streaming) = &mut after.streaming {
-            row_hint(ui, "stream radius", "Scenery this close is spawned.", |ui| {
-                drag(ui, &mut streaming.radius, 1.0, 1.0);
-            });
+            row_hint(
+                ui,
+                "stream radius",
+                "Scenery this close is spawned.",
+                |ui| {
+                    drag(ui, &mut streaming.radius, 1.0, 1.0);
+                },
+            );
             row_hint(
                 ui,
                 "stream margin",
@@ -823,14 +871,29 @@ fn fog_volume_ui(ui: &mut egui::Ui, fog: &mut mge_format::FogVolumeDef) {
     let ranged = |ui: &mut egui::Ui, value: &mut f32, speed: f64, range: RangeInclusive<f32>| {
         fill(ui, DragValue::new(value).speed(speed).range(range));
     };
-    row_hint(ui, "size", "Metres along the axes of the entity, the box is centred on it.", |ui| {
-        vec3(ui, &mut fog.size, 0.1);
-    });
+    row_hint(
+        ui,
+        "size",
+        "Metres along the axes of the entity, the box is centred on it.",
+        |ui| {
+            vec3(ui, &mut fog.size, 0.1);
+        },
+    );
     fog.size = fog.size.max(Vec3::splat(0.1));
     row(ui, "color", |ui| color_opaque(ui, &mut fog.color));
-    row_hint(ui, "density", "How much of the light a metre of fog holds back.", |ui| {
-        ranged(ui, &mut fog.density, 0.005, 0.0..=mge_format::FogVolumeDef::MAX_DENSITY);
-    });
+    row_hint(
+        ui,
+        "density",
+        "How much of the light a metre of fog holds back.",
+        |ui| {
+            ranged(
+                ui,
+                &mut fog.density,
+                0.005,
+                0.0..=mge_format::FogVolumeDef::MAX_DENSITY,
+            );
+        },
+    );
     row_hint(
         ui,
         "falloff",
@@ -1081,9 +1144,15 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                 ("particle emitter", || {
                     ComponentDef::ParticleEmitter(mge_format::ParticleEmitterDef::default())
                 }),
-                ("joint", || ComponentDef::Joint(mge_format::JointDef::default())),
-                ("vehicle", || ComponentDef::Vehicle(mge_format::VehicleDef::car(1.8, 2.6, 0.25, 0.35))),
-                ("ragdoll", || ComponentDef::Ragdoll(mge_format::RagdollDef::default())),
+                ("joint", || {
+                    ComponentDef::Joint(mge_format::JointDef::default())
+                }),
+                ("vehicle", || {
+                    ComponentDef::Vehicle(mge_format::VehicleDef::car(1.8, 2.6, 0.25, 0.35))
+                }),
+                ("ragdoll", || {
+                    ComponentDef::Ragdoll(mge_format::RagdollDef::default())
+                }),
                 ("character controller", || {
                     ComponentDef::CharacterController(mge_format::CharacterControllerDef::default())
                 }),
@@ -1105,19 +1174,28 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                 ("navigation obstacle", || {
                     ComponentDef::NavObstacle(mge_format::NavObstacleDef::default())
                 }),
-                ("path", || ComponentDef::Path(mge_format::PathDef::default())),
+                (
+                    "path",
+                    || ComponentDef::Path(mge_format::PathDef::default()),
+                ),
                 ("path follower", || {
                     ComponentDef::PathFollower(mge_format::PathFollowerDef::default())
                 }),
-                ("water", || ComponentDef::Water(mge_format::WaterDef::default())),
-                ("decal", || ComponentDef::Decal(mge_format::DecalDef::default())),
+                ("water", || {
+                    ComponentDef::Water(mge_format::WaterDef::default())
+                }),
+                ("decal", || {
+                    ComponentDef::Decal(mge_format::DecalDef::default())
+                }),
                 ("reflection probe", || {
                     ComponentDef::ReflectionProbe(mge_format::ReflectionProbeDef::default())
                 }),
                 ("light volume", || {
                     ComponentDef::LightVolume(mge_format::LightVolumeDef::default())
                 }),
-                ("fog volume", || ComponentDef::FogVolume(mge_format::FogVolumeDef::default())),
+                ("fog volume", || {
+                    ComponentDef::FogVolume(mge_format::FogVolumeDef::default())
+                }),
             ];
             let first_image = catalog.images.first().copied().unwrap_or_default();
             let flat = [
@@ -1158,9 +1236,10 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                 ui.separator();
             }
             for component in game {
-                let taken = entity.components.iter().any(
-                    |c| matches!(c, ComponentDef::Game(game) if game.name == component.name),
-                );
+                let taken = entity
+                    .components
+                    .iter()
+                    .any(|c| matches!(c, ComponentDef::Game(game) if game.name == component.name));
                 let text =
                     theme::with_icon(theme::icon::PUZZLE_PIECE, &component.name, theme::TEXT);
                 let mut button = ui.add_enabled(!taken, egui::Button::new(text));
@@ -1210,8 +1289,14 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
                     ui.colored_label(theme::WARN, "needs an orthographic camera on this entity");
                 });
             }
-            row(ui, "target", |ui| fields::entity_field(ui, &mut camera.target, catalog));
-            let hide: &[&str] = if camera.bounded { &[] } else { &["low", "high"] };
+            row(ui, "target", |ui| {
+                fields::entity_field(ui, &mut camera.target, catalog)
+            });
+            let hide: &[&str] = if camera.bounded {
+                &[]
+            } else {
+                &["low", "high"]
+            };
             reflect_ui(ui, camera, hide);
         }
         ComponentDef::NavAgent(agent) => {
@@ -1391,10 +1476,17 @@ fn character_controller_ui(
     };
     part(ui, "Body");
     grid(ui, "character body", |ui| {
-        row(ui, "radius", |ui| drag(ui, &mut controller.radius, 0.01, 0.05));
-        row_hint(ui, "height", "From the feet to the top of the head.", |ui| {
-            drag(ui, &mut controller.height, 0.01, 0.1);
+        row(ui, "radius", |ui| {
+            drag(ui, &mut controller.radius, 0.01, 0.05)
         });
+        row_hint(
+            ui,
+            "height",
+            "From the feet to the top of the head.",
+            |ui| {
+                drag(ui, &mut controller.height, 0.01, 0.1);
+            },
+        );
     });
     // a capsule is never shorter than it is wide
     controller.height = controller.height.max(controller.radius * 2.0);
@@ -1403,13 +1495,20 @@ fn character_controller_ui(
         row_hint(ui, "speed", "Metres a second.", |ui| {
             drag(ui, &mut controller.speed, 0.05, 0.0);
         });
-        row(ui, "sprint speed", |ui| drag(ui, &mut controller.sprint_speed, 0.05, 0.0));
+        row(ui, "sprint speed", |ui| {
+            drag(ui, &mut controller.sprint_speed, 0.05, 0.0)
+        });
         row_hint(ui, "acceleration time", "Seconds to full speed.", |ui| {
             drag(ui, &mut controller.acceleration_time, 0.005, 0.0);
         });
-        row_hint(ui, "air control", "How much of that is left in the air.", |ui| {
-            ui.add(theme::Slider::new(&mut controller.air_control, 0.0..=1.0));
-        });
+        row_hint(
+            ui,
+            "air control",
+            "How much of that is left in the air.",
+            |ui| {
+                ui.add(theme::Slider::new(&mut controller.air_control, 0.0..=1.0));
+            },
+        );
         row_hint(
             ui,
             "turn speed",
@@ -1422,9 +1521,14 @@ fn character_controller_ui(
         row_hint(ui, "jump height", "Metres. At 0 it cannot jump.", |ui| {
             drag(ui, &mut controller.jump_height, 0.01, 0.0);
         });
-        row_hint(ui, "gravity scale", "Falling pulls half as hard again.", |ui| {
-            drag(ui, &mut controller.gravity_scale, 0.01, 0.0);
-        });
+        row_hint(
+            ui,
+            "gravity scale",
+            "Falling pulls half as hard again.",
+            |ui| {
+                drag(ui, &mut controller.gravity_scale, 0.01, 0.0);
+            },
+        );
     });
     part(ui, "Ground");
     grid(ui, "character ground", |ui| {
@@ -1432,22 +1536,41 @@ fn character_controller_ui(
             let slider = theme::Slider::new(&mut controller.max_slope, 0.0..=80.0);
             ui.add(slider.suffix("°").fixed_decimals(0));
         });
-        row_hint(ui, "step height", "Ledges up to this are walked onto.", |ui| {
-            drag(ui, &mut controller.step_height, 0.01, 0.0);
-        });
+        row_hint(
+            ui,
+            "step height",
+            "Ledges up to this are walked onto.",
+            |ui| {
+                drag(ui, &mut controller.step_height, 0.01, 0.0);
+            },
+        );
     });
     part(ui, "Physics");
     grid(ui, "character physics", |ui| {
-        row_hint(ui, "push force", "How hard it shoves what it walks into.", |ui| {
-            drag(ui, &mut controller.push_force, 0.5, 0.0);
+        row_hint(
+            ui,
+            "push force",
+            "How hard it shoves what it walks into.",
+            |ui| {
+                drag(ui, &mut controller.push_force, 0.5, 0.0);
+            },
+        );
+        row(ui, "layers", |ui| {
+            bits(ui, &mut controller.layers.memberships)
         });
-        row(ui, "layers", |ui| bits(ui, &mut controller.layers.memberships));
-        row(ui, "collides with", |ui| bits(ui, &mut controller.layers.filters));
+        row(ui, "collides with", |ui| {
+            bits(ui, &mut controller.layers.filters)
+        });
     });
 }
 
 /// A number that is only there when its switch is on.
-fn optional(ui: &mut egui::Ui, value: &mut Option<f32>, new: f32, field: impl FnOnce(&mut egui::Ui, &mut f32)) {
+fn optional(
+    ui: &mut egui::Ui,
+    value: &mut Option<f32>,
+    new: f32,
+    field: impl FnOnce(&mut egui::Ui, &mut f32),
+) {
     let mut on = value.is_some();
     if theme::switch(ui, &mut on).changed() {
         *value = on.then_some(new);
@@ -1463,20 +1586,37 @@ fn ragdoll_ui(ui: &mut egui::Ui, ragdoll: &mut mge_format::RagdollDef, catalog: 
             ui.colored_label(theme::WARN, "needs a model with the bones of a human");
         });
     }
-    row_hint(ui, "active", "Falls from the start. The game switches it while it runs.", |ui| {
-        theme::switch(ui, &mut ragdoll.active);
-    });
+    row_hint(
+        ui,
+        "active",
+        "Falls from the start. The game switches it while it runs.",
+        |ui| {
+            theme::switch(ui, &mut ragdoll.active);
+        },
+    );
     row_hint(ui, "mass", "Kilograms of the whole body.", |ui| {
         drag(ui, &mut ragdoll.mass, 0.5, 0.1);
     });
-    row_hint(ui, "thickness", "How thick the parts are, 1 for a body of usual build.", |ui| {
-        ui.add(theme::Slider::new(&mut ragdoll.thickness, 0.3..=2.5).fixed_decimals(2));
-    });
-    row_hint(ui, "damping", "How fast the parts come to rest, 0 lets them swing on.", |ui| {
-        drag(ui, &mut ragdoll.damping, 0.01, 0.0);
-    });
+    row_hint(
+        ui,
+        "thickness",
+        "How thick the parts are, 1 for a body of usual build.",
+        |ui| {
+            ui.add(theme::Slider::new(&mut ragdoll.thickness, 0.3..=2.5).fixed_decimals(2));
+        },
+    );
+    row_hint(
+        ui,
+        "damping",
+        "How fast the parts come to rest, 0 lets them swing on.",
+        |ui| {
+            drag(ui, &mut ragdoll.damping, 0.01, 0.0);
+        },
+    );
     row(ui, "layers", |ui| bits(ui, &mut ragdoll.layers.memberships));
-    row(ui, "collides with", |ui| bits(ui, &mut ragdoll.layers.filters));
+    row(ui, "collides with", |ui| {
+        bits(ui, &mut ragdoll.layers.filters)
+    });
 }
 
 fn vehicle_ui(ui: &mut egui::Ui, vehicle: &mut mge_format::VehicleDef, catalog: &Catalog) {
@@ -1485,40 +1625,86 @@ fn vehicle_ui(ui: &mut egui::Ui, vehicle: &mut mge_format::VehicleDef, catalog: 
             ui.colored_label(theme::WARN, "needs a rigid body on this entity");
         });
     }
-    row_hint(ui, "engine", "Newton the driven wheels push with, all of them together.", |ui| {
-        drag(ui, &mut vehicle.engine, 50.0, 0.0);
+    row_hint(
+        ui,
+        "engine",
+        "Newton the driven wheels push with, all of them together.",
+        |ui| {
+            drag(ui, &mut vehicle.engine, 50.0, 0.0);
+        },
+    );
+    row_hint(
+        ui,
+        "top speed",
+        "Metres a second at which the engine pushes no more.",
+        |ui| {
+            drag(ui, &mut vehicle.top_speed, 0.1, 0.0);
+        },
+    );
+    row(ui, "reverse speed", |ui| {
+        drag(ui, &mut vehicle.reverse_speed, 0.1, 0.0)
     });
-    row_hint(ui, "top speed", "Metres a second at which the engine pushes no more.", |ui| {
-        drag(ui, &mut vehicle.top_speed, 0.1, 0.0);
-    });
-    row(ui, "reverse speed", |ui| drag(ui, &mut vehicle.reverse_speed, 0.1, 0.0));
-    row_hint(ui, "brake", "Newton all wheels together brake with.", |ui| {
-        drag(ui, &mut vehicle.brake, 50.0, 0.0);
-    });
+    row_hint(
+        ui,
+        "brake",
+        "Newton all wheels together brake with.",
+        |ui| {
+            drag(ui, &mut vehicle.brake, 50.0, 0.0);
+        },
+    );
     row_hint(ui, "parks", "Holds itself when nobody drives it.", |ui| {
         theme::switch(ui, &mut vehicle.parks);
     });
     row(ui, "steer angle", |ui| {
-        ui.add(theme::Slider::new(&mut vehicle.steer_angle, 0.0..=60.0).suffix("°").fixed_decimals(0));
+        ui.add(
+            theme::Slider::new(&mut vehicle.steer_angle, 0.0..=60.0)
+                .suffix("°")
+                .fixed_decimals(0),
+        );
     });
-    row_hint(ui, "steer at speed", "How much of the angle is left at top speed.", |ui| {
-        ui.add(theme::Slider::new(&mut vehicle.steer_at_speed, 0.05..=1.0));
-    });
-    row_hint(ui, "steer time", "Seconds the wheels take from straight to all the way.", |ui| {
-        drag(ui, &mut vehicle.steer_time, 0.01, 0.0);
-    });
+    row_hint(
+        ui,
+        "steer at speed",
+        "How much of the angle is left at top speed.",
+        |ui| {
+            ui.add(theme::Slider::new(&mut vehicle.steer_at_speed, 0.05..=1.0));
+        },
+    );
+    row_hint(
+        ui,
+        "steer time",
+        "Seconds the wheels take from straight to all the way.",
+        |ui| {
+            drag(ui, &mut vehicle.steer_time, 0.01, 0.0);
+        },
+    );
     row_hint(ui, "grip", "1 is a dry road, less slides.", |ui| {
         ui.add(theme::Slider::new(&mut vehicle.grip, 0.05..=2.0));
     });
-    row_hint(ui, "roll", "How much it leans in a turn, 0 for not at all.", |ui| {
-        ui.add(theme::Slider::new(&mut vehicle.roll, 0.0..=1.0));
-    });
-    row_hint(ui, "travel", "Metres a wheel moves up and down from where it rests.", |ui| {
-        drag(ui, &mut vehicle.travel, 0.005, 0.01);
-    });
-    row_hint(ui, "spring", "How often a second the body bounces on its springs. Higher is stiffer.", |ui| {
-        ui.add(theme::Slider::new(&mut vehicle.spring, 0.5..=6.0));
-    });
+    row_hint(
+        ui,
+        "roll",
+        "How much it leans in a turn, 0 for not at all.",
+        |ui| {
+            ui.add(theme::Slider::new(&mut vehicle.roll, 0.0..=1.0));
+        },
+    );
+    row_hint(
+        ui,
+        "travel",
+        "Metres a wheel moves up and down from where it rests.",
+        |ui| {
+            drag(ui, &mut vehicle.travel, 0.005, 0.01);
+        },
+    );
+    row_hint(
+        ui,
+        "spring",
+        "How often a second the body bounces on its springs. Higher is stiffer.",
+        |ui| {
+            ui.add(theme::Slider::new(&mut vehicle.spring, 0.5..=6.0));
+        },
+    );
     row_hint(ui, "damping", "1 comes to rest without bouncing.", |ui| {
         ui.add(theme::Slider::new(&mut vehicle.damping, 0.0..=1.5));
     });
@@ -1532,9 +1718,14 @@ fn vehicle_ui(ui: &mut egui::Ui, vehicle: &mut mge_format::VehicleDef, catalog: 
                     gone = Some(index);
                 }
             });
-            row_hint(ui, "place", "Where it rests, in the space of this entity. Forward is -z.", |ui| {
-                vec3(ui, &mut wheel.place, 0.01);
-            });
+            row_hint(
+                ui,
+                "place",
+                "Where it rests, in the space of this entity. Forward is -z.",
+                |ui| {
+                    vec3(ui, &mut wheel.place, 0.01);
+                },
+            );
             row(ui, "radius", |ui| drag(ui, &mut wheel.radius, 0.005, 0.01));
             row(ui, "steers", |ui| {
                 theme::switch(ui, &mut wheel.steers);
@@ -1545,8 +1736,11 @@ fn vehicle_ui(ui: &mut egui::Ui, vehicle: &mut mge_format::VehicleDef, catalog: 
             row(ui, "handbrake", |ui| {
                 theme::switch(ui, &mut wheel.handbrake);
             });
-            let hint = "The entity that is turned and moved to show the wheel, a child of this one.";
-            row_hint(ui, "shown by", hint, |ui| fields::entity_field(ui, &mut wheel.visual, catalog));
+            let hint =
+                "The entity that is turned and moved to show the wheel, a child of this one.";
+            row_hint(ui, "shown by", hint, |ui| {
+                fields::entity_field(ui, &mut wheel.visual, catalog)
+            });
         });
     }
     if let Some(index) = gone {
@@ -1560,23 +1754,37 @@ fn vehicle_ui(ui: &mut egui::Ui, vehicle: &mut mge_format::VehicleDef, catalog: 
 fn joint_ui(ui: &mut egui::Ui, joint: &mut mge_format::JointDef, catalog: &Catalog) {
     use mge_format::{JointKind, JointMotorDef};
 
-    let hint = "The entity with the other body. Without one the body is joined to the place it starts at.";
-    row_hint(ui, "to", hint, |ui| fields::entity_field(ui, &mut joint.other, catalog));
+    let hint =
+        "The entity with the other body. Without one the body is joined to the place it starts at.";
+    row_hint(ui, "to", hint, |ui| {
+        fields::entity_field(ui, &mut joint.other, catalog)
+    });
     row(ui, "kind", |ui| {
-        egui::ComboBox::from_id_salt("joint kind").selected_text(joint.kind.label()).show_ui(ui, |ui| {
-            for kind in JointKind::ALL {
-                if ui.selectable_label(joint.kind == kind, kind.label()).clicked() && joint.kind != kind {
-                    joint.kind = kind;
-                    // degrees of one kind are not the metres of another
-                    joint.limits = None;
-                    joint.motor = None;
+        egui::ComboBox::from_id_salt("joint kind")
+            .selected_text(joint.kind.label())
+            .show_ui(ui, |ui| {
+                for kind in JointKind::ALL {
+                    if ui
+                        .selectable_label(joint.kind == kind, kind.label())
+                        .clicked()
+                        && joint.kind != kind
+                    {
+                        joint.kind = kind;
+                        // degrees of one kind are not the metres of another
+                        joint.limits = None;
+                        joint.motor = None;
+                    }
                 }
-            }
-        });
+            });
     });
-    row_hint(ui, "anchor", "Where the bodies are joined, seen from this entity.", |ui| {
-        vec3(ui, &mut joint.anchor, 0.01);
-    });
+    row_hint(
+        ui,
+        "anchor",
+        "Where the bodies are joined, seen from this entity.",
+        |ui| {
+            vec3(ui, &mut joint.anchor, 0.01);
+        },
+    );
     if joint.kind.has_axis() {
         let hint = match joint.kind {
             JointKind::Hinge => "What it turns around, seen from this entity.",
@@ -1586,9 +1794,21 @@ fn joint_ui(ui: &mut egui::Ui, joint: &mut mge_format::JointDef, catalog: &Catal
         row_hint(ui, "axis", hint, |ui| vec3(ui, &mut joint.axis, 0.01));
     }
     let (unit, speed, hint) = match joint.kind {
-        JointKind::Hinge => ("°", 1.0, "How far it turns to either side of how it starts."),
-        JointKind::Slider => (" m", 0.01, "How far it slides to either side of where it starts."),
-        JointKind::Distance => (" m", 0.01, "The shortest and the longest it gets. Without, it stays as long as it starts."),
+        JointKind::Hinge => (
+            "°",
+            1.0,
+            "How far it turns to either side of how it starts.",
+        ),
+        JointKind::Slider => (
+            " m",
+            0.01,
+            "How far it slides to either side of where it starts.",
+        ),
+        JointKind::Distance => (
+            " m",
+            0.01,
+            "The shortest and the longest it gets. Without, it stays as long as it starts.",
+        ),
         _ => ("", 0.0, ""),
     };
     if !unit.is_empty() {
@@ -1602,51 +1822,114 @@ fn joint_ui(ui: &mut egui::Ui, joint: &mut mge_format::JointDef, catalog: &Catal
                 });
             }
             if let Some([least, most]) = &mut joint.limits {
-                let floor = if joint.kind == JointKind::Distance { 0.0 } else { f32::MIN };
-                ui.add(DragValue::new(least).speed(speed).range(floor..=*most).suffix(unit));
-                ui.add(DragValue::new(most).speed(speed).range(*least..=f32::MAX).suffix(unit));
+                let floor = if joint.kind == JointKind::Distance {
+                    0.0
+                } else {
+                    f32::MIN
+                };
+                ui.add(
+                    DragValue::new(least)
+                        .speed(speed)
+                        .range(floor..=*most)
+                        .suffix(unit),
+                );
+                ui.add(
+                    DragValue::new(most)
+                        .speed(speed)
+                        .range(*least..=f32::MAX)
+                        .suffix(unit),
+                );
             }
         });
     }
     if joint.kind == JointKind::Ball {
         row_hint(ui, "swing", "How far it leans away from its axis.", |ui| {
             optional(ui, &mut joint.swing, 45.0, |ui, value| {
-                ui.add(DragValue::new(value).speed(1.0).range(0.0..=180.0).suffix("°"));
+                ui.add(
+                    DragValue::new(value)
+                        .speed(1.0)
+                        .range(0.0..=180.0)
+                        .suffix("°"),
+                );
             });
         });
-        row_hint(ui, "twist", "How far it turns around its axis, to either side.", |ui| {
-            optional(ui, &mut joint.twist, 45.0, |ui, value| {
-                ui.add(DragValue::new(value).speed(1.0).range(0.0..=180.0).suffix("°"));
-            });
-        });
+        row_hint(
+            ui,
+            "twist",
+            "How far it turns around its axis, to either side.",
+            |ui| {
+                optional(ui, &mut joint.twist, 45.0, |ui, value| {
+                    ui.add(
+                        DragValue::new(value)
+                            .speed(1.0)
+                            .range(0.0..=180.0)
+                            .suffix("°"),
+                    );
+                });
+            },
+        );
     }
     if joint.kind.has_motor() {
         let turns = joint.kind == JointKind::Hinge;
-        row_hint(ui, "motor", "Drives it at a speed, as hard as its strength lets it.", |ui| {
-            let mut on = joint.motor.is_some();
-            if theme::switch(ui, &mut on).changed() {
-                let speed = if turns { 90.0 } else { 1.0 };
-                joint.motor = on.then_some(JointMotorDef { speed, ..Default::default() });
-            }
-        });
+        row_hint(
+            ui,
+            "motor",
+            "Drives it at a speed, as hard as its strength lets it.",
+            |ui| {
+                let mut on = joint.motor.is_some();
+                if theme::switch(ui, &mut on).changed() {
+                    let speed = if turns { 90.0 } else { 1.0 };
+                    joint.motor = on.then_some(JointMotorDef {
+                        speed,
+                        ..Default::default()
+                    });
+                }
+            },
+        );
         if let Some(motor) = &mut joint.motor {
             row(ui, "speed", |ui| {
                 let unit = if turns { "° /s" } else { " m/s" };
-                fill(ui, DragValue::new(&mut motor.speed).speed(if turns { 1.0 } else { 0.01 }).suffix(unit));
+                fill(
+                    ui,
+                    DragValue::new(&mut motor.speed)
+                        .speed(if turns { 1.0 } else { 0.01 })
+                        .suffix(unit),
+                );
             });
-            let hint = if turns { "Newton metres it turns with at most." } else { "Newton it pushes with at most." };
-            row_hint(ui, "strength", hint, |ui| drag(ui, &mut motor.strength, 1.0, 0.0));
+            let hint = if turns {
+                "Newton metres it turns with at most."
+            } else {
+                "Newton it pushes with at most."
+            };
+            row_hint(ui, "strength", hint, |ui| {
+                drag(ui, &mut motor.strength, 1.0, 0.0)
+            });
         }
     }
-    row_hint(ui, "softness", "Stiff at 0, more gives way like a spring.", |ui| {
-        drag(ui, &mut joint.softness, 0.01, 0.0);
-    });
-    row_hint(ui, "collide", "Whether the two bodies still bump into each other.", |ui| {
-        theme::switch(ui, &mut joint.collide);
-    });
-    row_hint(ui, "breaks at", "Newton it lets go at, 0 for never.", |ui| {
-        drag(ui, &mut joint.breaks_at, 10.0, 0.0);
-    });
+    row_hint(
+        ui,
+        "softness",
+        "Stiff at 0, more gives way like a spring.",
+        |ui| {
+            drag(ui, &mut joint.softness, 0.01, 0.0);
+        },
+    );
+    row_hint(
+        ui,
+        "collide",
+        "Whether the two bodies still bump into each other.",
+        |ui| {
+            theme::switch(ui, &mut joint.collide);
+        },
+    );
+    row_hint(
+        ui,
+        "breaks at",
+        "Newton it lets go at, 0 for never.",
+        |ui| {
+            drag(ui, &mut joint.breaks_at, 10.0, 0.0);
+        },
+    );
     if !catalog.body {
         row(ui, "", |ui| {
             ui.colored_label(theme::WARN, "needs a rigid body on this entity");
@@ -1654,7 +1937,11 @@ fn joint_ui(ui: &mut egui::Ui, joint: &mut mge_format::JointDef, catalog: &Catal
     }
 }
 
-fn nav_modifier_ui(ui: &mut egui::Ui, modifier: &mut mge_format::NavModifierDef, catalog: &Catalog) {
+fn nav_modifier_ui(
+    ui: &mut egui::Ui,
+    modifier: &mut mge_format::NavModifierDef,
+    catalog: &Catalog,
+) {
     use mge_format::NavEffect;
 
     row(ui, "size", |ui| {
@@ -1663,7 +1950,10 @@ fn nav_modifier_ui(ui: &mut egui::Ui, modifier: &mut mge_format::NavModifierDef,
     });
     let shown = [
         (theme::icon::PROHIBIT, "Block: nobody walks here"),
-        (theme::icon::POLYGON, "Area: ground that costs more or less to cross"),
+        (
+            theme::icon::POLYGON,
+            "Area: ground that costs more or less to cross",
+        ),
     ];
     row(ui, "effect", |ui| {
         let now = usize::from(matches!(modifier.effect, NavEffect::Area(_)));
@@ -1677,16 +1967,22 @@ fn nav_modifier_ui(ui: &mut egui::Ui, modifier: &mut mge_format::NavModifierDef,
                 ui.colored_label(theme::WARN, "the map settings name no areas");
                 return;
             }
-            let name = |area: u8| (area as usize).checked_sub(1).and_then(|at| catalog.nav_areas.get(at));
+            let name = |area: u8| {
+                (area as usize)
+                    .checked_sub(1)
+                    .and_then(|at| catalog.nav_areas.get(at))
+            };
             let text = name(*area).copied().unwrap_or("missing");
-            egui::ComboBox::from_id_salt("nav area").selected_text(text).show_ui(ui, |ui| {
-                for (index, option) in catalog.nav_areas.iter().enumerate() {
-                    let number = index as u8 + 1;
-                    if ui.selectable_label(*area == number, *option).clicked() {
-                        *area = number;
+            egui::ComboBox::from_id_salt("nav area")
+                .selected_text(text)
+                .show_ui(ui, |ui| {
+                    for (index, option) in catalog.nav_areas.iter().enumerate() {
+                        let number = index as u8 + 1;
+                        if ui.selectable_label(*area == number, *option).clicked() {
+                            *area = number;
+                        }
                     }
-                }
-            });
+                });
         });
     }
     row(ui, "", |ui| {
@@ -1699,19 +1995,35 @@ fn path_ui(ui: &mut egui::Ui, path: &mut mge_format::PathDef, catalog: &Catalog)
 
     let curves = [PathCurve::Smooth, PathCurve::Straight];
     let shown = [
-        (theme::icon::BEZIER_CURVE, "Smooth: a curve through the points"),
-        (theme::icon::LINE_SEGMENTS, "Straight: lines from point to point"),
+        (
+            theme::icon::BEZIER_CURVE,
+            "Smooth: a curve through the points",
+        ),
+        (
+            theme::icon::LINE_SEGMENTS,
+            "Straight: lines from point to point",
+        ),
     ];
     row(ui, "curve", |ui| {
-        let now = curves.iter().position(|curve| *curve == path.curve).unwrap_or(0);
+        let now = curves
+            .iter()
+            .position(|curve| *curve == path.curve)
+            .unwrap_or(0);
         if let Some(picked) = theme::segmented(ui, "path curve", now, &shown) {
             path.curve = curves[picked];
         }
     });
-    row_hint(ui, "closed", "The last point leads back to the first.", |ui| {
-        theme::switch(ui, &mut path.closed);
+    row_hint(
+        ui,
+        "closed",
+        "The last point leads back to the first.",
+        |ui| {
+            theme::switch(ui, &mut path.closed);
+        },
+    );
+    row_hint(ui, "colour", "Only the editor draws it.", |ui| {
+        color_opaque(ui, &mut path.color)
     });
-    row_hint(ui, "colour", "Only the editor draws it.", |ui| color_opaque(ui, &mut path.color));
     row(ui, "length", |ui| {
         let length = mge_runtime::spline::Path::new(path.clone()).length();
         readout(ui, format!("{length:.1} m"));
@@ -1724,9 +2036,12 @@ fn path_ui(ui: &mut egui::Ui, path: &mut mge_format::PathDef, catalog: &Catalog)
                 ui.horizontal(|ui| {
                     let gap = ui.spacing().item_spacing.x;
                     let width = (ui.available_width() - theme::CONTROL - gap).max(48.0);
-                    ui.allocate_ui(egui::vec2(width, theme::CONTROL), |ui| vec3(ui, point, 0.05));
+                    ui.allocate_ui(egui::vec2(width, theme::CONTROL), |ui| {
+                        vec3(ui, point, 0.05)
+                    });
                     ui.add_enabled_ui(!few, |ui| {
-                        if theme::icon_button(ui, theme::icon::TRASH, "Remove this point").clicked() {
+                        if theme::icon_button(ui, theme::icon::TRASH, "Remove this point").clicked()
+                        {
                             removed = Some(index);
                         }
                     });
@@ -1743,7 +2058,11 @@ fn path_ui(ui: &mut egui::Ui, path: &mut mge_format::PathDef, catalog: &Catalog)
                 let point = crate::path_edit::next_point(path);
                 path.insert(path.points.len(), point);
             }
-            let text = if catalog.editing_path { "Done" } else { "Edit points" };
+            let text = if catalog.editing_path {
+                "Done"
+            } else {
+                "Edit points"
+            };
             let button = theme::primary_button(ui, theme::icon::PENCIL_SIMPLE, text)
                 .on_hover_text("Move, add and remove the points in the viewport (P)");
             if button.clicked() {
@@ -1753,49 +2072,89 @@ fn path_ui(ui: &mut egui::Ui, path: &mut mge_format::PathDef, catalog: &Catalog)
     });
 }
 
-fn path_follower_ui(ui: &mut egui::Ui, follower: &mut mge_format::PathFollowerDef, catalog: &Catalog) {
+fn path_follower_ui(
+    ui: &mut egui::Ui,
+    follower: &mut mge_format::PathFollowerDef,
+    catalog: &Catalog,
+) {
     use mge_format::{PathAlign, PathEnd};
 
     row(ui, "path", |ui| {
         fields::entity_field_among(ui, &mut follower.path, &catalog.paths, catalog);
     });
-    row_hint(ui, "speed", "Metres a second, negative runs backwards.", |ui| {
-        fill(ui, DragValue::new(&mut follower.speed).speed(0.05));
-    });
-    row_hint(ui, "start", "Where on the path it begins, from its start to its end.", |ui| {
-        ui.add(theme::Slider::new(&mut follower.start, 0.0..=1.0));
-    });
+    row_hint(
+        ui,
+        "speed",
+        "Metres a second, negative runs backwards.",
+        |ui| {
+            fill(ui, DragValue::new(&mut follower.speed).speed(0.05));
+        },
+    );
+    row_hint(
+        ui,
+        "start",
+        "Where on the path it begins, from its start to its end.",
+        |ui| {
+            ui.add(theme::Slider::new(&mut follower.start, 0.0..=1.0));
+        },
+    );
     let ends = [
         ("stop", PathEnd::Stop),
         ("loop", PathEnd::Loop),
         ("ping pong", PathEnd::PingPong),
         ("despawn", PathEnd::Despawn),
     ];
-    row_hint(ui, "at the end", "A closed path has no end and always goes round.", |ui| {
-        let now = ends.iter().find(|(_, end)| *end == follower.end).map_or("stop", |(name, _)| *name);
-        choice(ui, now, &mut follower.end, || ends.to_vec());
-    });
+    row_hint(
+        ui,
+        "at the end",
+        "A closed path has no end and always goes round.",
+        |ui| {
+            let now = ends
+                .iter()
+                .find(|(_, end)| *end == follower.end)
+                .map_or("stop", |(name, _)| *name);
+            choice(ui, now, &mut follower.end, || ends.to_vec());
+        },
+    );
     let aligns = [PathAlign::None, PathAlign::Yaw, PathAlign::Full];
     let shown = [
         (theme::icon::PROHIBIT, "None: it keeps its rotation"),
-        (theme::icon::COMPASS, "Yaw: it turns the way it goes and stays upright"),
-        (theme::icon::ARROW_BEND_UP_RIGHT, "Full: it also tilts with the path"),
+        (
+            theme::icon::COMPASS,
+            "Yaw: it turns the way it goes and stays upright",
+        ),
+        (
+            theme::icon::ARROW_BEND_UP_RIGHT,
+            "Full: it also tilts with the path",
+        ),
     ];
     row(ui, "align", |ui| {
-        let now = aligns.iter().position(|align| *align == follower.align).unwrap_or(1);
+        let now = aligns
+            .iter()
+            .position(|align| *align == follower.align)
+            .unwrap_or(1);
         if let Some(picked) = theme::segmented(ui, "path align", now, &shown) {
             follower.align = aligns[picked];
         }
     });
-    row_hint(ui, "offset", "Beside the path: x to the right, y up, z ahead.", |ui| {
-        vec3(ui, &mut follower.offset, 0.05);
-    });
+    row_hint(
+        ui,
+        "offset",
+        "Beside the path: x to the right, y up, z ahead.",
+        |ui| {
+            vec3(ui, &mut follower.offset, 0.05);
+        },
+    );
     row_hint(ui, "autoplay", "Moves as soon as it is there.", |ui| {
         theme::switch(ui, &mut follower.autoplay);
     });
 }
 
-fn follow_camera_ui(ui: &mut egui::Ui, camera: &mut mge_format::FollowCameraDef, catalog: &Catalog) {
+fn follow_camera_ui(
+    ui: &mut egui::Ui,
+    camera: &mut mge_format::FollowCameraDef,
+    catalog: &Catalog,
+) {
     use mge_format::FollowMode;
 
     if !catalog.camera {
@@ -1803,7 +2162,9 @@ fn follow_camera_ui(ui: &mut egui::Ui, camera: &mut mge_format::FollowCameraDef,
             ui.colored_label(theme::WARN, "needs a camera on this entity");
         });
     }
-    row(ui, "target", |ui| fields::entity_field(ui, &mut camera.target, catalog));
+    row(ui, "target", |ui| {
+        fields::entity_field(ui, &mut camera.target, catalog)
+    });
     let modes = [
         FollowMode::Orbit,
         FollowMode::TopDown,
@@ -1815,11 +2176,17 @@ fn follow_camera_ui(ui: &mut egui::Ui, camera: &mut mge_format::FollowCameraDef,
         (theme::icon::ARROWS_CLOCKWISE, "Orbit: the player turns it"),
         (theme::icon::ARROW_DOWN, "Top down: from above, only zooms"),
         (theme::icon::LOCK, "Fixed: always from the same angle"),
-        (theme::icon::EYE, "First person: from the eyes of the target"),
+        (
+            theme::icon::EYE,
+            "First person: from the eyes of the target",
+        ),
         (theme::icon::USER, "Shoulder: close behind and to the side"),
     ];
     row(ui, "mode", |ui| {
-        let now = modes.iter().position(|mode| *mode == camera.mode).unwrap_or(0);
+        let now = modes
+            .iter()
+            .position(|mode| *mode == camera.mode)
+            .unwrap_or(0);
         if let Some(picked) = theme::segmented(ui, "follow mode", now, &shown) {
             // the angle a mode starts with, unless it was set by hand
             if camera.pitch == mge_format::FollowCameraDef::pitch_of(camera.mode) {
@@ -1829,33 +2196,63 @@ fn follow_camera_ui(ui: &mut egui::Ui, camera: &mut mge_format::FollowCameraDef,
         }
     });
     if camera.mode != FollowMode::FirstPerson {
-        row(ui, "distance", |ui| drag(ui, &mut camera.distance, 0.05, 0.1));
-    }
-    if camera.mode == FollowMode::Shoulder {
-        row_hint(ui, "side", "Metres to the right, less than zero is the left shoulder.", |ui| {
-            fill(ui, DragValue::new(&mut camera.side).speed(0.01));
+        row(ui, "distance", |ui| {
+            drag(ui, &mut camera.distance, 0.05, 0.1)
         });
     }
-    row_hint(ui, "height", "How far above the target's origin it looks.", |ui| {
-        drag(ui, &mut camera.height, 0.01, 0.0);
-    });
+    if camera.mode == FollowMode::Shoulder {
+        row_hint(
+            ui,
+            "side",
+            "Metres to the right, less than zero is the left shoulder.",
+            |ui| {
+                fill(ui, DragValue::new(&mut camera.side).speed(0.01));
+            },
+        );
+    }
+    row_hint(
+        ui,
+        "height",
+        "How far above the target's origin it looks.",
+        |ui| {
+            drag(ui, &mut camera.height, 0.01, 0.0);
+        },
+    );
     let degrees = |ui: &mut egui::Ui, value: &mut f32, range| {
-        ui.add(theme::Slider::new(value, range).suffix("°").fixed_decimals(0));
+        ui.add(
+            theme::Slider::new(value, range)
+                .suffix("°")
+                .fixed_decimals(0),
+        );
     };
     row_hint(ui, "pitch", "Looking down is positive.", |ui| {
         degrees(ui, &mut camera.pitch, -89.0..=89.0);
     });
     row(ui, "yaw", |ui| degrees(ui, &mut camera.yaw, -180.0..=180.0));
     if camera.mode.turns() {
-        row(ui, "min pitch", |ui| degrees(ui, &mut camera.min_pitch, -89.0..=89.0));
-        row(ui, "max pitch", |ui| degrees(ui, &mut camera.max_pitch, -89.0..=89.0));
+        row(ui, "min pitch", |ui| {
+            degrees(ui, &mut camera.min_pitch, -89.0..=89.0)
+        });
+        row(ui, "max pitch", |ui| {
+            degrees(ui, &mut camera.max_pitch, -89.0..=89.0)
+        });
     }
-    row_hint(ui, "smoothing", "Seconds it lags behind the target.", |ui| {
-        drag(ui, &mut camera.smoothing, 0.005, 0.0);
-    });
-    row_hint(ui, "collide", "Comes closer instead of looking through a wall.", |ui| {
-        theme::switch(ui, &mut camera.collide);
-    });
+    row_hint(
+        ui,
+        "smoothing",
+        "Seconds it lags behind the target.",
+        |ui| {
+            drag(ui, &mut camera.smoothing, 0.005, 0.0);
+        },
+    );
+    row_hint(
+        ui,
+        "collide",
+        "Comes closer instead of looking through a wall.",
+        |ui| {
+            theme::switch(ui, &mut camera.collide);
+        },
+    );
 }
 
 fn particle_emitter_ui(
@@ -1869,9 +2266,14 @@ fn particle_emitter_ui(
     row_hint(ui, "autoplay", "Starts with the map.", |ui| {
         theme::switch(ui, &mut emitter.autoplay);
     });
-    row_hint(ui, "scale", "Sizes, speeds and the shape grow with it.", |ui| {
-        drag(ui, &mut emitter.scale, 0.01, 0.01);
-    });
+    row_hint(
+        ui,
+        "scale",
+        "Sizes, speeds and the shape grow with it.",
+        |ui| {
+            drag(ui, &mut emitter.scale, 0.01, 0.01);
+        },
+    );
     row(ui, "", |ui| {
         let button = ui.add_enabled(emitter.effect.is_some(), egui::Button::new("Edit effect"));
         if button.clicked()
@@ -1907,9 +2309,14 @@ fn audio_source_ui(ui: &mut egui::Ui, source: &mut mge_format::AudioSourceDef, c
         },
     );
     if source.spatial {
-        row_hint(ui, "full volume", "Full volume up to this distance.", |ui| {
-            drag(ui, &mut source.reference_distance, 0.05, 0.01);
-        });
+        row_hint(
+            ui,
+            "full volume",
+            "Full volume up to this distance.",
+            |ui| {
+                drag(ui, &mut source.reference_distance, 0.05, 0.01);
+            },
+        );
         row_hint(ui, "silent", "Silent from this distance on.", |ui| {
             drag(ui, &mut source.max_distance, 0.1, 0.01);
         });
@@ -1962,9 +2369,14 @@ pub(super) fn new_tilemap(tileset: &str) -> TilemapLayerDef {
 }
 
 fn sprite_ui(ui: &mut egui::Ui, sprite: &mut SpriteDef, catalog: &Catalog) {
-    row_hint(ui, "sheet", "A sheet gives the sprite frames and animations.", |ui| {
-        pick(ui, "sprite sheet", &mut sprite.sheet, &catalog.sheets);
-    });
+    row_hint(
+        ui,
+        "sheet",
+        "A sheet gives the sprite frames and animations.",
+        |ui| {
+            pick(ui, "sprite sheet", &mut sprite.sheet, &catalog.sheets);
+        },
+    );
     match &sprite.sheet {
         None => row(ui, "image", |ui| {
             pick_required(ui, "sprite image", &mut sprite.image, &catalog.images);
@@ -1973,7 +2385,12 @@ fn sprite_ui(ui: &mut egui::Ui, sprite: &mut SpriteDef, catalog: &Catalog) {
             let def = catalog.sheet(sheet);
             row(ui, "frame", |ui| {
                 let names = def.into_iter().flat_map(|def| &def.frames);
-                names_choice(ui, "sprite frame", &mut sprite.frame, names.map(|frame| frame.name.as_str()));
+                names_choice(
+                    ui,
+                    "sprite frame",
+                    &mut sprite.frame,
+                    names.map(|frame| frame.name.as_str()),
+                );
             });
             row(ui, "", |ui| {
                 if ui.button("Edit sheet").clicked() {
@@ -1999,7 +2416,8 @@ fn sprite_ui(ui: &mut egui::Ui, sprite: &mut SpriteDef, catalog: &Catalog) {
         theme::labeled_switch(ui, &mut sprite.flip_x, "X");
         theme::labeled_switch(ui, &mut sprite.flip_y, "Y");
     });
-    let hint = "Where the sprite is held, 0 to 1 from the bottom left. Off uses the pivot of the frame.";
+    let hint =
+        "Where the sprite is held, 0 to 1 from the bottom left. Off uses the pivot of the frame.";
     row_hint(ui, "anchor", hint, |ui| {
         let mut custom = sprite.anchor.is_some();
         if theme::switch(ui, &mut custom).changed() {
@@ -2011,7 +2429,11 @@ fn sprite_ui(ui: &mut egui::Ui, sprite: &mut SpriteDef, catalog: &Catalog) {
                 *anchor = anchor.clamp(Vec2::ZERO, Vec2::ONE);
             }
             None => {
-                ui.weak(if sprite.sheet.is_some() { "Pivot of the frame" } else { "Center" });
+                ui.weak(if sprite.sheet.is_some() {
+                    "Pivot of the frame"
+                } else {
+                    "Center"
+                });
             }
         }
     });
@@ -2019,22 +2441,31 @@ fn sprite_ui(ui: &mut egui::Ui, sprite: &mut SpriteDef, catalog: &Catalog) {
         return;
     }
     use mge_format::SpriteDraw;
-    row_hint(ui, "fill", "How the frame fills a size other than its own.", |ui| {
-        use theme::icon;
-        let draws = [
-            (icon::ARROWS_OUT, "Stretched"),
-            (icon::FRAME_CORNERS, "Sliced, the borders keep their size"),
-            (icon::GRID_FOUR, "Tiled"),
-        ];
-        let current = match sprite.draw {
-            SpriteDraw::Normal => 0,
-            SpriteDraw::Sliced => 1,
-            SpriteDraw::Tiled { .. } => 2,
-        };
-        if let Some(picked) = theme::segmented(ui, "sprite draw", current, &draws) {
-            sprite.draw = [SpriteDraw::Normal, SpriteDraw::Sliced, SpriteDraw::Tiled { x: true, y: true }][picked];
-        }
-    });
+    row_hint(
+        ui,
+        "fill",
+        "How the frame fills a size other than its own.",
+        |ui| {
+            use theme::icon;
+            let draws = [
+                (icon::ARROWS_OUT, "Stretched"),
+                (icon::FRAME_CORNERS, "Sliced, the borders keep their size"),
+                (icon::GRID_FOUR, "Tiled"),
+            ];
+            let current = match sprite.draw {
+                SpriteDraw::Normal => 0,
+                SpriteDraw::Sliced => 1,
+                SpriteDraw::Tiled { .. } => 2,
+            };
+            if let Some(picked) = theme::segmented(ui, "sprite draw", current, &draws) {
+                sprite.draw = [
+                    SpriteDraw::Normal,
+                    SpriteDraw::Sliced,
+                    SpriteDraw::Tiled { x: true, y: true },
+                ][picked];
+            }
+        },
+    );
     if let SpriteDraw::Tiled { x, y } = &mut sprite.draw {
         row(ui, "repeat", |ui| {
             theme::labeled_switch(ui, x, "X");
@@ -2062,9 +2493,14 @@ fn sprite_animator_ui(
         theme::switch(ui, &mut animator.autoplay);
     });
     row(ui, "speed", |ui| drag(ui, &mut animator.speed, 0.01, 0.0));
-    row_hint(ui, "random start", "Starts somewhere in the animation so a crowd does not move as one.", |ui| {
-        theme::switch(ui, &mut animator.random_start);
-    });
+    row_hint(
+        ui,
+        "random start",
+        "Starts somewhere in the animation so a crowd does not move as one.",
+        |ui| {
+            theme::switch(ui, &mut animator.random_start);
+        },
+    );
 }
 
 /// Dropdown over names, one that is gone stays shown.
@@ -2074,19 +2510,26 @@ fn names_choice<'n>(
     value: &mut String,
     names: impl Iterator<Item = &'n str>,
 ) {
-    let text = if value.is_empty() { "none" } else { value.as_str() }.to_owned();
-    egui::ComboBox::from_id_salt(salt).selected_text(text).show_ui(ui, |ui| {
-        let mut any = false;
-        for name in names {
-            any = true;
-            if ui.selectable_label(value == name, name).clicked() {
-                *value = name.to_owned();
+    let text = if value.is_empty() {
+        "none"
+    } else {
+        value.as_str()
+    }
+    .to_owned();
+    egui::ComboBox::from_id_salt(salt)
+        .selected_text(text)
+        .show_ui(ui, |ui| {
+            let mut any = false;
+            for name in names {
+                any = true;
+                if ui.selectable_label(value == name, name).clicked() {
+                    *value = name.to_owned();
+                }
             }
-        }
-        if !any {
-            ui.weak("The sheet has none");
-        }
-    });
+            if !any {
+                ui.weak("The sheet has none");
+            }
+        });
 }
 
 fn tilemap_ui(ui: &mut egui::Ui, layer: &mut TilemapLayerDef, catalog: &Catalog) {
@@ -2374,8 +2817,7 @@ fn property_value(ui: &mut egui::Ui, value: &mut PropertyValue, catalog: &Catalo
                     ui.push_id(index, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             property_value(ui, item, catalog);
-                            if theme::icon_button(ui, theme::icon::TRASH, "Remove item").clicked()
-                            {
+                            if theme::icon_button(ui, theme::icon::TRASH, "Remove item").clicked() {
                                 remove = Some(index);
                             }
                         });
@@ -2488,9 +2930,14 @@ fn trigger_ui(ui: &mut egui::Ui, trigger: &mut TriggerDef, catalog: &Catalog) {
             let width = ui.available_width();
             theme::text_field(ui, &mut trigger.name, "", width);
         });
-        row_hint(ui, "once", "Stops reporting after the first entity entered.", |ui| {
-            theme::switch(ui, &mut trigger.once);
-        });
+        row_hint(
+            ui,
+            "once",
+            "Stops reporting after the first entity entered.",
+            |ui| {
+                theme::switch(ui, &mut trigger.once);
+            },
+        );
     });
     let title = format!("Only tags ({})", trigger.tags.len());
     let mut add = false;
@@ -2567,15 +3014,20 @@ fn interactable_ui(ui: &mut egui::Ui, interactable: &mut InteractableDef, catalo
                 ui.add_sized(ui.available_size(), drag);
             },
         );
-        row_hint(ui, "highlight", "Glow while the pointer is over it.", |ui| {
-            let mut on = interactable.highlight.is_some();
-            if theme::switch(ui, &mut on).changed() {
-                interactable.highlight = on.then(|| Rgba::rgb(0.25, 0.25, 0.25));
-            }
-            if let Some(tint) = &mut interactable.highlight {
-                color_opaque(ui, tint);
-            }
-        });
+        row_hint(
+            ui,
+            "highlight",
+            "Glow while the pointer is over it.",
+            |ui| {
+                let mut on = interactable.highlight.is_some();
+                if theme::switch(ui, &mut on).changed() {
+                    interactable.highlight = on.then(|| Rgba::rgb(0.25, 0.25, 0.25));
+                }
+                if let Some(tint) = &mut interactable.highlight {
+                    color_opaque(ui, tint);
+                }
+            },
+        );
         row(ui, "cursor", |ui| {
             let current = match interactable.cursor {
                 InteractCursor::Default => "default",
@@ -3203,7 +3655,10 @@ pub(super) fn row_hint(
         spacing.slider_width = (width - spacing.interact_size.x - spacing.item_spacing.x).max(24.0);
         content(&mut child);
         let used = child.min_rect().height().max(height);
-        ui.allocate_rect(egui::Rect::from_min_size(origin, egui::vec2(width, used)), egui::Sense::hover());
+        ui.allocate_rect(
+            egui::Rect::from_min_size(origin, egui::vec2(width, used)),
+            egui::Sense::hover(),
+        );
     };
     if width < STACK_BELOW {
         labelled(ui, text.small());
@@ -3257,12 +3712,16 @@ fn fields<const N: usize>(
     let width = ((ui.available_width() - GAP * (N as f32 - 1.0)) / N as f32).max(16.0);
     let size = egui::vec2(width, ui.spacing().interact_size.y);
     let origin = ui.available_rect_before_wrap().min;
-    let row = egui::Rect::from_min_size(origin, egui::vec2(width * N as f32 + GAP * (N as f32 - 1.0), size.y));
+    let row = egui::Rect::from_min_size(
+        origin,
+        egui::vec2(width * N as f32 + GAP * (N as f32 - 1.0), size.y),
+    );
     ui.allocate_rect(row, egui::Sense::hover());
     for index in 0..N {
         // each field keeps to its share: a long number does not push the next
         // one, and with it the row, past the edge of the panel
-        let cell = egui::Rect::from_min_size(origin + egui::vec2(index as f32 * (width + GAP), 0.0), size);
+        let cell =
+            egui::Rect::from_min_size(origin + egui::vec2(index as f32 * (width + GAP), 0.0), size);
         let mut child = ui.new_child(egui::UiBuilder::new().id_salt(index).max_rect(cell));
         child.set_clip_rect(cell.intersect(ui.clip_rect()));
         let rect = field(&mut child, index, size).rect;

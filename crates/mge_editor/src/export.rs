@@ -13,8 +13,9 @@ use std::{
 
 use bevy::prelude::*;
 use mge_format::{
-    AnimClipDef, AnimatorDef, AssetRef, BehaviorDef, ColliderAssetDef, ComponentDef, Document, ImportDef, LodAssetDef,
-    LodMeshesDef, MapDef, MaterialDef, PrefabDef, References, RigDef, TerrainTile, WorldDef,
+    AnimClipDef, AnimatorDef, AssetRef, BehaviorDef, ColliderAssetDef, ComponentDef, Document,
+    ImportDef, LodAssetDef, LodMeshesDef, MapDef, MaterialDef, PrefabDef, References, RigDef,
+    TerrainTile, WorldDef,
 };
 use mge_runtime::texture::{
     TEXTURE_EXTENSION, TextureCoding, level_sizes, texture_levels, write_texture,
@@ -225,11 +226,7 @@ impl Exporter<'_> {
     }
 
     /// A document as it is open, else as it is on disk. Notes it as missing when it is neither.
-    fn stored<D: Document + Clone>(
-        &mut self,
-        open: Option<&D>,
-        path: &AssetRef,
-    ) -> Option<D> {
+    fn stored<D: Document + Clone>(&mut self, open: Option<&D>, path: &AssetRef) -> Option<D> {
         let def = match open {
             Some(def) => Some(def.clone()),
             None => fs::read(self.root.join(path.as_str()))
@@ -321,7 +318,9 @@ impl Exporter<'_> {
             let stem = stem.to_string_lossy().replace('\\', "/");
             for baked in &self.baked {
                 // `textures/rock.png` becomes `textures/rock.srgb.mgetex`
-                let rest = baked.strip_prefix(stem.as_str()).and_then(|rest| rest.strip_prefix('.'));
+                let rest = baked
+                    .strip_prefix(stem.as_str())
+                    .and_then(|rest| rest.strip_prefix('.'));
                 if rest.is_some_and(|rest| rest.split('.').count() == 2) {
                     out.insert(AssetRef::new(baked), import.clone());
                 }
@@ -348,8 +347,10 @@ impl Exporter<'_> {
     /// Writes a model with its pictures as textures of blocks beside it.
     /// False when it has none that can be packed, it is copied as it is then.
     fn model(&mut self, source: &Path, file: &Path) -> Result<bool> {
-        let (Some(name), Some(folder)) = (file.file_name().and_then(|name| name.to_str()), file.parent())
-        else {
+        let (Some(name), Some(folder)) = (
+            file.file_name().and_then(|name| name.to_str()),
+            file.parent(),
+        ) else {
             return Ok(false);
         };
         let bake = |bytes: &[u8], used: Use| {
@@ -647,10 +648,13 @@ impl Snapshot {
                 .components
                 .iter()
                 .any(|component| matches!(component, ComponentDef::Animator(_)));
-            let model = entity.components.iter().find_map(|component| match component {
-                ComponentDef::Model(model) => Some(&model.source),
-                _ => None,
-            });
+            let model = entity
+                .components
+                .iter()
+                .find_map(|component| match component {
+                    ComponentDef::Model(model) => Some(&model.source),
+                    _ => None,
+                });
             if let (true, Some(model)) = (animated, model) {
                 rigged.insert(RigDef::path_for(model));
             }
@@ -796,8 +800,7 @@ impl Snapshot {
             let dir = file.rsplit_once('/').map_or("", |(dir, _)| dir);
             for uri in gltf_uris(&text) {
                 // one that leaves the project is reported missing as it is
-                let path = (project::beside(dir, &uri))
-                    .unwrap_or_else(|| format!("{dir}/{uri}"));
+                let path = (project::beside(dir, &uri)).unwrap_or_else(|| format!("{dir}/{uri}"));
                 files.insert(path);
             }
         }
@@ -824,11 +827,15 @@ impl Running {
     fn start(project: &Project, folder: PathBuf) -> Self {
         let snapshot = Snapshot::of(project);
         let target = folder.clone();
-        let job = Job::pooled("Exporting", crate::jobs::Priority::Background, move |context| {
-            snapshot
-                .run(&target, context.progress())
-                .map_err(|error| error.to_string())
-        });
+        let job = Job::pooled(
+            "Exporting",
+            crate::jobs::Priority::Background,
+            move |context| {
+                snapshot
+                    .run(&target, context.progress())
+                    .map_err(|error| error.to_string())
+            },
+        );
         Self { job, folder }
     }
 
@@ -918,14 +925,17 @@ pub fn write_mod(
         }
         fs::remove_dir_all(folder).map_err(failed)?;
     }
-    snapshot.run(folder, progress).map_err(|error| error.to_string())?;
+    snapshot
+        .run(folder, progress)
+        .map_err(|error| error.to_string())?;
     let mut kept = Vec::new();
     let mut dropped = 0;
     for entry in crate::zip::folder(folder, "").map_err(failed)? {
         let same = base.is_some_and(|base| {
             let theirs = base.join(&entry.name);
-            fs::metadata(&theirs).is_ok_and(|meta| meta.len() == fs::metadata(&entry.file).map_or(u64::MAX, |own| own.len()))
-                && fs::read(&theirs).ok() == fs::read(&entry.file).ok()
+            fs::metadata(&theirs).is_ok_and(|meta| {
+                meta.len() == fs::metadata(&entry.file).map_or(u64::MAX, |own| own.len())
+            }) && fs::read(&theirs).ok() == fs::read(&entry.file).ok()
         });
         if same {
             fs::remove_file(&entry.file).map_err(failed)?;
@@ -1045,7 +1055,13 @@ mod tests {
         let other = base.join("other");
         fs::create_dir_all(&other).unwrap();
         fs::write(other.join("keep.txt"), b"mine").unwrap();
-        let refused = write_mod(Snapshot::of(&project), &other, None, &info, &Progress::default());
+        let refused = write_mod(
+            Snapshot::of(&project),
+            &other,
+            None,
+            &info,
+            &Progress::default(),
+        );
         assert!(refused.is_err());
         assert!(other.join("keep.txt").is_file() && !other.join(MOD_FILE).exists());
         let _ = fs::remove_dir_all(&base);
@@ -1109,7 +1125,11 @@ mod tests {
         let (root, target) = (base.join("project"), base.join("out"));
         let mut project = Project::open(&root).unwrap();
         fs::create_dir_all(root.join("assets/textures")).unwrap();
-        fs::write(root.join("assets/textures/spark.png"), b"not really a picture").unwrap();
+        fs::write(
+            root.join("assets/textures/spark.png"),
+            b"not really a picture",
+        )
+        .unwrap();
         let emitter = EmitterDef {
             texture: Some(AssetRef::new("assets/textures/spark.png")),
             ..Default::default()
@@ -1224,7 +1244,11 @@ mod tests {
         };
         fs::create_dir_all(root.join("ui")).unwrap();
         fs::write(root.join("ui/hud.ui.ron"), hud.to_ron().unwrap()).unwrap();
-        fs::write(root.join("ui/row.ui.ron"), UiDef::default().to_ron().unwrap()).unwrap();
+        fs::write(
+            root.join("ui/row.ui.ron"),
+            UiDef::default().to_ron().unwrap(),
+        )
+        .unwrap();
         project.world.documents.push(NamedRef {
             name: "hud".into(),
             path: "ui/hud.ui.ron".into(),
@@ -1287,7 +1311,9 @@ mod tests {
         let (root, target) = (base.join("project"), base.join("out"));
         let mut project = Project::open(&root).unwrap();
         let mut hud = UiDef::default();
-        hud.preview.values.insert("money".into(), PropertyValue::Float(5.0));
+        hud.preview
+            .values
+            .insert("money".into(), PropertyValue::Float(5.0));
         fs::create_dir_all(root.join("ui")).unwrap();
         fs::write(root.join("ui/hud.ui.ron"), hud.to_ron().unwrap()).unwrap();
         project.world.documents.push(NamedRef {
@@ -1314,9 +1340,21 @@ mod tests {
         // one clip is only on disk, the other is open and was changed
         let mut walk = AnimClipDef::new(1.0);
         walk.model = Some(AssetRef::new("assets/hero.glb"));
-        fs::write(root.join("assets/anims/walk.anim.ron"), walk.to_ron().unwrap()).unwrap();
-        fs::write(root.join("assets/anims/idle.anim.ron"), walk.to_ron().unwrap()).unwrap();
-        fs::write(root.join("assets/anims/unused.anim.ron"), walk.to_ron().unwrap()).unwrap();
+        fs::write(
+            root.join("assets/anims/walk.anim.ron"),
+            walk.to_ron().unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("assets/anims/idle.anim.ron"),
+            walk.to_ron().unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("assets/anims/unused.anim.ron"),
+            walk.to_ron().unwrap(),
+        )
+        .unwrap();
         let idle = AssetRef::new("assets/anims/idle.anim.ron");
         let index = editor.project.clip(&idle).unwrap();
         editor.project.clips[index].def.duration = 3.0;
@@ -1328,7 +1366,11 @@ mod tests {
         // a clip of a model with a body keeps saying whose it is, to play on other bodies
         let mut run = AnimClipDef::new(2.0);
         run.model = Some(AssetRef::new("assets/walker.gltf"));
-        fs::write(root.join("assets/anims/run.anim.ron"), run.to_ron().unwrap()).unwrap();
+        fs::write(
+            root.join("assets/anims/run.anim.ron"),
+            run.to_ron().unwrap(),
+        )
+        .unwrap();
         let walker = r#"{"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
             "nodes": [{"name": "Hips", "children": [1]}, {"name": "Spine"}]}"#;
         fs::write(root.join("assets/walker.gltf"), walker).unwrap();
@@ -1357,7 +1399,11 @@ mod tests {
         fs::write(root.join("assets/hero.glb"), b"glb").unwrap();
         fs::write(root.join("assets/crate.glb"), b"glb").unwrap();
         fs::write(root.join("assets/crate.rig.ron"), rig.to_ron().unwrap()).unwrap();
-        editor.add_entity("hero", None, vec![model("assets/hero.glb"), component.clone()]);
+        editor.add_entity(
+            "hero",
+            None,
+            vec![model("assets/hero.glb"), component.clone()],
+        );
         editor.add_entity("crate", None, vec![model("assets/crate.glb")]);
         editor.add_entity("ghost", None, vec![model("assets/ghost.glb"), component]);
 
@@ -1375,7 +1421,10 @@ mod tests {
 
         let read = |file: &str| fs::read(target.join(file)).unwrap();
         let exported = AnimatorDef::from_bytes(&read("assets/anims/hero.animator.bin")).unwrap();
-        assert_eq!(exported.clips[0].path.as_str(), "assets/anims/walk.anim.bin");
+        assert_eq!(
+            exported.clips[0].path.as_str(),
+            "assets/anims/walk.anim.bin"
+        );
         let walk = AnimClipDef::from_bytes(&read("assets/anims/walk.anim.bin")).unwrap();
         assert_eq!((walk.duration, walk.model), (1.0, None));
         let idle = AnimClipDef::from_bytes(&read("assets/anims/idle.anim.bin")).unwrap();
@@ -1555,7 +1604,11 @@ mod tests {
         let world = WorldDef::from_bytes(&fs::read(world.path()).unwrap()).unwrap();
         let rock = &world.imports[&AssetRef::new("textures/rock.srgb.mgetex")];
         assert_eq!(rock.filter, mge_format::TextureFilter::Nearest);
-        assert!(world.imports.contains_key(&AssetRef::new("textures/rock.normal.mgetex")));
+        assert!(
+            world
+                .imports
+                .contains_key(&AssetRef::new("textures/rock.normal.mgetex"))
+        );
         assert!(world.imports.values().all(|import| import.source.is_none()));
 
         // without compression the pixels are stored as they are

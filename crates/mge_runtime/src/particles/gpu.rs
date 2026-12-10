@@ -459,7 +459,11 @@ mod tests {
         assert_eq!(run.alive(), 100, "never more than the limit");
         assert_eq!(run.head, 20);
         run_step(&mut run, &def, 0, 1.15);
-        assert_eq!(run.alive(), 60, "the overwritten died with the first births");
+        assert_eq!(
+            run.alive(),
+            60,
+            "the overwritten died with the first births"
+        );
         run_step(&mut run, &def, 0, 1.25);
         assert_eq!(run.alive(), 0);
     }

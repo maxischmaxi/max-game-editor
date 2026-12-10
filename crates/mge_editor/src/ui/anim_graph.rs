@@ -67,10 +67,8 @@ pub fn graph(ui: &mut egui::Ui, editor: &mut Editor) {
     {
         let mut middle = middle;
         if !path.is_empty() {
-            let strip = Rect::from_min_max(
-                middle.min,
-                egui::pos2(middle.max.x, middle.min.y + CRUMBS),
-            );
+            let strip =
+                Rect::from_min_max(middle.min, egui::pos2(middle.max.x, middle.min.y + CRUMBS));
             middle.min.y += CRUMBS + 4.0;
             let mut top = column(ui, strip, "graph crumbs");
             crumbs(&mut top, editor, layer, &path);
@@ -889,7 +887,10 @@ fn state_props(
                 children.remove(at);
             }
             // without clips the new child would point at none
-            if ui.add_enabled(!def.clips.is_empty(), egui::Button::new("Add clip")).clicked() {
+            if ui
+                .add_enabled(!def.clips.is_empty(), egui::Button::new("Add clip"))
+                .clicked()
+            {
                 let value = children.last().map_or(0.0, |child| child.0 + 1.0);
                 children.push((value, MotionDef::Clip(0)));
             }
@@ -911,14 +912,18 @@ fn state_props(
             if let Some(at) = gone {
                 children.remove(at);
             }
-            if ui.add_enabled(!def.clips.is_empty(), egui::Button::new("Add clip")).clicked() {
+            if ui
+                .add_enabled(!def.clips.is_empty(), egui::Button::new("Add clip"))
+                .clicked()
+            {
                 children.push((Vec2::ZERO, MotionDef::Clip(0)));
             }
         }
     }
 
     // states are found by name, two of one name could not both be reached
-    let taken = (level.states.iter().enumerate()).any(|(at, other)| at != index && other.name == state.name);
+    let taken = (level.states.iter().enumerate())
+        .any(|(at, other)| at != index && other.name == state.name);
     if state != level.states[index] && !state.name.is_empty() && !taken {
         editor.edit_level(true, |level| level.states[index] = state);
     }
@@ -1026,7 +1031,10 @@ fn transition_props(
                         }
                         for (index, state) in inner.states.iter().enumerate() {
                             let index = index as u32;
-                            if ui.selectable_label(at == Some(index), &state.name).clicked() {
+                            if ui
+                                .selectable_label(at == Some(index), &state.name)
+                                .clicked()
+                            {
                                 transition.into = vec![index];
                             }
                         }
@@ -1204,7 +1212,8 @@ fn layer_props(ui: &mut egui::Ui, editor: &mut Editor, original: &LayerDef, def:
             return;
         }
     }
-    let taken = (def.layers.iter().enumerate()).any(|(at, other)| at != index && other.name == layer.name);
+    let taken =
+        (def.layers.iter().enumerate()).any(|(at, other)| at != index && other.name == layer.name);
     if layer != *original && !layer.name.is_empty() && !taken {
         editor.edit_layer(true, |target| *target = layer);
     }

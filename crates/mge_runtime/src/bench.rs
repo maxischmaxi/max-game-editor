@@ -4,10 +4,10 @@
 //! measures one set of toggles and appends one json line, compare runs with
 //! different toggles to see what each part costs.
 
+use bevy::platform::time::Instant;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::PathBuf;
-use bevy::platform::time::Instant;
 
 use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::diagnostic::{DiagnosticsStore, EntityCountDiagnosticsPlugin};
@@ -16,13 +16,13 @@ use bevy::render::diagnostic::RenderDiagnosticsPlugin;
 use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
 use bevy::window::{PresentMode, PrimaryWindow};
 
-use crate::{AmbientOcclusion, AntiAliasing, DrawCalls, GraphicsPreset, GraphicsSettings};
 use crate::components::MapReady;
 use crate::lod::LodSettings;
 use crate::sky::material::SkyDome;
+use crate::sky::{SkyConfig, SkySystems, TimeOfDay};
 use crate::terrain::sync::{TerrainScatter, TerrainSurface};
 use crate::water::Sea;
-use crate::sky::{SkyConfig, SkySystems, TimeOfDay};
+use crate::{AmbientOcclusion, AntiAliasing, DrawCalls, GraphicsPreset, GraphicsSettings};
 
 /// Seconds to wait for a map before measuring without one.
 const MAP_TIMEOUT: f32 = 30.0;
@@ -94,7 +94,11 @@ pub struct BenchConfig {
 
 fn vec3(text: &str) -> Option<Vec3> {
     let mut parts = text.split(',').map(|part| part.trim().parse::<f32>());
-    let v = Vec3::new(parts.next()?.ok()?, parts.next()?.ok()?, parts.next()?.ok()?);
+    let v = Vec3::new(
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+        parts.next()?.ok()?,
+    );
     parts.next().is_none().then_some(v)
 }
 
@@ -121,18 +125,22 @@ impl BenchConfig {
                     .collect()
             })
             .unwrap_or_default();
-        let view = value("--focus").and_then(|text| vec3(text)).map(|focus| BenchView {
-            focus,
-            yaw: number("--yaw").unwrap_or(0.0).to_radians(),
-            pitch: number("--pitch").unwrap_or(-20.0).to_radians(),
-            distance: number("--distance").unwrap_or(20.0),
-        });
+        let view = value("--focus")
+            .and_then(|text| vec3(text))
+            .map(|focus| BenchView {
+                focus,
+                yaw: number("--yaw").unwrap_or(0.0).to_radians(),
+                pitch: number("--pitch").unwrap_or(-20.0).to_radians(),
+                distance: number("--distance").unwrap_or(20.0),
+            });
         Some(Self {
             out,
-            label: value("--label").cloned().unwrap_or_else(|| match toggles.is_empty() {
-                true => "baseline".into(),
-                false => toggles.join("+"),
-            }),
+            label: value("--label")
+                .cloned()
+                .unwrap_or_else(|| match toggles.is_empty() {
+                    true => "baseline".into(),
+                    false => toggles.join("+"),
+                }),
             host: host.into(),
             toggles,
             frames: number("--frames").map_or(2000, |frames| frames.max(1.0) as usize),
@@ -156,8 +164,8 @@ impl BenchConfig {
         window.name = Some("mge-bench".into());
         if let Some(size) = self.size {
             let (width, height) = (size.x as f32, size.y as f32);
-            window.resolution = bevy::window::WindowResolution::new(size.x, size.y)
-                .with_scale_factor_override(1.0);
+            window.resolution =
+                bevy::window::WindowResolution::new(size.x, size.y).with_scale_factor_override(1.0);
             window.resize_constraints = bevy::window::WindowResizeConstraints {
                 min_width: width,
                 min_height: height,
@@ -301,8 +309,9 @@ impl Plugin for BenchPlugin {
         let budget = (config.toggles.iter())
             .find_map(|toggle| toggle.strip_prefix("spawn_budget=")?.parse::<f64>().ok());
         if let Some(budget) = budget {
-            app.world_mut().resource_mut::<crate::MgeSettings>().spawn_budget =
-                Some(std::time::Duration::from_secs_f64(budget / 1000.0));
+            app.world_mut()
+                .resource_mut::<crate::MgeSettings>()
+                .spawn_budget = Some(std::time::Duration::from_secs_f64(budget / 1000.0));
         }
         // toggles like `cascades=2`, see `graphics_toggles`
         if let Some(mut settings) = app.world_mut().get_resource_mut::<GraphicsSettings>() {
@@ -363,7 +372,11 @@ fn hide(
     mut commands: Commands,
     config: Res<BenchConfig>,
     mut parts: Query<
-        (&mut Visibility, Has<TerrainSurface>, Option<&TerrainScatter>),
+        (
+            &mut Visibility,
+            Has<TerrainSurface>,
+            Option<&TerrainScatter>,
+        ),
         Or<(With<TerrainSurface>, With<TerrainScatter>, With<Sea>)>,
     >,
     cameras: Query<Entity, (With<Camera3d>, Without<DepthPrepass>)>,
@@ -489,7 +502,9 @@ fn measure(
             };
         }
         Stage::Measuring => {
-            let main = bench.began.map_or(0.0, |began| began.elapsed().as_secs_f32());
+            let main = bench
+                .began
+                .map_or(0.0, |began| began.elapsed().as_secs_f32());
             bench.frames.push(delta);
             bench.main.push(main);
             if bench.frames.len() >= config.frames {
@@ -540,7 +555,12 @@ fn percentile(sorted: &[f32], share: f32) -> f32 {
     sorted[index.min(sorted.len() - 1)]
 }
 
-fn report(config: &BenchConfig, bench: &Bench, diagnostics: &DiagnosticsStore, size: UVec2) -> String {
+fn report(
+    config: &BenchConfig,
+    bench: &Bench,
+    diagnostics: &DiagnosticsStore,
+    size: UVec2,
+) -> String {
     let ms = |seconds: f32| seconds * 1000.0;
     let mut sorted = bench.frames.clone();
     sorted.sort_by(f32::total_cmp);

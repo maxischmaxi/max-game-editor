@@ -98,7 +98,10 @@ impl SaveEntitiesExt for App {
                             let saved = stored.maps.entry(map.clone()).or_default();
                             saved.insert(id.0.to_string(), value);
                         }
-                        Err(error) => warn!("the state of entity {} in {map} is not saved: {error}", id.0),
+                        Err(error) => warn!(
+                            "the state of entity {} in {map} is not saved: {error}",
+                            id.0
+                        ),
                     }
                 }
             },

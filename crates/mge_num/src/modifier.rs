@@ -217,6 +217,9 @@ mod tests {
         assert_eq!(ron::from_str::<Modifier>(text).unwrap(), wanted);
         // what is left out is the default
         let wanted = Modifier::new("click", ModOp::Add, 0.0);
-        assert_eq!(ron::from_str::<Modifier>("(stat: \"click\")").unwrap(), wanted);
+        assert_eq!(
+            ron::from_str::<Modifier>("(stat: \"click\")").unwrap(),
+            wanted
+        );
     }
 }

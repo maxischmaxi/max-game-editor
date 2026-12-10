@@ -23,9 +23,8 @@ use super::motion::Moved;
 use super::tooltip::Tip;
 use super::values::UiInItem;
 use super::widgets::{
-    UiSheetFrame,
-    BoundColor, BoundSlider, BoundToggle, Fill, Paint, SliderParts, StateLook, StatePaint, TextTint,
-    ToggleParts, UiButton, UiGlyph,
+    BoundColor, BoundSlider, BoundToggle, Fill, Paint, SliderParts, StateLook, StatePaint,
+    TextTint, ToggleParts, UiButton, UiGlyph, UiSheetFrame,
 };
 use crate::ActiveWorld;
 use crate::assets::{MgeLoadError, MgeWorld, read_document};
@@ -95,7 +94,9 @@ impl UiFiles {
             look_files(&node.look, images, fonts);
             interfaces.extend(node.tooltip_ui.clone());
             match &node.widget {
-                UiWidgetDef::Image { sheet: Some(sheet), .. } => sheets.push(sheet.clone()),
+                UiWidgetDef::Image {
+                    sheet: Some(sheet), ..
+                } => sheets.push(sheet.clone()),
                 UiWidgetDef::Image { image, .. } => images.push(image.clone()),
                 UiWidgetDef::Bar { fill, .. } => fill_image(&Some(fill.clone()), images),
                 UiWidgetDef::Instance { ui } => interfaces.push(ui.clone()),
@@ -128,7 +129,10 @@ impl AssetLoader for MgeUiLoader {
         // a node id that comes twice makes a node its own child, the first
         // node with it stays
         if keep_first_ids(&mut def) {
-            warn!("{}: node ids that come twice, only the first is shown", ctx.path());
+            warn!(
+                "{}: node ids that come twice, only the first is shown",
+                ctx.path()
+            );
         }
         let root = world_root(ctx.path());
         let own = ctx.path().clone_owned();
@@ -594,7 +598,11 @@ pub(crate) fn spawn_node(
     let mut seen = painted;
     let mut children = true;
     // what a colour value paints, the node itself unless a widget says otherwise
-    let mut tinted = (id, paint.background.as_ref().map_or(Color::NONE, Fill::color), false);
+    let mut tinted = (
+        id,
+        paint.background.as_ref().map_or(Color::NONE, Fill::color),
+        false,
+    );
     let glide = def.motion.glide;
 
     match &def.widget {
@@ -937,9 +945,15 @@ pub(crate) fn spawn_node(
                 justify_content: JustifyContent::Center,
                 ..default()
             };
-            let hovered = style.as_ref().and_then(|style| source.state(&style.hovered, opacity));
-            let pressed = style.as_ref().and_then(|style| source.state(&style.pressed, opacity));
-            let disabled = style.as_ref().and_then(|style| source.state(&style.disabled, opacity));
+            let hovered = style
+                .as_ref()
+                .and_then(|style| source.state(&style.hovered, opacity));
+            let pressed = style
+                .as_ref()
+                .and_then(|style| source.state(&style.pressed, opacity));
+            let disabled = style
+                .as_ref()
+                .and_then(|style| source.state(&style.disabled, opacity));
             let states = hovered.is_some() || pressed.is_some() || disabled.is_some();
             let mut below = inherit.clone();
             below.opacity = opacity;
@@ -1172,7 +1186,10 @@ mod tests {
     fn a_node_id_that_comes_twice_is_kept_once() {
         let mut def = UiDef::default();
         let first = 1;
-        let node = mge_format::UiNodeDef { id: first, ..Default::default() };
+        let node = mge_format::UiNodeDef {
+            id: first,
+            ..Default::default()
+        };
         def.nodes.push(node.clone());
         def.nodes.push(node);
         assert!(keep_first_ids(&mut def));

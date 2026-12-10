@@ -372,14 +372,21 @@ mod tests {
                 scale: Vec3::ONE,
             });
         }
-        rig.t_pose.push(("spine".to_owned(), Quat::from_rotation_x(0.5)));
-        rig.t_pose.push(("gone".to_owned(), Quat::from_rotation_x(0.5)));
+        rig.t_pose
+            .push(("spine".to_owned(), Quat::from_rotation_x(0.5)));
+        rig.t_pose
+            .push(("gone".to_owned(), Quat::from_rotation_x(0.5)));
         let made = RetargetRig::of(&rig).unwrap();
         assert_eq!(made.parents, [None, Some(0), None]);
         assert_eq!(made.bone(HumanBone::Hips), Some(0));
         let reference = made.reference.unwrap();
         assert_eq!(reference[0], made.rest[0]);
-        assert!(reference[1].rotation.angle_between(Quat::from_rotation_x(0.5)) < 1e-5);
+        assert!(
+            reference[1]
+                .rotation
+                .angle_between(Quat::from_rotation_x(0.5))
+                < 1e-5
+        );
     }
 
     #[test]
@@ -533,7 +540,10 @@ mod tests {
         for (index, name) in names.iter().enumerate() {
             let keys = (0..=(SECONDS * 30.0) as usize).map(|frame| {
                 let time = frame as f32 / 30.0;
-                (time, Quat::from_rotation_z((time + index as f32).sin() * 0.3))
+                (
+                    time,
+                    Quat::from_rotation_z((time + index as f32).sin() * 0.3),
+                )
             });
             clip.track_mut(name).rotation = RotChannel::Sampled(keys.collect());
         }

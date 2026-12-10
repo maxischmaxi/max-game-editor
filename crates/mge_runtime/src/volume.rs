@@ -834,7 +834,13 @@ mod tests {
         let now = (1.0, 0.0);
         assert!(fits(&baked, &def, place, Quat::IDENTITY, now));
         // a little float noise of where it is does not count
-        assert!(fits(&baked, &def, place + DVec3::splat(0.01), Quat::IDENTITY, now));
+        assert!(fits(
+            &baked,
+            &def,
+            place + DVec3::splat(0.01),
+            Quat::IDENTITY,
+            now
+        ));
         assert!(!fits(&baked, &def, place + DVec3::X, Quat::IDENTITY, now));
         assert!(!fits(&baked, &def, place, Quat::from_rotation_y(0.3), now));
         assert!(!fits(&baked, &def, place, Quat::IDENTITY, (0.2, 0.0)));

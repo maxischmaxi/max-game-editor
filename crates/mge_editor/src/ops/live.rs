@@ -355,7 +355,10 @@ fn screenshot(ctx: &mut Ctx, args: Value) -> Outcome {
         let side = args.max_size.unwrap_or(SIDE).clamp(16, 8192);
         if let Some(panel) = &args.panel {
             let kind = panel_kind(panel).ok_or_else(|| {
-                OpError::invalid(format!("no panel {panel:?}, there is: {}", PANELS.join(", ")))
+                OpError::invalid(format!(
+                    "no panel {panel:?}, there is: {}",
+                    PANELS.join(", ")
+                ))
             })?;
             return Ok((Some(kind), true, side));
         }
@@ -385,8 +388,7 @@ fn screenshot(ctx: &mut Ctx, args: Value) -> Outcome {
                 // an editor that just started swaps its window for the one of the project
                 let window = match panel {
                     None => {
-                        let mut windows =
-                            ctx.world.query_filtered::<Entity, With<PrimaryWindow>>();
+                        let mut windows = ctx.world.query_filtered::<Entity, With<PrimaryWindow>>();
                         windows.iter(ctx.world).next()
                     }
                     Some(kind) => {

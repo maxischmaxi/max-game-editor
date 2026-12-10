@@ -95,7 +95,10 @@ fn buses_of_a_world_round_trip() {
         ..Default::default()
     };
     assert_eq!(WorldDef::from_ron(&world.to_ron().unwrap()).unwrap(), world);
-    assert_eq!(WorldDef::from_bytes(&world.to_bytes().unwrap()).unwrap(), world);
+    assert_eq!(
+        WorldDef::from_bytes(&world.to_bytes().unwrap()).unwrap(),
+        world
+    );
     assert_eq!(world.audio.problem(), None);
     assert_eq!(world.audio.parent(&AudioBus::Master), None);
     assert_eq!(world.audio.parent(&AudioBus::Music), Some(AudioBus::Master));
@@ -143,7 +146,13 @@ fn buses_that_cannot_be_are_named_and_still_play() {
     };
     assert!(own.problem().unwrap().contains("already"));
     let twice = AudioDef {
-        buses: vec![AudioBusDef { name: "x".to_owned(), ..Default::default() }; 2],
+        buses: vec![
+            AudioBusDef {
+                name: "x".to_owned(),
+                ..Default::default()
+            };
+            2
+        ],
     };
     assert!(twice.problem().unwrap().contains("two buses"));
 }

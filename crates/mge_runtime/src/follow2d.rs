@@ -16,8 +16,8 @@
 
 use bevy::camera::{Projection, ScalingMode};
 use bevy::prelude::*;
-use mge_format::{CameraDef, EntityId};
 pub use mge_format::Follow2dDef;
+use mge_format::{CameraDef, EntityId};
 
 use crate::follow::FollowSystems;
 use crate::{MgeCamera, game::MgeIndex};
@@ -100,11 +100,20 @@ type Places<'w, 's> = ParamSet<
 
 fn follow(
     time: Res<Time>,
-    mut cameras: Query<(Entity, &mut Follow2d, &Camera, Option<&MgeCamera>, Option<&mut Projection>)>,
+    mut cameras: Query<(
+        Entity,
+        &mut Follow2d,
+        &Camera,
+        Option<&MgeCamera>,
+        Option<&mut Projection>,
+    )>,
     mut places: Places,
 ) {
     for (entity, mut camera, view, placed, projection) in &mut cameras {
-        let screen = view.physical_viewport_size().unwrap_or(UVec2::new(1280, 720)).as_vec2();
+        let screen = view
+            .physical_viewport_size()
+            .unwrap_or(UVec2::new(1280, 720))
+            .as_vec2();
         let def = camera.def;
         let placed = match placed {
             Some(MgeCamera(CameraDef::Orthographic { height })) => *height,
@@ -123,7 +132,9 @@ fn follow(
             let same = matches!(ortho.scaling_mode,
                 ScalingMode::FixedVertical { viewport_height } if viewport_height == height);
             if !same {
-                ortho.scaling_mode = ScalingMode::FixedVertical { viewport_height: height };
+                ortho.scaling_mode = ScalingMode::FixedVertical {
+                    viewport_height: height,
+                };
             }
         }
         let size = Vec2::new(height * screen.x / screen.y.max(1.0), height);
@@ -163,7 +174,10 @@ mod tests {
     #[test]
     fn the_camera_catches_up_and_snaps_to_pixels() {
         let mut app = app();
-        let target = app.world_mut().spawn(Transform::from_xyz(5.03, 0.2, 0.0)).id();
+        let target = app
+            .world_mut()
+            .spawn(Transform::from_xyz(5.03, 0.2, 0.0))
+            .id();
         let def = Follow2dDef {
             smoothing: 0.0,
             dead_zone: Vec2::ZERO,
@@ -198,16 +212,36 @@ mod tests {
     #[test]
     fn the_dead_zone_holds_the_camera() {
         let mut app = app();
-        let target = app.world_mut().spawn(Transform::from_xyz(0.0, 0.0, 0.0)).id();
-        let mut follow = Follow2d::new(Follow2dDef { smoothing: 0.0, ..Follow2dDef::default() });
+        let target = app
+            .world_mut()
+            .spawn(Transform::from_xyz(0.0, 0.0, 0.0))
+            .id();
+        let mut follow = Follow2d::new(Follow2dDef {
+            smoothing: 0.0,
+            ..Follow2dDef::default()
+        });
         follow.target = Some(target);
         let camera = app.world_mut().spawn((follow, Camera::default())).id();
         app.update();
-        app.world_mut().get_mut::<Transform>(target).unwrap().translation.x = 0.8;
+        app.world_mut()
+            .get_mut::<Transform>(target)
+            .unwrap()
+            .translation
+            .x = 0.8;
         app.update();
-        assert_eq!(app.world().get::<Transform>(camera).unwrap().translation.x, 0.0);
-        app.world_mut().get_mut::<Transform>(target).unwrap().translation.x = 3.0;
+        assert_eq!(
+            app.world().get::<Transform>(camera).unwrap().translation.x,
+            0.0
+        );
+        app.world_mut()
+            .get_mut::<Transform>(target)
+            .unwrap()
+            .translation
+            .x = 3.0;
         app.update();
-        assert_eq!(app.world().get::<Transform>(camera).unwrap().translation.x, 2.0);
+        assert_eq!(
+            app.world().get::<Transform>(camera).unwrap().translation.x,
+            2.0
+        );
     }
 }

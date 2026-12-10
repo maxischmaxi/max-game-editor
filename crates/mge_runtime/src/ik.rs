@@ -158,7 +158,12 @@ impl MgeAnimator {
 
     /// Like [`Self::set_ik`] with the way the tip faces, a pole and a weight.
     pub fn set_ik_with(&mut self, chain: &str, target: IkTarget) -> &mut Self {
-        match self.ik.reaches.iter_mut().find(|reach| reach.chain == chain) {
+        match self
+            .ik
+            .reaches
+            .iter_mut()
+            .find(|reach| reach.chain == chain)
+        {
             Some(reach) => {
                 reach.target = target;
                 reach.on = true;
@@ -176,7 +181,12 @@ impl MgeAnimator {
 
     /// How much of its target a chain takes on, 0 leaves the clip as it is.
     pub fn set_ik_weight(&mut self, chain: &str, weight: f32) -> &mut Self {
-        if let Some(reach) = self.ik.reaches.iter_mut().find(|reach| reach.chain == chain) {
+        if let Some(reach) = self
+            .ik
+            .reaches
+            .iter_mut()
+            .find(|reach| reach.chain == chain)
+        {
             reach.target.weight = weight;
         }
         self
@@ -184,7 +194,12 @@ impl MgeAnimator {
 
     /// Lets a chain go back to what the clips do.
     pub fn clear_ik(&mut self, chain: &str) -> &mut Self {
-        if let Some(reach) = self.ik.reaches.iter_mut().find(|reach| reach.chain == chain) {
+        if let Some(reach) = self
+            .ik
+            .reaches
+            .iter_mut()
+            .find(|reach| reach.chain == chain)
+        {
             reach.on = false;
         }
         self
@@ -224,7 +239,9 @@ impl MgeAnimator {
 
     /// The target a chain reaches for, none once it was let go of.
     pub fn ik(&self, chain: &str) -> Option<IkTarget> {
-        self.reach(chain).filter(|reach| reach.on).map(|reach| reach.target)
+        self.reach(chain)
+            .filter(|reach| reach.on)
+            .map(|reach| reach.target)
     }
 
     fn reach(&self, chain: &str) -> Option<&Reach> {
@@ -272,10 +289,13 @@ pub(crate) async fn read_rigs(
             .components
             .iter()
             .any(|component| matches!(component, ComponentDef::Animator(_)));
-        let model = entity.components.iter().find_map(|component| match component {
-            ComponentDef::Model(model) => Some(&model.source),
-            _ => None,
-        });
+        let model = entity
+            .components
+            .iter()
+            .find_map(|component| match component {
+                ComponentDef::Model(model) => Some(&model.source),
+                _ => None,
+            });
         let (true, Some(model)) = (animated, model) else {
             continue;
         };
@@ -336,11 +356,7 @@ pub(crate) fn follow_goals(
     }
 }
 
-fn let_go(
-    gone: On<Remove<IkGoal>>,
-    goals: Query<&IkGoal>,
-    mut animators: Query<&mut MgeAnimator>,
-) {
+fn let_go(gone: On<Remove<IkGoal>>, goals: Query<&IkGoal>, mut animators: Query<&mut MgeAnimator>) {
     if let Ok(goal) = goals.get(gone.entity)
         && let Ok(mut animator) = animators.get_mut(goal.animator)
     {
@@ -416,10 +432,11 @@ fn solve(
                 }
                 let (scale, _, _) = matrix.to_scale_rotation_translation();
                 let scale = scale.abs();
-                if scale.max_element() - scale.min_element() > scale.max_element() * 1e-3
-                    && !*said
+                if scale.max_element() - scale.min_element() > scale.max_element() * 1e-3 && !*said
                 {
-                    warn!("animator {entity} is scaled unevenly ({scale}), ik turns its bones wrong");
+                    warn!(
+                        "animator {entity} is scaled unevenly ({scale}), ik turns its bones wrong"
+                    );
                     *said = true;
                 }
                 matrix.inverse()
@@ -439,7 +456,9 @@ fn solve(
                     Some(parent) => bone_world(&scratch.pose, bones, parent),
                     None => Affine3A::IDENTITY,
                 };
-                let way = above.inverse().transform_vector3(to_bones.transform_vector3(by));
+                let way = above
+                    .inverse()
+                    .transform_vector3(to_bones.transform_vector3(by));
                 scratch.pose[index].translation += way;
                 scratch.touched.push(index);
             }
@@ -485,9 +504,8 @@ fn solve(
                 target: to_bones.transform_point3(reach.target.position),
                 pole: match reach.target.pole {
                     Some(pole) => Some(to_bones.transform_point3(pole)),
-                    None => pole.map(|pole| {
-                        Vec3::from(bone_world(&scratch.pose, bones, pole).translation)
-                    }),
+                    None => pole
+                        .map(|pole| Vec3::from(bone_world(&scratch.pose, bones, pole).translation)),
                 },
                 facing: reach
                     .target
@@ -520,7 +538,8 @@ fn solve(
             scratch.touched.push(index);
             let to_bones = space_of(root_of(index), &transforms);
             // models face along z while they rest
-            let (_, rest, _) = bone_world(&skeleton.rest, bones, index).to_scale_rotation_translation();
+            let (_, rest, _) =
+                bone_world(&skeleton.rest, bones, index).to_scale_rotation_translation();
             look_at(
                 &mut scratch.pose,
                 bones,

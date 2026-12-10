@@ -358,13 +358,13 @@ fn per_view(
     }
     for (place, mut visible) in &mut cameras {
         let eye = place.translation();
-        let hidden = |entity: &Entity| {
-            meshes
-                .get(*entity)
-                .is_ok_and(|mesh| !mesh.seen_from(eye))
-        };
+        let hidden = |entity: &Entity| meshes.get(*entity).is_ok_and(|mesh| !mesh.seen_from(eye));
         // the list is only touched when something leaves it
-        if visible.get(std::any::TypeId::of::<Mesh3d>()).iter().any(hidden) {
+        if visible
+            .get(std::any::TypeId::of::<Mesh3d>())
+            .iter()
+            .any(hidden)
+        {
             visible
                 .get_mut(std::any::TypeId::of::<Mesh3d>())
                 .retain(|entity| !hidden(entity));

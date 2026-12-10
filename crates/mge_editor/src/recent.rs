@@ -218,10 +218,7 @@ pub fn remember(project: &Project) {
     recent.add(&project.root);
     recent.save();
     let mut infos = Infos::load();
-    let kind = project
-        .maps
-        .first()
-        .map_or(MapKind::D3, |map| map.def.kind);
+    let kind = project.maps.first().map_or(MapKind::D3, |map| map.def.kind);
     infos.set(
         &project.root,
         Info {
@@ -379,7 +376,11 @@ mod tests {
         infos.set(Path::new("/a b"), info("renamed", MapKind::D3));
         assert_eq!(Infos::parse(&infos.text()), infos);
         assert_eq!(infos.get(Path::new("/a b")).unwrap().name, "renamed");
-        assert!(Infos::parse("broken\n\n1\t4d\t1\tx\t/x\n").entries.is_empty());
+        assert!(
+            Infos::parse("broken\n\n1\t4d\t1\tx\t/x\n")
+                .entries
+                .is_empty()
+        );
     }
 
     #[test]

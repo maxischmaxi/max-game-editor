@@ -146,7 +146,8 @@ impl Winds<'_> {
             plane: plane.to_array().map(f32::to_bits),
             sway: sway.to_bits(),
         };
-        if let Some(handle) = (self.known.0.get(&key)).and_then(|id| materials.get_strong_handle(*id))
+        if let Some(handle) =
+            (self.known.0.get(&key)).and_then(|id| materials.get_strong_handle(*id))
         {
             return Some(handle);
         }
@@ -277,7 +278,11 @@ mod tests {
             .with_scale(Vec3::splat(0.5));
         let plane = plane(&local, 1.0, 3.0);
         let height = |point: Vec3| plane.truncate().dot(point) + plane.w;
-        for point in [Vec3::ZERO, Vec3::new(4.0, 0.0, 1.0), Vec3::new(2.0, 5.0, 0.0)] {
+        for point in [
+            Vec3::ZERO,
+            Vec3::new(4.0, 0.0, 1.0),
+            Vec3::new(2.0, 5.0, 0.0),
+        ] {
             let object = local.transform_point(point);
             assert!((height(point) - (object.y - 1.0) / 2.0).abs() < 1.0e-5);
         }

@@ -281,10 +281,16 @@ fn a_smaller_body_walks_a_shorter_way() {
     let place = app.world().get::<Transform>(hero).unwrap().translation;
     assert!((place - Vec3::X * 0.5).length() < 1e-2, "{place}");
     let pelvis = local(&app, hero, "pelvis").translation;
-    assert!(pelvis.x.abs() < 1e-3 && (pelvis.y - 0.5).abs() < 1e-3, "{pelvis}");
+    assert!(
+        pelvis.x.abs() < 1e-3 && (pelvis.y - 0.5).abs() < 1e-3,
+        "{pelvis}"
+    );
 
     // the animator can change its mind while it runs
-    app.world_mut().get_mut::<MgeAnimator>(hero).unwrap().retarget = false;
+    app.world_mut()
+        .get_mut::<MgeAnimator>(hero)
+        .unwrap()
+        .retarget = false;
     for _ in 0..3 {
         app.update();
     }

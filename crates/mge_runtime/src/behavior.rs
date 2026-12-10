@@ -726,10 +726,7 @@ impl Walk<'_, '_, '_, '_, '_> {
             Some(BoardValue::Int(value)) => Some(*value as f32),
             _ => None,
         };
-        let distance = || {
-            self.place(key)
-                .map(|(place, _)| place.distance(self.here))
-        };
+        let distance = || self.place(key).map(|(place, _)| place.distance(self.here));
         // somebody who is gone is as good as nobody
         let there = match value {
             Some(BoardValue::Entity(_)) => self.place(key).is_some(),
@@ -796,8 +793,7 @@ impl Walk<'_, '_, '_, '_, '_> {
         match &mut self.intent {
             Some(intent) => {
                 intent.face = Some(direction);
-                let off = (yaw - self.yaw + std::f32::consts::PI)
-                    .rem_euclid(std::f32::consts::TAU)
+                let off = (yaw - self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
                     - std::f32::consts::PI;
                 match off.abs() < FACING {
                     true => Done,

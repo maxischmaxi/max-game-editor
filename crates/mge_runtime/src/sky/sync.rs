@@ -263,10 +263,12 @@ impl Drive<'_> {
                 BodyLight::Own(def) => {
                     let illuminance = def.illuminance * at.light_factor * self.dim(index);
                     let color = color_of(def.color).mix(&sunset, at.tint * 0.6);
-                    let cookie = self
-                        .clouds
-                        .filter(|clouds| clouds.body == index)
-                        .and_then(|clouds| Some((clouds.shadows?.0.clone(), clouds.place(rotation))));
+                    let cookie =
+                        self.clouds
+                            .filter(|clouds| clouds.body == index)
+                            .and_then(|clouds| {
+                                Some((clouds.shadows?.0.clone(), clouds.place(rotation)))
+                            });
                     let shadows = caster == Some(index);
                     let visibility = if at.light_factor > 0.0 {
                         Visibility::Inherited
@@ -491,7 +493,11 @@ pub(crate) fn apply(
             let cloud_light = state.brightest(&sky.0).map(|body| CloudLight {
                 body,
                 // with shadows on the ground the sun is dimmed there instead
-                dim: if cookie.is_some() { 1.0 } else { clouds.sun_factor() },
+                dim: if cookie.is_some() {
+                    1.0
+                } else {
+                    clouds.sun_factor()
+                },
                 shadows: cookie.map(|image| (image, &*clouds)),
             });
             Drive {

@@ -1,7 +1,7 @@
 //! The values the game shows and the text made from them.
 
-use bevy::platform::collections::HashMap;
 use bevy::ecs::system::SystemParam;
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use mge_format::{TemplatePart, ValueFormat};
 use mge_num::{Big, Format, Notation};
@@ -443,7 +443,14 @@ mod tests {
         };
         let mut out = String::new();
         let parts = parse_template("{index} {id} {name} {rest}");
-        render(&parts, &values, Some(&scope), &Format::default(), None, &mut out);
+        render(
+            &parts,
+            &values,
+            Some(&scope),
+            &Format::default(),
+            None,
+            &mut out,
+        );
         assert_eq!(out, "1 mine Mine kept");
         assert!(values.flag("index", Some(&scope)));
         assert!(!values.flag("!name", Some(&scope)));

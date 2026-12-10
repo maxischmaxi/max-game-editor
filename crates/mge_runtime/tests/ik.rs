@@ -68,10 +68,9 @@ fn write_world(name: &str, animator: bool) -> PathBuf {
         scene: 0,
     })];
     if animator {
-        hero.components
-            .push(ComponentDef::Animator(AnimatorRefDef {
-                asset: ANIMATOR.into(),
-            }));
+        hero.components.push(ComponentDef::Animator(AnimatorRefDef {
+            asset: ANIMATOR.into(),
+        }));
         let def = AnimatorDef::of_clips(vec![NamedRef {
             name: "wave".into(),
             path: AssetRef::new(WAVE),
@@ -316,7 +315,12 @@ fn the_tip_faces_as_the_target_does_when_the_chain_says_so() {
     self::animator(&mut app, hero).set_ik_with("arm", target);
     frames(&mut app, 4);
     assert!(place(&app, hero, "hand").rotation().angle_between(facing) < 1e-3);
-    assert!(place(&app, hero, "hand").translation().distance(target.position) < 1e-3);
+    assert!(
+        place(&app, hero, "hand")
+            .translation()
+            .distance(target.position)
+            < 1e-3
+    );
 }
 
 #[test]
@@ -358,7 +362,10 @@ fn a_goal_pulls_its_chain_to_where_it_is() {
     assert!(place(&app, hero, "hand").translation().distance(at) < 1e-3);
 
     let next = Vec3::new(-0.5, 2.0, 1.0);
-    app.world_mut().get_mut::<Transform>(goal).unwrap().translation = next;
+    app.world_mut()
+        .get_mut::<Transform>(goal)
+        .unwrap()
+        .translation = next;
     // the hand is there in the frame the goal moved
     frames(&mut app, 1);
     assert!(place(&app, hero, "hand").translation().distance(next) < 1e-3);
@@ -419,7 +426,10 @@ fn the_rig_next_to_a_model_brings_its_chains() {
     run_until(&mut app, |app| hero(app).is_some());
     let hero = hero(&mut app).unwrap();
     settle(&mut app, hero);
-    assert_eq!(app.world().get::<MgeRig>(hero).unwrap().0.ik_chains.len(), 1);
+    assert_eq!(
+        app.world().get::<MgeRig>(hero).unwrap().0.ik_chains.len(),
+        1
+    );
 
     let clip = local(&app, hero, "upper").rotation;
     let target = Vec3::new(1.0, 1.6, 0.4);
@@ -442,7 +452,10 @@ fn the_rig_next_to_a_model_brings_its_chains() {
 
 #[test]
 fn a_model_without_a_rig_spawns_all_the_same() {
-    let mut app = app(write_world("a_model_without_a_rig_spawns_all_the_same", true));
+    let mut app = app(write_world(
+        "a_model_without_a_rig_spawns_all_the_same",
+        true,
+    ));
     run_until(&mut app, |app| hero(app).is_some());
     let hero = hero(&mut app).unwrap();
     settle(&mut app, hero);

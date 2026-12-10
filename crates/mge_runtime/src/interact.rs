@@ -426,7 +426,10 @@ mod active {
         interactables: Query<&Interactable>,
         children: Query<&Children>,
         meshes: Query<
-            (Option<&MeshMaterial3d<StandardMaterial>>, Option<&crate::glass::Glassed>),
+            (
+                Option<&MeshMaterial3d<StandardMaterial>>,
+                Option<&crate::glass::Glassed>,
+            ),
             Without<Highlighted>,
         >,
         mut sprites: Query<&mut Sprite, Without<TintedSprite>>,
@@ -443,7 +446,9 @@ mod active {
             // glass is lit through the material it was made of, it turns into
             // glass again by itself
             let shown = meshes.get(part).ok().and_then(|(standard, glassed)| {
-                standard.map(|standard| &standard.0).or(glassed.map(|glassed| &glassed.original))
+                standard
+                    .map(|standard| &standard.0)
+                    .or(glassed.map(|glassed| &glassed.original))
             });
             if let Some(shown) = shown
                 && let Some(materials) = &mut materials

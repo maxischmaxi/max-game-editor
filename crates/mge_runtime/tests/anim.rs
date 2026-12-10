@@ -523,7 +523,10 @@ fn states_inside_a_machine_go_by_their_path() {
     for name in ["idle", "com", "tack", "guard", ""] {
         assert!(!animator(&mut app).is_in(name), "{name}");
     }
-    assert_eq!(app.world().resource::<Entered>().0.last().unwrap(), "combat/attack");
+    assert_eq!(
+        app.world().resource::<Entered>().0.last().unwrap(),
+        "combat/attack"
+    );
 
     // the machine plays already, so asking for it changes nothing
     let entered = app.world().resource::<Entered>().0.len();
@@ -662,7 +665,9 @@ fn a_crowd_of_animators_is_cheap() {
     }
     run_until(&mut app, |app| {
         let world = app.world();
-        crowd.iter().all(|root| world.get::<MgeSkeleton>(*root).is_some())
+        crowd
+            .iter()
+            .all(|root| world.get::<MgeSkeleton>(*root).is_some())
     });
 
     let measure = |label: &str, app: &mut App| {

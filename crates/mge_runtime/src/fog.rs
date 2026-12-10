@@ -144,7 +144,14 @@ fn box_texture(def: &FogVolumeDef) -> Image {
             }
         }
     }
-    texture(Extent3d { width: ACROSS, height: UP, depth_or_array_layers: ACROSS }, data)
+    texture(
+        Extent3d {
+            width: ACROSS,
+            height: UP,
+            depth_or_array_layers: ACROSS,
+        },
+        data,
+    )
 }
 
 /// How thick the fog of the map is `above` metres over its floor.
@@ -161,7 +168,14 @@ pub(crate) fn profile_texture(falloff: f32, span: f32) -> Image {
             (height_density(falloff, above) * 255.0).round() as u8
         })
         .collect();
-    texture(Extent3d { width: 1, height: PROFILE, depth_or_array_layers: 1 }, data)
+    texture(
+        Extent3d {
+            width: 1,
+            height: PROFILE,
+            depth_or_array_layers: 1,
+        },
+        data,
+    )
 }
 
 /// Where in the profile the bottom of a box of fog lies that is `span`
@@ -211,11 +225,18 @@ mod tests {
         let near_side = box_density(&def, Vec3::new(0.1, 0.0, 0.5));
         assert!(near_side > 0.0 && near_side < 1.0);
         // fog as thick everywhere fades at its bottom too
-        let even = FogVolumeDef { falloff: 0.0, ..def };
+        let even = FogVolumeDef {
+            falloff: 0.0,
+            ..def
+        };
         assert_eq!(box_density(&even, Vec3::new(0.5, 0.0, 0.5)), 0.0);
         assert!((box_density(&even, Vec3::splat(0.5)) - 1.0).abs() < 1e-5);
         // a hard edge does not fade
-        let hard = FogVolumeDef { edge: 0.0, falloff: 0.0, ..def };
+        let hard = FogVolumeDef {
+            edge: 0.0,
+            falloff: 0.0,
+            ..def
+        };
         assert_eq!(box_density(&hard, Vec3::new(0.01, 0.01, 0.01)), 1.0);
     }
 

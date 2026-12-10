@@ -453,7 +453,9 @@ pub enum CameraDef {
     Orthographic { height: f32 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, bevy_reflect::Reflect)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, bevy_reflect::Reflect,
+)]
 pub enum DofMode {
     /// Cheap separable blur.
     #[default]

@@ -141,7 +141,8 @@ pub fn values(
             Some(name) => (name, true),
             None => (name, false),
         };
-        let known = schema.and_then(|schema| schema.actions.iter().find(|action| action.name == name));
+        let known =
+            schema.and_then(|schema| schema.actions.iter().find(|action| action.name == name));
         let shown = match (known, device, glyph) {
             (Some(action), Device::KeyboardMouse, false) => action.keyboard.clone(),
             (Some(action), Device::Gamepad, false) => action.gamepad.clone(),

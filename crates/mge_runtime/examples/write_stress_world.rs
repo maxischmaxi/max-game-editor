@@ -35,9 +35,19 @@ fn main() {
     mirror(&source, &target, &world_file);
 
     let mut world = WorldDef::from_ron(&std::fs::read_to_string(&world_file).unwrap()).unwrap();
-    let name = world.default_map.clone().unwrap_or_else(|| world.maps[0].name.clone());
-    let path = world.maps.iter().find(|map| map.name == name).unwrap().path.clone();
-    let base = MapDef::from_ron(&std::fs::read_to_string(source.join(path.as_str())).unwrap()).unwrap();
+    let name = world
+        .default_map
+        .clone()
+        .unwrap_or_else(|| world.maps[0].name.clone());
+    let path = world
+        .maps
+        .iter()
+        .find(|map| map.name == name)
+        .unwrap()
+        .path
+        .clone();
+    let base =
+        MapDef::from_ron(&std::fs::read_to_string(source.join(path.as_str())).unwrap()).unwrap();
     let ground = ground(&source, &base);
 
     let rock = format!("materials/{FOLDER}/rock.mat.ron");
@@ -52,7 +62,12 @@ fn main() {
     write(&target, &rock, material.to_ron().unwrap().as_bytes());
     let shapes = [
         (&boulder, MeshShape::Sphere { radius: 0.6 }),
-        (&tuft, MeshShape::Cuboid { size: Vec3::new(0.15, 0.5, 0.15) }),
+        (
+            &tuft,
+            MeshShape::Cuboid {
+                size: Vec3::new(0.15, 0.5, 0.15),
+            },
+        ),
     ];
     for (path, shape) in shapes {
         let mut entity = EntityDef::new(EntityId(1), "part");
@@ -61,7 +76,9 @@ fn main() {
             material: Some(AssetRef::new(rock.clone())),
             cast_shadows: true,
         })];
-        let prefab = PrefabDef { entities: vec![entity] };
+        let prefab = PrefabDef {
+            entities: vec![entity],
+        };
         write(&target, path, prefab.to_ron().unwrap().as_bytes());
     }
     let mut effect = EffectDef::default();
@@ -71,35 +88,62 @@ fn main() {
         emitter.looping = true;
     }
     write(&target, &smoke, effect.to_ron().unwrap().as_bytes());
-    world.materials.push(NamedRef { name: "stress_rock".into(), path: AssetRef::new(rock.clone()) });
+    world.materials.push(NamedRef {
+        name: "stress_rock".into(),
+        path: AssetRef::new(rock.clone()),
+    });
     for (name, path) in [("stress_boulder", &boulder), ("stress_tuft", &tuft)] {
-        world.prefabs.push(NamedRef { name: name.into(), path: AssetRef::new(path.clone()) });
+        world.prefabs.push(NamedRef {
+            name: name.into(),
+            path: AssetRef::new(path.clone()),
+        });
     }
 
-    let find = |name: &str| base.entities.iter().find(|entity| entity.name == name).cloned();
+    let find = |name: &str| {
+        base.entities
+            .iter()
+            .find(|entity| entity.name == name)
+            .cloned()
+    };
     let (tree, car, person) = (find("tree"), find("car"), find("person"));
     // lights stay, the sky may be linked to one of them
     let lights: Vec<EntityDef> = base
         .entities
         .iter()
         .filter(|entity| entity.parent.is_none())
-        .filter(|entity| entity.components.iter().any(|part| matches!(part, ComponentDef::Light(_))))
+        .filter(|entity| {
+            entity
+                .components
+                .iter()
+                .any(|part| matches!(part, ComponentDef::Light(_)))
+        })
         .cloned()
         .collect();
-    let empty = MapDef { entities: lights.clone(), ..base.clone() };
+    let empty = MapDef {
+        entities: lights.clone(),
+        ..base.clone()
+    };
 
     let mut maps: Vec<(String, MapDef)> = Vec::new();
     for (index, size) in SIZES.into_iter().enumerate() {
         if let Some(person) = &person {
             let count = [25, 100, 400][index];
             let mut map = empty.clone();
-            map.entities.extend(grid(person, count, 3.0, 0.0, &ground, 1000));
+            map.entities
+                .extend(grid(person, count, 3.0, 0.0, &ground, 1000));
             maps.push((format!("crowd_{size}"), map));
         }
         if let Some(tree) = &tree {
             let count = [50, 200, 800][index];
             let mut map = empty.clone();
-            map.entities.extend(grid(tree, count, 240.0 / (count as f32).sqrt(), 0.0, &ground, 1000));
+            map.entities.extend(grid(
+                tree,
+                count,
+                240.0 / (count as f32).sqrt(),
+                0.0,
+                &ground,
+                1000,
+            ));
             maps.push((format!("trees_{size}"), map));
         }
         {
@@ -115,9 +159,11 @@ fn main() {
                 ComponentDef::RigidBody(RigidBodyDef::dynamic()),
             ];
             let mut map = empty.clone();
-            map.entities.extend(grid(&body, count, 2.5, 2.0, &ground, 1000));
+            map.entities
+                .extend(grid(&body, count, 2.5, 2.0, &ground, 1000));
             if let Some(car) = &car {
-                map.entities.extend(grid(car, count / 10, 9.0, 12.0, &ground, 100_000));
+                map.entities
+                    .extend(grid(car, count / 10, 9.0, 12.0, &ground, 100_000));
             }
             maps.push((format!("physics_{size}"), map));
         }
@@ -129,7 +175,8 @@ fn main() {
                 ..Default::default()
             })];
             let mut map = empty.clone();
-            map.entities.extend(grid(&emitter, count, 4.0, 1.0, &ground, 1000));
+            map.entities
+                .extend(grid(&emitter, count, 4.0, 1.0, &ground, 1000));
             maps.push((format!("particles_{size}"), map));
         }
         if let Some(layers) = base.terrain.as_ref().map(|terrain| terrain.layers.clone()) {
@@ -146,19 +193,29 @@ fn main() {
             if size == "l" {
                 terrain.load_distance = OPEN_LOAD_DISTANCE;
             }
-            let mut map = MapDef { terrain: Some(terrain), ..empty.clone() };
+            let mut map = MapDef {
+                terrain: Some(terrain),
+                ..empty.clone()
+            };
             if let Some(sky) = &mut map.sky {
                 sky.clouds = Some(CloudsDef::default());
                 sky.fog = Some(SkyFogDef::default());
             }
-            map.sea = Some(SeaDef { level: 6.0, ..Default::default() });
+            map.sea = Some(SeaDef {
+                level: 6.0,
+                ..Default::default()
+            });
             maps.push((name, map));
         }
     }
 
     for (name, mut map) in maps {
         // every map owns its tiles under the name the editor saves them as
-        for tile in map.terrain.iter_mut().flat_map(|terrain| &mut terrain.tiles) {
+        for tile in map
+            .terrain
+            .iter_mut()
+            .flat_map(|terrain| &mut terrain.tiles)
+        {
             let own = TerrainDef::tile_path(&name, tile.coord);
             if tile.path != own {
                 let bytes = std::fs::read(source.join(tile.path.as_str())).unwrap();
@@ -169,7 +226,10 @@ fn main() {
         let path = format!("maps/{FOLDER}/{name}.map.ron");
         println!("{name}: {} entities", map.entities.len());
         write(&target, &path, map.to_ron().unwrap().as_bytes());
-        world.maps.push(NamedRef { name, path: AssetRef::new(path) });
+        world.maps.push(NamedRef {
+            name,
+            path: AssetRef::new(path),
+        });
     }
     let file = target.join("stress.world.ron");
     std::fs::write(&file, world.to_ron().unwrap()).unwrap();
@@ -209,7 +269,11 @@ fn link(from: &Path, to: &Path) {
     #[cfg(unix)]
     std::os::unix::fs::symlink(from, to).unwrap();
     #[cfg(not(unix))]
-    panic!("links are only made on unix: {} -> {}", from.display(), to.display());
+    panic!(
+        "links are only made on unix: {} -> {}",
+        from.display(),
+        to.display()
+    );
 }
 
 /// The land of the source map, for the height of what is placed on it.

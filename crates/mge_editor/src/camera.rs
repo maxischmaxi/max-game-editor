@@ -102,7 +102,10 @@ pub fn plugin(app: &mut App) {
             Update,
             (match_map_kind, fit_viewport, orbit, hold_pointer).chain(),
         )
-        .add_systems(Update, (show_grid, measure, preview_dof, sky_effects, antialiasing))
+        .add_systems(
+            Update,
+            (show_grid, measure, preview_dof, sky_effects, antialiasing),
+        )
         .add_systems(Update, keep_map_under_gizmo)
         .add_systems(PostStartup, gizmos_for_the_editor)
         .add_systems(PostUpdate, cameras_of_the_editor)
@@ -529,7 +532,11 @@ fn orbit(
 fn keep_map_under_gizmo(
     mut overlays: Query<
         &mut Camera,
-        (Added<Camera3d>, Without<ViewportCamera>, Without<ProbeCamera>),
+        (
+            Added<Camera3d>,
+            Without<ViewportCamera>,
+            Without<ProbeCamera>,
+        ),
     >,
 ) {
     for mut camera in &mut overlays {
@@ -553,13 +560,17 @@ fn cameras_of_the_editor(
 ) {
     // lines that stay from frame to frame are gizmos as well
     for entity in &kept {
-        commands.entity(entity).try_insert(RenderLayers::layer(EDITOR_LAYER));
+        commands
+            .entity(entity)
+            .try_insert(RenderLayers::layer(EDITOR_LAYER));
     }
     let (map, editor) = (RenderLayers::layer(0), RenderLayers::layer(EDITOR_LAYER));
     for (entity, layers) in &cameras {
         let layers = layers.cloned().unwrap_or_default();
         if layers.intersects(&map) && !layers.intersects(&editor) {
-            commands.entity(entity).try_insert(layers.with(EDITOR_LAYER));
+            commands
+                .entity(entity)
+                .try_insert(layers.with(EDITOR_LAYER));
         }
     }
 }

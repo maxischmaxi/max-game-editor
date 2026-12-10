@@ -66,8 +66,7 @@ pub fn show(ui: &mut egui::Ui, launcher: &mut Launcher, action: &mut Option<Acti
                     .color(theme::TEXT_WEAK),
             );
             ui.horizontal(|ui| {
-                changed |=
-                    theme::text_field(ui, &mut form.location, "Folder", location).changed();
+                changed |= theme::text_field(ui, &mut form.location, "Folder", location).changed();
                 if ui
                     .button(theme::with_icon(icon::FOLDER_OPEN, "Browse", theme::TEXT))
                     .clicked()
@@ -116,8 +115,7 @@ pub fn show(ui: &mut egui::Ui, launcher: &mut Launcher, action: &mut Option<Acti
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 let line = match &problem {
                     Some(problem) => egui::RichText::new(problem).color(theme::WARN),
-                    None => egui::RichText::new(root.display().to_string())
-                        .color(theme::TEXT_WEAK),
+                    None => egui::RichText::new(root.display().to_string()).color(theme::TEXT_WEAK),
                 };
                 ui.add(egui::Label::new(line.small()).truncate());
             });

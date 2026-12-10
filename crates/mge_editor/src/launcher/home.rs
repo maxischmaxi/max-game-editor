@@ -30,14 +30,18 @@ pub fn show(ui: &mut egui::Ui, launcher: &mut Launcher, action: &mut Option<Acti
     let now = recent::now();
     let mut shown = 0;
     // asking the disk for every row in every frame stalls on slow drives
-    type Present = (f64, std::sync::Arc<std::collections::HashSet<std::path::PathBuf>>);
+    type Present = (
+        f64,
+        std::sync::Arc<std::collections::HashSet<std::path::PathBuf>>,
+    );
     let id = egui::Id::new("projects on disk");
     let time = ui.input(|input| input.time);
     let present = match ui.data(|data| data.get_temp::<Present>(id)) {
         Some((checked, present)) if time - checked < 1.0 => present,
         _ => {
             let projects = launcher.recent.projects.iter();
-            let found: std::collections::HashSet<_> = projects.filter(|path| path.is_dir()).cloned().collect();
+            let found: std::collections::HashSet<_> =
+                projects.filter(|path| path.is_dir()).cloned().collect();
             let present = std::sync::Arc::new(found);
             ui.data_mut(|data| data.insert_temp::<Present>(id, (time, present.clone())));
             present

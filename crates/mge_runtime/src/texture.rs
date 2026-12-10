@@ -7,8 +7,8 @@ use bevy::image::{
     ImageAddressMode, ImageFilterMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
 };
 use bevy::prelude::*;
-use std::sync::atomic::{AtomicBool, Ordering};
 use bevy::render::render_resource::{Extent3d, TextureDataOrder, TextureDimension, TextureFormat};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::assets::MgeLoadError;
 use crate::mipmaps::{mip_chain, mip_levels};
@@ -349,7 +349,11 @@ mod tests {
         let chain: Vec<u8> = std::iter::repeat_n(block, 5).flatten().collect();
         let pixels = unpack(TextureCoding::Bc5, &chain, 8, 4);
         assert_eq!(pixels.len(), (32 + 8 + 2 + 1) * 4);
-        assert!(pixels.chunks_exact(4).all(|p| p[0] == 255 && p[1] == 0 && p[3] == 255));
+        assert!(
+            pixels
+                .chunks_exact(4)
+                .all(|p| p[0] == 255 && p[1] == 0 && p[3] == 255)
+        );
     }
 
     #[test]

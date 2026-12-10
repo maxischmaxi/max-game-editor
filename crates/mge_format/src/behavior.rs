@@ -294,7 +294,8 @@ impl BehaviorKind {
     pub fn summary(&self) -> String {
         let label = self.label();
         match self {
-            BehaviorKind::Sequence { reactive: true } | BehaviorKind::Selector { reactive: true } => {
+            BehaviorKind::Sequence { reactive: true }
+            | BehaviorKind::Selector { reactive: true } => {
                 format!("{label} (reactive)")
             }
             BehaviorKind::Parallel {
@@ -463,9 +464,8 @@ impl BehaviorDef {
         };
         let mut children = node.children.clone();
         children.sort_by(|a, b| {
-            let x = |index: &u32| {
-                (self.nodes.get(*index as usize)).map_or(0.0, |node| node.position.x)
-            };
+            let x =
+                |index: &u32| (self.nodes.get(*index as usize)).map_or(0.0, |node| node.position.x);
             x(a).total_cmp(&x(b))
         });
         self.nodes[parent as usize].children = children;
@@ -542,7 +542,9 @@ impl BehaviorDef {
             }
             for child in &node.children {
                 let Some(seen) = parents.get_mut(*child as usize) else {
-                    return Err(format!("node {index} names child {child}, there are {count}"));
+                    return Err(format!(
+                        "node {index} names child {child}, there are {count}"
+                    ));
                 };
                 *seen += 1;
                 if *seen > 1 {
@@ -558,7 +560,9 @@ impl BehaviorDef {
         let mut open = vec![(self.root, 0usize)];
         while let Some((index, depth)) = open.pop() {
             if depth > DEEPEST_BEHAVIOR {
-                return Err(format!("more than {DEEPEST_BEHAVIOR} nodes under each other"));
+                return Err(format!(
+                    "more than {DEEPEST_BEHAVIOR} nodes under each other"
+                ));
             }
             for child in &self.nodes[index as usize].children {
                 open.push((*child, depth + 1));

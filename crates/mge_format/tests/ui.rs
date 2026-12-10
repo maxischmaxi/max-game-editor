@@ -417,9 +417,8 @@ fn colours_images_and_motions_are_bound() {
         nodes: vec![node(1, None, text("{cost:short}"))],
         ..Default::default()
     };
-    let bindings = def.bindings_with(&|other| {
-        (other.as_str() == "ui/tip.ui.ron").then(|| tip.bindings())
-    });
+    let bindings =
+        def.bindings_with(&|other| (other.as_str() == "ui/tip.ui.ron").then(|| tip.bindings()));
     let usage = |name: &str| {
         let found = bindings.iter().find(|binding| binding.name == name);
         found.map(|binding| binding.usage.clone())

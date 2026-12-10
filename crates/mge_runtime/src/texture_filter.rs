@@ -102,9 +102,9 @@ fn apply(
         }
     }
     for id in look {
-        let wanted = server.get_path(id).is_some_and(|path| {
-            filters.nearest.contains(&path.without_label().into_owned())
-        });
+        let wanted = server
+            .get_path(id)
+            .is_some_and(|path| filters.nearest.contains(&path.without_label().into_owned()));
         if wanted == filtered.0.contains(&id) {
             continue;
         }
@@ -154,11 +154,21 @@ mod tests {
             filter,
             ..ImportDef::default()
         };
-        (world.imports).insert(AssetRef::new("assets/hero.png"), import(TextureFilter::Nearest));
-        (world.imports).insert(AssetRef::new("assets/sky.png"), import(TextureFilter::Linear));
+        (world.imports).insert(
+            AssetRef::new("assets/hero.png"),
+            import(TextureFilter::Nearest),
+        );
+        (world.imports).insert(
+            AssetRef::new("assets/sky.png"),
+            import(TextureFilter::Linear),
+        );
         let filters = TextureFilters::of_world(&world, &AssetPath::from("demo"));
         assert_eq!(filters.nearest.len(), 1);
-        assert!(filters.nearest.contains(&AssetPath::from("demo/assets/hero.png")));
+        assert!(
+            filters
+                .nearest
+                .contains(&AssetPath::from("demo/assets/hero.png"))
+        );
     }
 
     #[test]
@@ -174,7 +184,10 @@ mod tests {
         };
         assert_eq!(descriptor.mag_filter, ImageFilterMode::Nearest);
         assert_eq!(descriptor.anisotropy_clamp, 1);
-        assert_eq!(descriptor.address_mode_u, bevy::image::ImageAddressMode::Repeat);
+        assert_eq!(
+            descriptor.address_mode_u,
+            bevy::image::ImageAddressMode::Repeat
+        );
         set_nearest(&mut sampler, false);
         let ImageSampler::Descriptor(descriptor) = &sampler else {
             panic!("a descriptor");

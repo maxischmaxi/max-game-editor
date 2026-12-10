@@ -6,9 +6,9 @@ use bevy::prelude::*;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::client::NetClient;
 use crate::ids::{NetEntities, NetId};
 use crate::protocol::{State, Value, decode, encode};
-use crate::client::NetClient;
 use crate::server::NetServer;
 use crate::smooth::{self, Blend, Smooth};
 use crate::{NetSet, due};
@@ -336,7 +336,10 @@ mod join_tests {
             .collect();
         // the lamp is as the map put it, the crate moved, the rest is new
         assert!(!values.contains(&lamp), "{values:?}");
-        assert!(values.contains(&crate_) && values.contains(&made), "{values:?}");
+        assert!(
+            values.contains(&crate_) && values.contains(&made),
+            "{values:?}"
+        );
         // after a join everything that changed still goes out
         assert_eq!(sent.since(0, usize::MAX)[0].values.len(), 3);
     }

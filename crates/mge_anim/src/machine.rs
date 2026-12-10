@@ -75,9 +75,7 @@ impl Level {
     /// In its first state.
     fn new(def: LevelDef, offset: f32) -> Self {
         Self {
-            current: def
-                .first()
-                .map(|state| Playing::new(def, state, offset)),
+            current: def.first().map(|state| Playing::new(def, state, offset)),
             sources: Vec::new(),
             fade: None,
         }
@@ -584,7 +582,15 @@ fn samples(
         };
         match (&state.motion, playing.inner.as_deref()) {
             (MotionDef::Machine(machine), Some(inner)) => {
-                samples(params, def, infos, machine.level(), inner, weight * part, out);
+                samples(
+                    params,
+                    def,
+                    infos,
+                    machine.level(),
+                    inner,
+                    weight * part,
+                    out,
+                );
             }
             (MotionDef::Machine(_), None) => {}
             _ => {
@@ -688,10 +694,7 @@ impl Machine {
     ) -> Option<(f32, bool)> {
         let level = &self.layers.get(layer)?.level;
         let (state, _) = leaf_state(def.layers.get(layer)?.level(), level)?;
-        Some(timing(
-            infos,
-            &clips(&self.params, def, state, infos.len()),
-        ))
+        Some(timing(infos, &clips(&self.params, def, state, infos.len())))
     }
 
     /// Sends a layer to a state, blending over `duration` seconds.
@@ -1062,9 +1065,10 @@ mod tests {
             exits: vec![1],
         };
         let layer = &mut def.layers[0];
-        layer
-            .states
-            .push(StateDef::new("combat", MotionDef::Machine(Box::new(combat))));
+        layer.states.push(StateDef::new(
+            "combat",
+            MotionDef::Machine(Box::new(combat)),
+        ));
         layer.transitions = vec![
             TransitionDef {
                 conditions: when("armed", ConditionTest::Is(true)),
@@ -1120,7 +1124,10 @@ mod tests {
         assert_eq!(weights(&machine, &def), [(1, 1.0)]);
         // the state that is the machine is where its inner state is
         run(&mut machine, &def, 0.25);
-        assert_eq!(machine.layers[0].level.current.as_ref().unwrap().phase, 0.25);
+        assert_eq!(
+            machine.layers[0].level.current.as_ref().unwrap().phase,
+            0.25
+        );
     }
 
     #[test]

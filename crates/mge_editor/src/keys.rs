@@ -593,7 +593,12 @@ pub fn learn_letter_places(
 impl Keymap {
     /// A command that lasts is held: one of its keys is down, with control
     /// and alt when the chord has them. Shift is left out, it flies fast.
-    pub fn held(&self, command: Command, keys: &ButtonInput<KeyCode>, places: &LetterPlaces) -> bool {
+    pub fn held(
+        &self,
+        command: Command,
+        keys: &ButtonInput<KeyCode>,
+        places: &LetterPlaces,
+    ) -> bool {
         let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
         let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
         (self.chords(command).iter()).any(|chord| {
@@ -704,11 +709,23 @@ mod tests {
     #[test]
     fn the_playhead_keys_are_commands_too() {
         let keymap = Keymap::default();
-        assert_eq!(press(&keymap, &[], KeyCode::ArrowLeft, ""), [Command::PreviousFrame]);
-        assert_eq!(press(&keymap, &[SHIFT], KeyCode::ArrowLeft, ""), [Command::PreviousKey]);
-        assert_eq!(press(&keymap, &[], KeyCode::ArrowUp, ""), [Command::NextKey]);
+        assert_eq!(
+            press(&keymap, &[], KeyCode::ArrowLeft, ""),
+            [Command::PreviousFrame]
+        );
+        assert_eq!(
+            press(&keymap, &[SHIFT], KeyCode::ArrowLeft, ""),
+            [Command::PreviousKey]
+        );
+        assert_eq!(
+            press(&keymap, &[], KeyCode::ArrowUp, ""),
+            [Command::NextKey]
+        );
         assert_eq!(press(&keymap, &[], KeyCode::End, ""), [Command::ClipEnd]);
-        assert_eq!(press(&keymap, &[], KeyCode::Backspace, ""), [Command::RemovePoint]);
+        assert_eq!(
+            press(&keymap, &[], KeyCode::Backspace, ""),
+            [Command::RemovePoint]
+        );
     }
 
     #[test]

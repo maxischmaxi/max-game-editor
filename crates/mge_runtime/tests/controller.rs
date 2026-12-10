@@ -436,7 +436,11 @@ fn a_first_person_camera_sits_in_the_eyes() {
     *app.world_mut().get_mut::<CameraInput>(camera).unwrap() = turn;
     run(&mut app, 0.1);
     let eye = *app.world().get::<Transform>(camera).unwrap();
-    assert!(eye.forward().dot(Vec3::NEG_X) > 0.999, "{:?}", eye.forward());
+    assert!(
+        eye.forward().dot(Vec3::NEG_X) > 0.999,
+        "{:?}",
+        eye.forward()
+    );
     let eyes = place(&app, hero) + Vec3::Y * def.height;
     assert!(eye.translation.distance(eyes) < 0.05, "{eye:?} {eyes}");
 }
@@ -471,7 +475,10 @@ fn a_shoulder_camera_sits_to_the_side_and_gives_way_to_walls() {
     run(&mut app, 0.2);
     let eye = app.world().get::<Transform>(camera).unwrap().translation;
     let side = eye.x - pivot.x;
-    assert!(side < 0.25 && side > -0.01, "the camera is {side} to the side");
+    assert!(
+        side < 0.25 && side > -0.01,
+        "the camera is {side} to the side"
+    );
 
     // the left shoulder is free
     app.world_mut()
@@ -481,7 +488,10 @@ fn a_shoulder_camera_sits_to_the_side_and_gives_way_to_walls() {
         .side = -0.6;
     run(&mut app, 0.2);
     let eye = app.world().get::<Transform>(camera).unwrap().translation;
-    assert!((eye.x - pivot.x + 0.6).abs() < 0.02, "the camera is at {eye}");
+    assert!(
+        (eye.x - pivot.x + 0.6).abs() < 0.02,
+        "the camera is at {eye}"
+    );
 }
 
 #[test]
@@ -583,7 +593,10 @@ fn it_rides_a_platform_that_follows_a_path() {
         curve: PathCurve::Straight,
         ..default()
     };
-    let path = app.world_mut().spawn((Path::new(def), Transform::IDENTITY)).id();
+    let path = app
+        .world_mut()
+        .spawn((Path::new(def), Transform::IDENTITY))
+        .id();
     let follow = PathFollowerDef {
         speed: 2.0,
         ..default()

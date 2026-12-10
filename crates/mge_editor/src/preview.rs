@@ -18,13 +18,14 @@ use bevy::{
 };
 use bevy_egui::{EguiContexts, EguiTextureHandle};
 use mge_format::{
-    AssetRef, BakedGeometry, BakedShape, ColliderDef, ColliderShape, ComponentDef, EntityDef, EntityId,
-    LightBakeDef, LightDef, LightKind, MarkerShape, Rgba, ShapeOrigin, SkyDef, TerrainDef, TransformDef, flood, rectangle,
+    AssetRef, BakedGeometry, BakedShape, ColliderDef, ColliderShape, ComponentDef, EntityDef,
+    EntityId, LightBakeDef, LightDef, LightKind, MarkerShape, Rgba, ShapeOrigin, SkyDef,
+    TerrainDef, TransformDef, flood, rectangle,
 };
 use mge_runtime::{
     MapReady, MapRespawned, MapRoot, MapSky, MapSkyShader, MgeColliders, MgeEntity, MgeMap,
-    MgeSpawned, MgeSystems, MgeTerrainTile, MgeTilemapLayer, PrefabInstance, Respawn, TimeOfDay, assets::Deps,
-    terrain::MgeTerrain,
+    MgeSpawned, MgeSystems, MgeTerrainTile, MgeTilemapLayer, PrefabInstance, Respawn, TimeOfDay,
+    assets::Deps, terrain::MgeTerrain,
 };
 
 use crate::{
@@ -380,7 +381,10 @@ fn sync_preview(
             let mut deps = Deps::default();
             deps.add_water(&sea.look, &project_root(), &mut &*server);
             let map = (sea.look.normal_map.as_ref()).and_then(|map| deps.normals.get(map).cloned());
-            commands.spawn((mge_runtime::water::Sea::new(sea, map), ChildOf(preview.root)));
+            commands.spawn((
+                mge_runtime::water::Sea::new(sea, map),
+                ChildOf(preview.root),
+            ));
         }
     }
     if std::mem::take(&mut editor.sky_changed) && sync != Sync::Rebuild {
@@ -647,7 +651,10 @@ fn paint(
         .and_then(|ray| {
             let plane = InfinitePlane3d::new(layer.back());
             let distance = ray.intersect_plane(layer.translation(), plane)?;
-            let local = layer.affine().inverse().transform_point3(ray.get_point(distance));
+            let local = layer
+                .affine()
+                .inverse()
+                .transform_point3(ray.get_point(distance));
             Some((local.truncate() / world_tile_size).floor().as_ivec2())
         });
     let released = mouse.just_released(MouseButton::Left);
@@ -658,8 +665,12 @@ fn paint(
             }
         }
         TileTool::Fill => {
-            if let (true, true, Some(cell)) = (*stroke, mouse.just_pressed(MouseButton::Left), cell) {
-                let cells = editor.selected_layer().map(|layer| flood(layer, cell)).unwrap_or_default();
+            if let (true, true, Some(cell)) = (*stroke, mouse.just_pressed(MouseButton::Left), cell)
+            {
+                let cells = editor
+                    .selected_layer()
+                    .map(|layer| flood(layer, cell))
+                    .unwrap_or_default();
                 editor.ink_tiles(&cells, ink, false);
             }
         }
@@ -676,7 +687,11 @@ fn paint(
                 let place = layer.affine() * Affine3A::from_translation(centre.extend(0.0));
                 let (scale, rotation, translation) = place.to_scale_rotation_translation();
                 let isometry = Isometry3d::new(translation, rotation);
-                gizmos.rect(isometry, size * scale.truncate(), Color::srgb(1.0, 0.8, 0.2));
+                gizmos.rect(
+                    isometry,
+                    size * scale.truncate(),
+                    Color::srgb(1.0, 0.8, 0.2),
+                );
                 if released || !mouse.pressed(MouseButton::Left) {
                     editor.tile_drag = None;
                     if *stroke {
@@ -887,15 +902,19 @@ pub(crate) fn pick(
     // walk up to the document entity the hit mesh belongs to
     let picked = hit.and_then(|(hit, distance)| Some((owner(hit)?, distance)));
     // a map shown beside: the click opens it with what was hit selected
-    let elsewhere = hit.filter(|_| picked.is_none()).and_then(|(hit, distance)| {
-        let mut up = std::iter::once(hit).chain(parents.iter_ancestors(hit));
-        up.find_map(|entity| {
-            let id = entities.get(entity).ok()?.id;
-            let root = parents.iter_ancestors(entity).find(|root| beside.contains(*root))?;
-            let (map, known) = beside.get(root).ok()?;
-            (known.0.get(&id) == Some(&entity)).then_some((map.0, id, distance))
-        })
-    });
+    let elsewhere = hit
+        .filter(|_| picked.is_none())
+        .and_then(|(hit, distance)| {
+            let mut up = std::iter::once(hit).chain(parents.iter_ancestors(hit));
+            up.find_map(|entity| {
+                let id = entities.get(entity).ok()?.id;
+                let root = parents
+                    .iter_ancestors(entity)
+                    .find(|root| beside.contains(*root))?;
+                let (map, known) = beside.get(root).ok()?;
+                (known.0.get(&id) == Some(&entity)).then_some((map.0, id, distance))
+            })
+        });
     // lights, cameras and markers have no mesh, their marks are clicked
     let marks = editor.map().def.entities.iter().filter_map(|entity| {
         let (mark, _) = mark_of(entity)?;
@@ -982,32 +1001,39 @@ const LABEL_LIMIT: usize = 64;
 
 /// The mark an entity gets, with its colour.
 fn mark_of(entity: &EntityDef) -> Option<(Mark, Color)> {
-    entity.components.iter().find_map(|component| match component {
-        ComponentDef::Light(_) => Some((Mark::Light, Color::srgb(1.0, 0.85, 0.3))),
-        ComponentDef::Camera(_) => Some((Mark::Camera, Color::srgb(0.4, 0.7, 1.0))),
-        ComponentDef::Marker(marker) => {
-            let [r, g, b, _] = marker.color.0;
-            Some((Mark::Marker(marker.shape), Color::srgb(r, g, b)))
-        }
-        ComponentDef::ParticleEmitter(_) => Some((Mark::Effect, Color::srgb(1.0, 0.6, 0.9))),
-        ComponentDef::Decal(_) => Some((Mark::Decal, Color::srgb(0.95, 0.6, 0.35))),
-        ComponentDef::ReflectionProbe(probe) => {
-            Some((Mark::Probe(probe.size), Color::srgb(0.6, 0.85, 0.95)))
-        }
-        ComponentDef::LightVolume(volume) => Some((
-            Mark::Volume(volume.size, UVec3::from(volume.cells())),
-            Color::srgb(1.0, 0.8, 0.45),
-        )),
-        ComponentDef::FogVolume(fog) => Some((Mark::Probe(fog.size), Color::srgb(0.75, 0.8, 0.9))),
-        ComponentDef::ReverbZone(zone) => {
-            Some((Mark::Zone(zone.size, zone.fade), Color::srgb(0.45, 0.9, 0.6)))
-        }
-        ComponentDef::AudioSource(source) => {
-            let reach = (source.spatial).then_some((source.reference_distance, source.max_distance));
-            Some((Mark::Sound(reach), Color::srgb(0.45, 0.9, 0.6)))
-        }
-        _ => None,
-    })
+    entity
+        .components
+        .iter()
+        .find_map(|component| match component {
+            ComponentDef::Light(_) => Some((Mark::Light, Color::srgb(1.0, 0.85, 0.3))),
+            ComponentDef::Camera(_) => Some((Mark::Camera, Color::srgb(0.4, 0.7, 1.0))),
+            ComponentDef::Marker(marker) => {
+                let [r, g, b, _] = marker.color.0;
+                Some((Mark::Marker(marker.shape), Color::srgb(r, g, b)))
+            }
+            ComponentDef::ParticleEmitter(_) => Some((Mark::Effect, Color::srgb(1.0, 0.6, 0.9))),
+            ComponentDef::Decal(_) => Some((Mark::Decal, Color::srgb(0.95, 0.6, 0.35))),
+            ComponentDef::ReflectionProbe(probe) => {
+                Some((Mark::Probe(probe.size), Color::srgb(0.6, 0.85, 0.95)))
+            }
+            ComponentDef::LightVolume(volume) => Some((
+                Mark::Volume(volume.size, UVec3::from(volume.cells())),
+                Color::srgb(1.0, 0.8, 0.45),
+            )),
+            ComponentDef::FogVolume(fog) => {
+                Some((Mark::Probe(fog.size), Color::srgb(0.75, 0.8, 0.9)))
+            }
+            ComponentDef::ReverbZone(zone) => Some((
+                Mark::Zone(zone.size, zone.fade),
+                Color::srgb(0.45, 0.9, 0.6),
+            )),
+            ComponentDef::AudioSource(source) => {
+                let reach =
+                    (source.spatial).then_some((source.reference_distance, source.max_distance));
+                Some((Mark::Sound(reach), Color::srgb(0.45, 0.9, 0.6)))
+            }
+            _ => None,
+        })
 }
 
 /// Distance at which the ray meets a mark.
@@ -1056,10 +1082,15 @@ fn draw_markers(
         let entities = map.def.entities.iter().enumerate();
         *zones = (entities)
             .filter_map(|(at, entity)| {
-                let name = entity.components.iter().find_map(|component| match component {
-                    ComponentDef::Trigger(trigger) if !trigger.name.is_empty() => Some(&trigger.name),
-                    _ => None,
-                })?;
+                let name = entity
+                    .components
+                    .iter()
+                    .find_map(|component| match component {
+                        ComponentDef::Trigger(trigger) if !trigger.name.is_empty() => {
+                            Some(&trigger.name)
+                        }
+                        _ => None,
+                    })?;
                 Some((at, name.clone()))
             })
             .collect();
@@ -1098,10 +1129,13 @@ fn draw_markers(
                     gizmos.primitive_3d(&Sphere::new(radius), pose, color);
                 }
             }
-            let kind = entity.components.iter().find_map(|component| match component {
-                ComponentDef::Marker(marker) if !marker.kind.is_empty() => Some(&marker.kind),
-                _ => None,
-            });
+            let kind = entity
+                .components
+                .iter()
+                .find_map(|component| match component {
+                    ComponentDef::Marker(marker) if !marker.kind.is_empty() => Some(&marker.kind),
+                    _ => None,
+                });
             // the name stands above the spot, not behind the camera
             let near = position.distance(eye) < LABEL_RANGE;
             let ahead = camera_transform.forward().dot(position - eye) > 0.0;
@@ -1110,7 +1144,8 @@ fn draw_markers(
                 && labels.0.len() < LABEL_LIMIT
                 && near
                 && ahead
-                && let Ok(place) = camera.world_to_viewport(camera_transform, position + Vec3::Y * 0.25)
+                && let Ok(place) =
+                    camera.world_to_viewport(camera_transform, position + Vec3::Y * 0.25)
             {
                 labels.0.push((place * window.scale_factor(), kind.clone()));
             }
@@ -1132,7 +1167,11 @@ fn draw_markers(
             // the box it lights is drawn when it is the one worked on
             if editor.selection == Some(entity.id) {
                 let pose = Isometry3d::new(position, transform.rotation());
-                gizmos.primitive_3d(&Cuboid::from_size(size.max(Vec3::splat(0.01))), pose, accent);
+                gizmos.primitive_3d(
+                    &Cuboid::from_size(size.max(Vec3::splat(0.01))),
+                    pose,
+                    accent,
+                );
             }
         } else if let Mark::Volume(size, cells) = mark {
             gizmos.sphere(Isometry3d::from_translation(position), 0.15, color);
@@ -1147,7 +1186,8 @@ fn draw_markers(
                 let cells = cells.to_array();
                 let count = cells.iter().product::<u32>() as usize;
                 for point in 0..count {
-                    let local = mge_runtime::cell_point(cells, point) * mge_runtime::light_box(size);
+                    let local =
+                        mge_runtime::cell_point(cells, point) * mge_runtime::light_box(size);
                     let at = position + rotation * local;
                     // inside something it takes the light of its neighbours
                     let color = match grid {
@@ -1172,7 +1212,10 @@ fn draw_markers(
         } else if mark == Mark::Effect {
             gizmos.sphere(Isometry3d::from_translation(position), 0.15, color);
             gizmos.arrow(position, position + transform.up() * 0.6, color);
-        } else if !matches!(mark, Mark::Marker(MarkerShape::Box { .. } | MarkerShape::Sphere { .. })) {
+        } else if !matches!(
+            mark,
+            Mark::Marker(MarkerShape::Box { .. } | MarkerShape::Sphere { .. })
+        ) {
             gizmos.sphere(Isometry3d::from_translation(position), 0.15, color);
             gizmos.arrow(position, position + transform.forward() * 0.6, color);
         }
@@ -1269,7 +1312,11 @@ const TRIMESH_WIRE_LIMIT: usize = 30_000;
 fn draw_characters(
     editor: Res<Editor>,
     index: Res<LiveIndex>,
-    characters: Query<(Entity, &GlobalTransform, &mge_runtime::controller::CharacterController)>,
+    characters: Query<(
+        Entity,
+        &GlobalTransform,
+        &mge_runtime::controller::CharacterController,
+    )>,
     mut gizmos: Gizmos,
 ) {
     if !editor.show_colliders || editor.staging() {
@@ -1301,7 +1348,11 @@ fn draw_characters(
         let slope = def.max_slope.clamp(0.0, 89.0).to_radians();
         let foot = feet + ahead * radius;
         gizmos.line(foot, foot + ahead, color);
-        gizmos.line(foot, foot + ahead * slope.cos() + Vec3::Y * slope.sin(), color);
+        gizmos.line(
+            foot,
+            foot + ahead * slope.cos() + Vec3::Y * slope.sin(),
+            color,
+        );
     }
 }
 
@@ -1396,7 +1447,9 @@ fn draw_colliders(
     }
     wires.frame = wires.frame.wrapping_add(1);
     let now = wires.frame;
-    wires.meshes.retain(|(entity, _), _| colliders.contains(*entity));
+    wires
+        .meshes
+        .retain(|(entity, _), _| colliders.contains(*entity));
     wires.edges_of.retain(|(mesh, _), _| meshes.contains(*mesh));
     let docs: HashMap<&AssetRef, &crate::project::ColliderDoc> = (editor.project.colliders)
         .iter()
@@ -1468,7 +1521,11 @@ fn draw_colliders(
                         look,
                         offset,
                         parts: Vec::new(),
-                        bones: follows.iter().flatten().filter(|(bone, _)| bone.is_some()).count(),
+                        bones: follows
+                            .iter()
+                            .flatten()
+                            .filter(|(bone, _)| bone.is_some())
+                            .count(),
                         waiting: follows.iter().flatten().any(|(bone, _)| bone.is_none()),
                         frame: now,
                     };
@@ -1551,7 +1608,12 @@ fn draw_colliders(
                         let stride = stride(edges.len(), marked);
                         let handle = lines.add(lines_of(edges, stride, look.color()));
                         // these follow the meshes, the offset does not move them
-                        let part = (ColliderWire, wire(handle), Transform::IDENTITY, ChildOf(entity));
+                        let part = (
+                            ColliderWire,
+                            wire(handle),
+                            Transform::IDENTITY,
+                            ChildOf(entity),
+                        );
                         drawn.parts.push(commands.spawn(part).id());
                     }
                     if let Some(old) = wires.drawn.insert(key, drawn) {
@@ -1662,9 +1724,8 @@ fn mesh_wires(
             }
         }
         found = true;
-        let moved = |[from, to]: &[Vec3; 2]| {
-            [matrix.transform_point3(*from), matrix.transform_point3(*to)]
-        };
+        let moved =
+            |[from, to]: &[Vec3; 2]| [matrix.transform_point3(*from), matrix.transform_point3(*to)];
         edges.extend(edges_of[&key].iter().map(moved));
     }
     found.then_some(edges)
@@ -1711,7 +1772,8 @@ fn hold_offset_grip(
     state: Res<TransformGizmoState>,
     mut grips: Query<(Entity, &ChildOf, &mut Transform), With<OffsetGrip>>,
 ) {
-    let busy = editor.painting() || editor.terraforming() || editor.staging() || editor.editing_path();
+    let busy =
+        editor.painting() || editor.terraforming() || editor.staging() || editor.editing_path();
     let wanted = editor
         .selected_collider()
         .filter(|_| !busy)
@@ -1922,7 +1984,10 @@ mod light_tests {
         keep(&mut editor, id, &bake).unwrap();
 
         let path = light_path(editor.map(), id);
-        assert!(path.as_str().ends_with(&format!("_{}.light", id.0)), "{path:?}");
+        assert!(
+            path.as_str().ends_with(&format!("_{}.light", id.0)),
+            "{path:?}"
+        );
         let written = std::fs::read(root.join(path.as_str())).unwrap();
         assert_eq!(LightBakeDef::from_bytes(&written).unwrap(), bake);
         let kept = |editor: &Editor| match &editor.entity(id).unwrap().components[0] {

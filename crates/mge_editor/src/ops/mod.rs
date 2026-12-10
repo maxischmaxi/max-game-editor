@@ -415,7 +415,8 @@ pub fn pump(world: &mut World) {
                     (running.answer)(result);
                     continue;
                 }
-                let Some(request) = (inner.held.pop_front()).or_else(|| inner.receiver.try_recv().ok())
+                let Some(request) =
+                    (inner.held.pop_front()).or_else(|| inner.receiver.try_recv().ok())
                 else {
                     return;
                 };
@@ -740,7 +741,9 @@ pub mod tests {
             assert!(std::time::Instant::now() < deadline, "the wait never ended");
             std::thread::sleep(std::time::Duration::from_millis(2));
         };
-        let Ok(reply) = answer else { panic!("the wait failed") };
+        let Ok(reply) = answer else {
+            panic!("the wait failed")
+        };
         assert_eq!(reply.structured["finished"], true);
         let _ = std::fs::remove_dir_all(root);
     }

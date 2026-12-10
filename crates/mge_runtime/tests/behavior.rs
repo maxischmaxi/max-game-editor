@@ -175,7 +175,10 @@ fn a_sequence_walks_then_waits() {
     let entity = walker(&mut app, Vec3::new(2.0, 0.0, 4.0), behavior);
 
     run(&mut app, 1.0);
-    assert!(!mind(&app, entity).flag("there"), "eight metres take longer");
+    assert!(
+        !mind(&app, entity).flag("there"),
+        "eight metres take longer"
+    );
     assert!(place(&app, entity).x > 3.0, "it is on its way");
     run(&mut app, 2.5);
     assert!(mind(&app, entity).flag("there"));
@@ -237,7 +240,10 @@ fn it_follows_somebody_who_moves() {
     let gap = place(&app, hunter).distance(place(&app, prey));
     assert!(gap < 1.6 && gap > 1.0, "it stops in reach: {gap}");
 
-    app.world_mut().get_mut::<Transform>(prey).unwrap().translation = Vec3::new(10.0, 0.0, 25.0);
+    app.world_mut()
+        .get_mut::<Transform>(prey)
+        .unwrap()
+        .translation = Vec3::new(10.0, 0.0, 25.0);
     run(&mut app, 8.0);
     let gap = place(&app, hunter).distance(place(&app, prey));
     assert!(gap < 1.6, "it went after it: {gap}");
@@ -365,7 +371,10 @@ fn parallel_ends_with_the_first_or_with_all() {
     assert!(!stopped.lock().unwrap().is_empty(), "the other was ended");
     let held: Vec<_> = mind(&app, all).trace().collect();
     assert!(held.contains(&(1, BehaviorStatus::Running)), "{held:?}");
-    assert!(!held.iter().any(|(node, _)| *node == 2), "done is not asked again: {held:?}");
+    assert!(
+        !held.iter().any(|(node, _)| *node == 2),
+        "done is not asked again: {held:?}"
+    );
 }
 
 #[test]
@@ -456,7 +465,9 @@ fn it_picks_places_to_wander_to() {
     let mut spots = Vec::new();
     for _ in 0..12 {
         run(&mut app, 1.0);
-        let spot = mind(&app, entity).point("spot").expect("a place was picked");
+        let spot = mind(&app, entity)
+            .point("spot")
+            .expect("a place was picked");
         if spots.last() != Some(&spot) {
             spots.push(spot);
         }
@@ -473,12 +484,18 @@ fn pausing_ends_what_runs() {
     let behavior = MgeBehavior::from_def(def).with("goal", Vec3::new(18.0, 0.0, 2.0));
     let entity = walker(&mut app, Vec3::new(2.0, 0.0, 2.0), behavior);
     run(&mut app, 1.0);
-    app.world_mut().get_mut::<MgeBehavior>(entity).unwrap().paused = true;
+    app.world_mut()
+        .get_mut::<MgeBehavior>(entity)
+        .unwrap()
+        .paused = true;
     run(&mut app, 0.2);
     let stood = place(&app, entity);
     run(&mut app, 1.0);
     assert!(place(&app, entity).distance(stood) < 0.01, "it stands");
-    app.world_mut().get_mut::<MgeBehavior>(entity).unwrap().paused = false;
+    app.world_mut()
+        .get_mut::<MgeBehavior>(entity)
+        .unwrap()
+        .paused = false;
     run(&mut app, 1.0);
     assert!(place(&app, entity).x > stood.x + 1.0, "it goes on");
 }
@@ -541,7 +558,10 @@ fn a_map_gives_a_tree_to_an_entity() {
     guard.components = vec![ComponentDef::Behavior(BehaviorRefDef {
         asset: TREE.into(),
         values: [
-            ("friend".to_owned(), PropertyValue::Entity(Some(EntityId(2)))),
+            (
+                "friend".to_owned(),
+                PropertyValue::Entity(Some(EntityId(2))),
+            ),
             ("calm".to_owned(), PropertyValue::Bool(true)),
         ]
         .into(),
@@ -587,5 +607,9 @@ fn a_map_gives_a_tree_to_an_entity() {
     let behavior = mind(&app, guard);
     assert_eq!(behavior.entity("friend"), Some(friend));
     assert!(behavior.flag("calm"), "the map wins over the tree");
-    assert_eq!(behavior.number("tries"), Some(3.0), "the tree fills the rest");
+    assert_eq!(
+        behavior.number("tries"),
+        Some(3.0),
+        "the tree fills the rest"
+    );
 }

@@ -41,7 +41,9 @@ fn run(app: &mut App, seconds: f32) {
 
 /// Looks along -z from the origin, as everything does that was not turned.
 fn watcher(app: &mut App, def: PerceptionDef) -> Entity {
-    app.world_mut().spawn((Perception::new(def), Transform::default())).id()
+    app.world_mut()
+        .spawn((Perception::new(def), Transform::default()))
+        .id()
 }
 
 fn tagged(app: &mut App, tag: &str, at: Vec3) -> Entity {
@@ -51,7 +53,10 @@ fn tagged(app: &mut App, tag: &str, at: Vec3) -> Entity {
 }
 
 fn move_to(app: &mut App, entity: Entity, at: Vec3) {
-    app.world_mut().get_mut::<Transform>(entity).unwrap().translation = at;
+    app.world_mut()
+        .get_mut::<Transform>(entity)
+        .unwrap()
+        .translation = at;
 }
 
 fn sees(app: &App, watcher: Entity, target: Entity) -> bool {
@@ -101,18 +106,34 @@ fn it_sees_what_is_in_front_of_it_and_has_its_tag() {
     move_to(&mut app, ahead, Vec3::new(2.0, 0.0, 6.0));
     run(&mut app, 0.5);
     assert!(!sees(&app, guard, ahead));
-    let known = app.world().get::<Perception>(guard).unwrap().known().to_vec();
+    let known = app
+        .world()
+        .get::<Perception>(guard)
+        .unwrap()
+        .known()
+        .to_vec();
     assert_eq!(known.len(), 1);
     // where it was seen last, not where it is
-    assert!(known[0].point.distance(Vec3::new(0.0, 0.0, -8.0)) < 0.01, "{known:?}");
+    assert!(
+        known[0].point.distance(Vec3::new(0.0, 0.0, -8.0)) < 0.01,
+        "{known:?}"
+    );
     assert!(lost.lock().unwrap().is_empty());
     run(&mut app, 1.0);
-    assert!(app.world().get::<Perception>(guard).unwrap().known().is_empty());
+    assert!(
+        app.world()
+            .get::<Perception>(guard)
+            .unwrap()
+            .known()
+            .is_empty()
+    );
     assert_eq!(*lost.lock().unwrap(), [(guard, ahead)]);
 
     // it turns around and sees the two behind it
-    app.world_mut().get_mut::<Transform>(guard).unwrap().rotation =
-        Quat::from_rotation_y(std::f32::consts::PI);
+    app.world_mut()
+        .get_mut::<Transform>(guard)
+        .unwrap()
+        .rotation = Quat::from_rotation_y(std::f32::consts::PI);
     run(&mut app, 0.5);
     assert!(sees(&app, guard, ahead) && sees(&app, guard, behind));
     assert_eq!(spotted.lock().unwrap().len(), 3);
@@ -153,7 +174,9 @@ fn a_wall_hides_what_is_behind_it() {
     run(&mut app, 0.5);
     assert!(!sees(&app, guard, player));
     // a body of its own does not stand in its way, the one it looks at neither
-    app.world_mut().entity_mut(guard).insert((RigidBody::Kinematic, Collider::capsule(0.4, 1.0)));
+    app.world_mut()
+        .entity_mut(guard)
+        .insert((RigidBody::Kinematic, Collider::capsule(0.4, 1.0)));
     (app.world_mut().entity_mut(player))
         .insert((RigidBody::Kinematic, Collider::capsule(0.4, 1.0)));
     app.world_mut().despawn(wall);
@@ -213,14 +236,23 @@ fn a_noise_is_heard_as_far_as_it_carries() {
     heard.lock().unwrap().clear();
 
     // nobody hears itself, nor what it carries
-    let gun = app.world_mut().spawn((Transform::default(), ChildOf(keen))).id();
+    let gun = app
+        .world_mut()
+        .spawn((Transform::default(), ChildOf(keen)))
+        .id();
     app.world_mut().write_message(noise(100.0, Some(gun)));
     app.world_mut().write_message(noise(100.0, Some(guard)));
     run(&mut app, 0.1);
     let heard = heard.lock().unwrap().clone();
     assert_eq!(heard.len(), 2, "{heard:?}");
-    assert_eq!(heard.iter().filter(|(entity, _)| *entity == keen).count(), 1);
-    assert_eq!(heard.iter().filter(|(entity, _)| *entity == guard).count(), 1);
+    assert_eq!(
+        heard.iter().filter(|(entity, _)| *entity == keen).count(),
+        1
+    );
+    assert_eq!(
+        heard.iter().filter(|(entity, _)| *entity == guard).count(),
+        1
+    );
 }
 
 #[test]
@@ -246,7 +278,11 @@ fn its_behavior_tree_gets_who_it_sees_and_where() {
         ..default()
     };
     let guard = (app.world_mut())
-        .spawn((Perception::new(def), MgeBehavior::from_def(tree), Transform::default()))
+        .spawn((
+            Perception::new(def),
+            MgeBehavior::from_def(tree),
+            Transform::default(),
+        ))
         .id();
     let mind = |app: &App| app.world().get::<MgeBehavior>(guard).unwrap().clone();
     run(&mut app, 0.5);

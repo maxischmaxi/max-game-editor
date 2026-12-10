@@ -37,8 +37,19 @@ type Unreal = Or<(
 /// How far the wall is on each side: +x, -x, +y, -y, +z, -z in the axes of
 /// the volume. `ray` returns the distance a ray from a point along a
 /// direction hits something at.
-pub fn walls(middle: Vec3, rotation: Quat, mut ray: impl FnMut(Vec3, Vec3) -> Option<f32>) -> [Option<f32>; 6] {
-    let axes = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
+pub fn walls(
+    middle: Vec3,
+    rotation: Quat,
+    mut ray: impl FnMut(Vec3, Vec3) -> Option<f32>,
+) -> [Option<f32>; 6] {
+    let axes = [
+        Vec3::X,
+        Vec3::NEG_X,
+        Vec3::Y,
+        Vec3::NEG_Y,
+        Vec3::Z,
+        Vec3::NEG_Z,
+    ];
     axes.map(|axis| {
         let along = rotation * axis;
         // two axes across this one, the rays start a little beside the middle
@@ -73,13 +84,23 @@ fn fit(
     places: Query<&GlobalTransform>,
     parents: Query<&ChildOf>,
     unreal: Query<(), Unreal>,
-    helpers: Query<(), Or<(With<mge_runtime::LightVolume>, With<mge_runtime::ReflectionProbe>)>>,
+    helpers: Query<
+        (),
+        Or<(
+            With<mge_runtime::LightVolume>,
+            With<mge_runtime::ReflectionProbe>,
+        )>,
+    >,
     mut ray_cast: MeshRayCast,
 ) {
     let Some(id) = editor.fit_volume.take() else {
         return;
     };
-    let Some(place) = index.0.get(&id).and_then(|live| Some((*live, places.get(*live).ok()?))) else {
+    let Some(place) = index
+        .0
+        .get(&id)
+        .and_then(|live| Some((*live, places.get(*live).ok()?)))
+    else {
         let error = "the light volume is not in the view yet".to_owned();
         editor.status = error.clone();
         editor.fit_outcome = Some(Err(error));
@@ -99,10 +120,16 @@ fn fit(
     });
     let open = found.iter().filter(|wall| wall.is_none()).count();
     let (world_middle, size) = fitted(middle, rotation, found);
-    let parent = parents.get(live).ok().and_then(|parent| places.get(parent.parent()).ok());
+    let parent = parents
+        .get(live)
+        .ok()
+        .and_then(|parent| places.get(parent.parent()).ok());
     apply(&mut editor, id, parent, world_middle, size);
     let said = match open {
-        0 => format!("the light volume fills {:.1} × {:.1} × {:.1} m", size.x, size.y, size.z),
+        0 => format!(
+            "the light volume fills {:.1} × {:.1} × {:.1} m",
+            size.x, size.y, size.z
+        ),
         _ => format!(
             "the light volume fills {:.1} × {:.1} × {:.1} m, {open} sides found no wall and were left open",
             size.x, size.y, size.z
@@ -114,7 +141,13 @@ fn fit(
 
 /// Puts the middle of the volume at `middle` in the world and gives it
 /// `size` there, `parent` is where the entity hangs.
-pub fn apply(editor: &mut Editor, id: EntityId, parent: Option<&GlobalTransform>, middle: Vec3, size: Vec3) {
+pub fn apply(
+    editor: &mut Editor,
+    id: EntityId,
+    parent: Option<&GlobalTransform>,
+    middle: Vec3,
+    size: Vec3,
+) {
     let Some(mut after) = editor.entity(id).cloned() else {
         return;
     };
@@ -181,7 +214,10 @@ mod tests {
     #[test]
     fn a_post_in_front_of_a_wall_is_outvoted() {
         // the ray through the middle along +x hits a post at 1 m
-        let post = |start: Vec3, along: Vec3| match along.x > 0.5 && start.y.abs() < 0.01 && start.z.abs() < 0.01 {
+        let post = |start: Vec3, along: Vec3| match along.x > 0.5
+            && start.y.abs() < 0.01
+            && start.z.abs() < 0.01
+        {
             true => Some(1.0),
             false => room(start, along),
         };
@@ -191,7 +227,9 @@ mod tests {
 
     #[test]
     fn a_side_without_a_wall_stays_open() {
-        let found = walls(Vec3::ZERO, Quat::IDENTITY, |_, along: Vec3| (along.y < -0.5).then_some(1.0));
+        let found = walls(Vec3::ZERO, Quat::IDENTITY, |_, along: Vec3| {
+            (along.y < -0.5).then_some(1.0)
+        });
         let (at, size) = fitted(Vec3::ZERO, Quat::IDENTITY, found);
         assert_eq!(size, Vec3::new(2.0 * OPEN, OPEN + 1.0, 2.0 * OPEN));
         assert_eq!(at, Vec3::new(0.0, (OPEN - 1.0) / 2.0, 0.0));
@@ -213,12 +251,22 @@ mod tests {
         let (mut editor, _root) = crate::ops::tests::editor("fit");
         let volume = ComponentDef::LightVolume(mge_format::LightVolumeDef::default());
         let id = editor.add_entity("room light", None, vec![volume]);
-        apply(&mut editor, id, None, Vec3::new(0.5, 0.0, -1.0), Vec3::new(8.0, 3.0, 7.02));
+        apply(
+            &mut editor,
+            id,
+            None,
+            Vec3::new(0.5, 0.0, -1.0),
+            Vec3::new(8.0, 3.0, 7.02),
+        );
         let entity = editor.entity(id).unwrap();
         assert_eq!(entity.transform.translation, Vec3::new(0.5, 0.0, -1.0));
         let ComponentDef::LightVolume(volume) = &entity.components[0] else {
             panic!("the volume is gone");
         };
-        assert!(volume.size.distance(Vec3::new(8.0, 3.0, 7.0)) < 1e-4, "{}", volume.size);
+        assert!(
+            volume.size.distance(Vec3::new(8.0, 3.0, 7.0)) < 1e-4,
+            "{}",
+            volume.size
+        );
     }
 }

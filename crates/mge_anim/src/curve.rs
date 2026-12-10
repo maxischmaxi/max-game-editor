@@ -11,7 +11,9 @@ pub fn eval(curve: &ScalarCurve, t: f32) -> Option<f32> {
     if t >= last.t {
         return Some(last.v);
     }
-    let next = keys.partition_point(|key| key.t <= t).clamp(1, keys.len() - 1);
+    let next = keys
+        .partition_point(|key| key.t <= t)
+        .clamp(1, keys.len() - 1);
     Some(between(&keys[next - 1], &keys[next], t))
 }
 

@@ -85,8 +85,16 @@ impl MgeTerrain {
                 ScatterSource::Missing
             }
         };
-        let scatter = def.scatter.iter().map(|kind| source(&kind.source)).collect();
-        let cover = def.cover.iter().map(|cover| source(&cover.source)).collect();
+        let scatter = def
+            .scatter
+            .iter()
+            .map(|kind| source(&kind.source))
+            .collect();
+        let cover = def
+            .cover
+            .iter()
+            .map(|cover| source(&cover.source))
+            .collect();
         let lods = def
             .scatter
             .iter()
@@ -280,7 +288,11 @@ impl TerrainScatter {
             kind,
             cull_distance: look.cull_distance,
             reach,
-            sway: if look.sway.is_finite() { look.sway.max(0.0) } else { 0.0 },
+            sway: if look.sway.is_finite() {
+                look.sway.max(0.0)
+            } else {
+                0.0
+            },
             stands: None,
             source: look.source.clone(),
             objects,
@@ -1390,8 +1402,10 @@ impl FlatSources<'_> {
                     let (low, high) = (*bounds.entry(id).or_insert_with(|| {
                         let aabb = match meshes.get(id).and_then(|mesh| mesh.get_aabb()) {
                             Some(aabb) => aabb,
-                            None => level_data(&self.cache, meshes, &self.lod_meshes, &self.server, id)?
-                                .get_aabb()?,
+                            None => {
+                                level_data(&self.cache, meshes, &self.lod_meshes, &self.server, id)?
+                                    .get_aabb()?
+                            }
                         };
                         Some((Vec3::from(aabb.min()), Vec3::from(aabb.max())))
                     }))?;
@@ -2107,19 +2121,22 @@ pub(crate) fn sync_terrain(
                 .filter(|coord| state.tiles.contains_key(*coord))
                 .filter_map(|coord| Some((*coord, tile_at(*coord)?)))
                 .collect();
-            ComputeTaskPool::get().scope(|scope| {
-                for chunk in tiles.chunks(tiles.len().div_ceil(8).max(1)) {
-                    scope.spawn(async move {
-                        chunk
-                            .iter()
-                            .map(|(coord, tile)| (*coord, scatter_transforms(layout, tile, kinds)))
-                            .collect::<Vec<_>>()
-                    });
-                }
-            })
-            .into_iter()
-            .flatten()
-            .collect()
+            ComputeTaskPool::get()
+                .scope(|scope| {
+                    for chunk in tiles.chunks(tiles.len().div_ceil(8).max(1)) {
+                        scope.spawn(async move {
+                            chunk
+                                .iter()
+                                .map(|(coord, tile)| {
+                                    (*coord, scatter_transforms(layout, tile, kinds))
+                                })
+                                .collect::<Vec<_>>()
+                        });
+                    }
+                })
+                .into_iter()
+                .flatten()
+                .collect()
         };
         for (coord, wanted) in placed {
             if let (Some(tile_state), Some(tile)) = (state.tiles.get_mut(&coord), tile_at(coord)) {

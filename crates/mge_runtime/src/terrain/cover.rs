@@ -3,8 +3,8 @@
 //! chunks near the camera on other threads and let go again behind it.
 
 use bevy::asset::{AssetId, RenderAssetUsages};
-use bevy::light::NotShadowCaster;
 use bevy::camera::visibility::VisibilityRange;
+use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
@@ -12,7 +12,9 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 use mge_format::{GroundCoverDef, TerrainTile};
 
 use super::mesh::TileLayout;
-use super::sync::{FlatPart, FlatSources, MgeTerrain, ScatterSource, TerrainDraft, TerrainTiles, surface};
+use super::sync::{
+    FlatPart, FlatSources, MgeTerrain, ScatterSource, TerrainDraft, TerrainTiles, surface,
+};
 use crate::assets::MgeTerrainTile;
 use crate::stream::StreamAnchor;
 use crate::wind::{WindMaterial, Winds};
@@ -61,12 +63,18 @@ pub struct TerrainCover {
 impl TerrainCover {
     /// Chunks that stand on the ground.
     pub fn grown(&self) -> usize {
-        self.chunks.values().filter(|chunk| chunk.entity.is_some()).count()
+        self.chunks
+            .values()
+            .filter(|chunk| chunk.entity.is_some())
+            .count()
     }
 
     /// Chunks that are growing on other threads.
     pub fn growing(&self) -> usize {
-        self.chunks.values().filter(|chunk| chunk.task.is_some()).count()
+        self.chunks
+            .values()
+            .filter(|chunk| chunk.task.is_some())
+            .count()
     }
 }
 
@@ -124,13 +132,20 @@ pub(crate) fn plugin(app: &mut App) {
 
 /// The part of the cover the graphics settings let grow.
 fn quality(settings: Option<&crate::graphics::GraphicsSettings>) -> f32 {
-    settings.map_or(1.0, |settings| settings.effects.ground_cover.clamp(0.0, 1.0))
+    settings.map_or(1.0, |settings| {
+        settings.effects.ground_cover.clamp(0.0, 1.0)
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
 fn grow(
     mut commands: Commands,
-    mut terrains: Query<(Entity, &MgeTerrain, &TerrainTiles, Option<&mut TerrainCover>)>,
+    mut terrains: Query<(
+        Entity,
+        &MgeTerrain,
+        &TerrainTiles,
+        Option<&mut TerrainCover>,
+    )>,
     tile_assets: Res<Assets<MgeTerrainTile>>,
     mut events: MessageReader<AssetEvent<MgeTerrainTile>>,
     draft: Res<TerrainDraft>,
@@ -190,7 +205,9 @@ fn grow(
         }
         // chunks of tiles that are gone go with them
         let present: HashMap<IVec2, Entity> = tiles.iter().collect();
-        cover.chunks.retain(|key, _| present.contains_key(&key.tile));
+        cover
+            .chunks
+            .retain(|key, _| present.contains_key(&key.tile));
         if cover.looks.is_empty() {
             continue;
         }
@@ -229,7 +246,8 @@ fn grow(
                             chunk: UVec2::new(x, z),
                         };
                         let chunk = cover.chunks.get(&key);
-                        let shown = chunk.is_some_and(|chunk| chunk.entity.is_some() || chunk.task.is_some());
+                        let shown = chunk
+                            .is_some_and(|chunk| chunk.entity.is_some() || chunk.task.is_some());
                         let keep = if shown { reach + LET_GO } else { reach };
                         if near > keep {
                             continue;
@@ -275,9 +293,10 @@ fn grow(
             let middle = chunk_middle(layout, size, key.chunk, &tile_assets, terrain, key.tile);
             let parts = match grown {
                 Grown::Blades(mesh) => {
-                    let (Some(meshes), Some(material)) =
-                        (flat.meshes(), cover.materials[key.cover as usize].first().cloned())
-                    else {
+                    let (Some(meshes), Some(material)) = (
+                        flat.meshes(),
+                        cover.materials[key.cover as usize].first().cloned(),
+                    ) else {
                         continue;
                     };
                     vec![(meshes.add(*mesh), material)]
@@ -288,7 +307,15 @@ fn grow(
                         continue;
                     };
                     let materials = &mut cover.materials[key.cover as usize];
-                    model_parts(&mut flat, &mut winds, bases.as_deref(), materials, &look.def, &parts, &objects)
+                    model_parts(
+                        &mut flat,
+                        &mut winds,
+                        bases.as_deref(),
+                        materials,
+                        &look.def,
+                        &parts,
+                        &objects,
+                    )
                 }
                 Grown::Nothing => Vec::new(),
             };
@@ -369,7 +396,9 @@ fn grow(
                             })
                             .collect(),
                     ),
-                    (false, false) => Grown::Blades(Box::new(blades(&look, &objects, middle, level, &tile, layout))),
+                    (false, false) => Grown::Blades(Box::new(blades(
+                        &look, &objects, middle, level, &tile, layout,
+                    ))),
                 }
             });
             chunk.task = Some((version, level, task));
@@ -409,7 +438,11 @@ fn chunk_middle(
     terrain: &MgeTerrain,
     coord: IVec2,
 ) -> Vec3 {
-    match terrain.tiles.get(&coord).and_then(|handle| tiles.get(handle)) {
+    match terrain
+        .tiles
+        .get(&coord)
+        .and_then(|handle| tiles.get(handle))
+    {
         Some(tile) if tile.tile.fits(layout.cells) => middle_of(layout, &tile.tile, size, chunk),
         _ => {
             let corner = (chunk.as_vec2() + 0.5) * size - layout.tile_size * 0.5;
@@ -435,16 +468,29 @@ fn hash(seeds: [u32; 5], salt: u32) -> f32 {
 fn weight_at(layout: TileLayout, tile: &TerrainTile, layer: u8, point: Vec2) -> f32 {
     let samples = layout.cells as i32 + 1;
     let local = (point / layout.cell_size()).clamp(Vec2::ZERO, Vec2::splat(layout.cells as f32));
-    let cell = local.floor().as_ivec2().min(IVec2::splat(samples - 2)).max(IVec2::ZERO);
+    let cell = local
+        .floor()
+        .as_ivec2()
+        .min(IVec2::splat(samples - 2))
+        .max(IVec2::ZERO);
     let f = local - cell.as_vec2();
-    let at = |x: i32, z: i32| tile.weight(layer, ((cell.x + x) + (cell.y + z) * samples) as usize) as f32 / 255.0;
+    let at = |x: i32, z: i32| {
+        tile.weight(layer, ((cell.x + x) + (cell.y + z) * samples) as usize) as f32 / 255.0
+    };
     let bottom = at(0, 0) + (at(1, 0) - at(0, 0)) * f.x;
     let top = at(0, 1) + (at(1, 1) - at(0, 1)) * f.x;
     bottom + (top - bottom) * f.y
 }
 
 /// Where a cover grows in a chunk, below the tile.
-fn places_in(layout: TileLayout, tile: &TerrainTile, look: &Look, key: ChunkKey, size: f32, level: u8) -> Vec<Place> {
+fn places_in(
+    layout: TileLayout,
+    tile: &TerrainTile,
+    look: &Look,
+    key: ChunkKey,
+    size: f32,
+    level: u8,
+) -> Vec<Place> {
     let def = &look.def;
     let model = !matches!(look.source, ScatterSource::Missing);
     let most = if model { MOST_OBJECTS } else { MOST_BLADES };
@@ -463,7 +509,15 @@ fn places_in(layout: TileLayout, tile: &TerrainTile, look: &Look, key: ChunkKey,
     let half = layout.tile_size * 0.5;
     let cells = layout.cells as usize;
     let steep = def.max_slope.to_radians().cos();
-    let seeds = |x: i32, z: i32| [key.cover as u32, key.tile.x as u32, key.tile.y as u32, x as u32, z as u32];
+    let seeds = |x: i32, z: i32| {
+        [
+            key.cover as u32,
+            key.tile.x as u32,
+            key.tile.y as u32,
+            x as u32,
+            z as u32,
+        ]
+    };
     let mut places = Vec::new();
     for z in first.y..last.y {
         for x in first.x..last.x {
@@ -471,7 +525,8 @@ fn places_in(layout: TileLayout, tile: &TerrainTile, look: &Look, key: ChunkKey,
             if hash(seed, 7) > thin {
                 continue;
             }
-            let point = (Vec2::new(x as f32, z as f32) + Vec2::new(hash(seed, 1), hash(seed, 2))) * spacing;
+            let point =
+                (Vec2::new(x as f32, z as f32) + Vec2::new(hash(seed, 1), hash(seed, 2))) * spacing;
             if point.cmplt(low).any() || point.cmpge(high).any() {
                 continue;
             }
@@ -479,7 +534,9 @@ fn places_in(layout: TileLayout, tile: &TerrainTile, look: &Look, key: ChunkKey,
             if weight < def.min_weight.max(1.0e-3) || hash(seed, 3) > weight {
                 continue;
             }
-            let cell = (point / layout.cell_size()).as_uvec2().min(UVec2::splat(layout.cells - 1));
+            let cell = (point / layout.cell_size())
+                .as_uvec2()
+                .min(UVec2::splat(layout.cells - 1));
             if tile.is_hole(cell.x as usize + cell.y as usize * cells) {
                 continue;
             }
@@ -500,7 +557,14 @@ fn places_in(layout: TileLayout, tile: &TerrainTile, look: &Look, key: ChunkKey,
 
 /// One mesh of the blades of a chunk, around its middle. Every blade is
 /// five vertices: two at its foot, two half up and its tip.
-fn blades(look: &Look, places: &[Place], middle: Vec3, level: u8, tile: &TerrainTile, layout: TileLayout) -> Mesh {
+fn blades(
+    look: &Look,
+    places: &[Place],
+    middle: Vec3,
+    level: u8,
+    tile: &TerrainTile,
+    layout: TileLayout,
+) -> Mesh {
     let def = &look.def;
     let wide = if level == 0 { 1.0 } else { 1.0 / THIN.sqrt() };
     let count = places.len();
@@ -514,13 +578,23 @@ fn blades(look: &Look, places: &[Place], middle: Vec3, level: u8, tile: &Terrain
     let tip = Vec3::from(def.tip_color);
     let half = layout.tile_size * 0.5;
     for (index, place) in places.iter().enumerate() {
-        let seed = [index as u32, place.at.x.to_bits(), place.at.z.to_bits(), 0, 0];
+        let seed = [
+            index as u32,
+            place.at.x.to_bits(),
+            place.at.z.to_bits(),
+            0,
+            0,
+        ];
         let tall = def.height * place.scale;
         let width = def.width * place.scale * wide;
         let side = Vec3::new(place.yaw.cos(), 0.0, place.yaw.sin());
         // blades lean a little, each its own way
         let lean_way = Vec3::new(-side.z, 0.0, side.x) * (hash(seed, 6) - 0.5) * 0.6 * tall;
-        let (_, normal) = surface(layout, tile, Vec2::new(place.at.x + half, place.at.z + half));
+        let (_, normal) = surface(
+            layout,
+            tile,
+            Vec2::new(place.at.x + half, place.at.z + half),
+        );
         let shade = 1.0 + def.color_spread * (hash(seed, 8) * 2.0 - 1.0);
         let hue = Vec3::new(1.0 + def.color_spread * (hash(seed, 9) - 0.5), 1.0, 1.0);
         let foot = place.at - middle;
@@ -540,7 +614,10 @@ fn blades(look: &Look, places: &[Place], middle: Vec3, level: u8, tile: &Terrain
         }
         indices.extend([0, 1, 2, 1, 3, 2, 2, 3, 4].map(|corner| start + corner));
     }
-    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    );
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
@@ -569,8 +646,9 @@ fn model_parts(
     let mut foot = f32::INFINITY;
     let mut top = f32::NEG_INFINITY;
     for (mesh, _, local) in parts {
-        if let Some(VertexAttributeValues::Float32x3(points)) =
-            meshes.get(mesh).and_then(|mesh| mesh.attribute(Mesh::ATTRIBUTE_POSITION))
+        if let Some(VertexAttributeValues::Float32x3(points)) = meshes
+            .get(mesh)
+            .and_then(|mesh| mesh.attribute(Mesh::ATTRIBUTE_POSITION))
         {
             for point in points {
                 let y = local.transform_point(Vec3::from(*point)).y;
@@ -608,15 +686,24 @@ fn model_parts(
 }
 
 /// A mesh with a copy of `source` for every object.
-fn merge_objects(source: &Mesh, local: &Transform, objects: &[Place], foot: f32, tall: f32) -> Option<Mesh> {
+fn merge_objects(
+    source: &Mesh,
+    local: &Transform,
+    objects: &[Place],
+    foot: f32,
+    tall: f32,
+) -> Option<Mesh> {
     if source.primitive_topology() != PrimitiveTopology::TriangleList {
         return None;
     }
-    let Some(VertexAttributeValues::Float32x3(points)) = source.attribute(Mesh::ATTRIBUTE_POSITION) else {
+    let Some(VertexAttributeValues::Float32x3(points)) = source.attribute(Mesh::ATTRIBUTE_POSITION)
+    else {
         return None;
     };
     let normals = match source.attribute(Mesh::ATTRIBUTE_NORMAL) {
-        Some(VertexAttributeValues::Float32x3(normals)) if normals.len() == points.len() => Some(normals),
+        Some(VertexAttributeValues::Float32x3(normals)) if normals.len() == points.len() => {
+            Some(normals)
+        }
         _ => None,
     };
     let uvs = match source.attribute(Mesh::ATTRIBUTE_UV_0) {
@@ -645,11 +732,16 @@ fn merge_objects(source: &Mesh, local: &Transform, objects: &[Place], foot: f32,
         for point in points {
             let model = local.transform_point(Vec3::from(*point));
             out_points.push(place.transform_point(Vec3::from(*point)).to_array());
-            out_heights.push([tall * object.scale, ((model.y - foot) / tall).clamp(0.0, 1.0)]);
+            out_heights.push([
+                tall * object.scale,
+                ((model.y - foot) / tall).clamp(0.0, 1.0),
+            ]);
         }
         if let Some(normals) = normals {
             out_normals.extend(normals.iter().map(|normal| {
-                (place.rotation * Vec3::from(*normal)).normalize_or(Vec3::Y).to_array()
+                (place.rotation * Vec3::from(*normal))
+                    .normalize_or(Vec3::Y)
+                    .to_array()
             }));
         }
         if let Some(uvs) = uvs {
@@ -657,7 +749,10 @@ fn merge_objects(source: &Mesh, local: &Transform, objects: &[Place], foot: f32,
         }
         out_indices.extend(indices.iter().map(|index| start + index));
     }
-    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    );
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, out_points);
     if normals.is_some() {
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, out_normals);
@@ -684,7 +779,10 @@ mod tests {
         TerrainTile {
             heights: vec![2.0; samples],
             layer_ids: layers.iter().map(|(layer, _)| *layer).collect(),
-            weights: layers.iter().flat_map(|(_, weight)| vec![*weight; samples]).collect(),
+            weights: layers
+                .iter()
+                .flat_map(|(_, weight)| vec![*weight; samples])
+                .collect(),
             holes: vec![0; ((layout.cells * layout.cells) as usize).div_ceil(8)],
             instances: Vec::new(),
         }
@@ -720,9 +818,17 @@ mod tests {
         });
         let places = places_in(LAYOUT, &tile, &grass, key(UVec2::ZERO), CHUNK, 0);
         let expected = 10.0 * CHUNK * CHUNK;
-        assert!((places.len() as f32 - expected).abs() < expected * 0.05, "{}", places.len());
+        assert!(
+            (places.len() as f32 - expected).abs() < expected * 0.05,
+            "{}",
+            places.len()
+        );
         // inside the chunk, on the ground, below the tile middle
-        assert!(places.iter().all(|place| place.at.x >= -16.0 && place.at.x < 0.0 && place.at.y == 2.0));
+        assert!(
+            places
+                .iter()
+                .all(|place| place.at.x >= -16.0 && place.at.x < 0.0 && place.at.y == 2.0)
+        );
         // and the same every time
         let again = places_in(LAYOUT, &tile, &grass, key(UVec2::ZERO), CHUNK, 0);
         assert_eq!(places.len(), again.len());
@@ -742,7 +848,15 @@ mod tests {
         assert!(places_in(LAYOUT, &thin, &grass, key(UVec2::ZERO), CHUNK, 0).is_empty());
         let half = flat_tile(LAYOUT, &[(0, 0), (1, 191)]);
         let some = places_in(LAYOUT, &half, &grass, key(UVec2::ZERO), CHUNK, 0).len();
-        let full = places_in(LAYOUT, &flat_tile(LAYOUT, &[(1, 255)]), &grass, key(UVec2::ZERO), CHUNK, 0).len();
+        let full = places_in(
+            LAYOUT,
+            &flat_tile(LAYOUT, &[(1, 255)]),
+            &grass,
+            key(UVec2::ZERO),
+            CHUNK,
+            0,
+        )
+        .len();
         assert!(some > full / 2 && some < full, "{some} of {full}");
     }
 
@@ -786,12 +900,15 @@ mod tests {
         }];
         let mesh = blades(&grass, &places, Vec3::new(0.0, 2.0, 0.0), 0, &tile, LAYOUT);
         assert_eq!(mesh.count_vertices(), 5);
-        let Some(VertexAttributeValues::Float32x2(heights)) = mesh.attribute(Mesh::ATTRIBUTE_UV_1) else {
+        let Some(VertexAttributeValues::Float32x2(heights)) = mesh.attribute(Mesh::ATTRIBUTE_UV_1)
+        else {
             panic!("no heights");
         };
         assert_eq!(heights[0], [grass.def.height, 0.0]);
         assert_eq!(heights[4], [grass.def.height, 1.0]);
-        let Some(VertexAttributeValues::Float32x3(points)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+        let Some(VertexAttributeValues::Float32x3(points)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
             panic!("no points");
         };
         assert!((points[0][1]).abs() < 1.0e-5);
@@ -816,7 +933,9 @@ mod tests {
         let local = Transform::from_xyz(0.0, 1.0, 0.0);
         let merged = merge_objects(&source, &local, &objects, 0.0, 2.0).unwrap();
         assert_eq!(merged.count_vertices(), source.count_vertices() * 2);
-        let Some(VertexAttributeValues::Float32x2(heights)) = merged.attribute(Mesh::ATTRIBUTE_UV_1) else {
+        let Some(VertexAttributeValues::Float32x2(heights)) =
+            merged.attribute(Mesh::ATTRIBUTE_UV_1)
+        else {
             panic!("no heights");
         };
         assert!(heights.iter().all(|[_, up]| (0.0..=1.0).contains(up)));

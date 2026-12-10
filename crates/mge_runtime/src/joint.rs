@@ -112,7 +112,14 @@ mod physics {
     }
 
     fn spawn(commands: &mut Commands, owner: Entity, def: &JointDef, ends: Ends) -> Entity {
-        let Ends { body1, body2, anchor1, anchor2, basis1, apart } = ends;
+        let Ends {
+            body1,
+            body2,
+            anchor1,
+            anchor2,
+            basis1,
+            apart,
+        } = ends;
         let axis = def.axis.try_normalize().unwrap_or(Vec3::Y);
         let soft = def.softness.max(0.0) * SOFT;
         let span = def.span();
@@ -318,7 +325,11 @@ mod physics {
 
     /// What the physics were given goes with the joint, also when it is replaced.
     fn forget(replaced: On<Discard<Joint>>, joints: Query<&Joint>, mut commands: Commands) {
-        if let Some(made) = joints.get(replaced.entity).ok().and_then(|joint| joint.made) {
+        if let Some(made) = joints
+            .get(replaced.entity)
+            .ok()
+            .and_then(|joint| joint.made)
+        {
             unmake(&mut commands, made);
         }
     }

@@ -104,7 +104,12 @@ impl VehicleDef {
             visual: None,
         };
         Self {
-            wheels: vec![wheel(-1.0, -1.0), wheel(1.0, -1.0), wheel(-1.0, 1.0), wheel(1.0, 1.0)],
+            wheels: vec![
+                wheel(-1.0, -1.0),
+                wheel(1.0, -1.0),
+                wheel(-1.0, 1.0),
+                wheel(1.0, 1.0),
+            ],
             ..Self::default()
         }
     }

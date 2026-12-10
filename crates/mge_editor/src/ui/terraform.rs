@@ -3,7 +3,8 @@
 use bevy::math::IVec2;
 use bevy_egui::egui::{self, DragValue};
 use mge_format::{
-    AssetRef, GroundCoverDef, LodAssetDef, MAX_GROUND_COVER, MAX_TERRAIN_LAYERS, ScatterKindDef, TerrainDef, TerrainLayerDef,
+    AssetRef, GroundCoverDef, LodAssetDef, MAX_GROUND_COVER, MAX_TERRAIN_LAYERS, ScatterKindDef,
+    TerrainDef, TerrainLayerDef,
 };
 use mge_runtime::terrain::Landscape;
 
@@ -475,7 +476,12 @@ pub fn layers(ui: &mut egui::Ui, editor: &mut Editor) {
 
 /// Grass, flowers or stones that grow by themselves where a layer is
 /// painted. Gives back the cover shown.
-fn cover_section(ui: &mut egui::Ui, def: &mut TerrainDef, mut shown: usize, catalog: &Catalog) -> usize {
+fn cover_section(
+    ui: &mut egui::Ui,
+    def: &mut TerrainDef,
+    mut shown: usize,
+    catalog: &Catalog,
+) -> usize {
     theme::section(ui, "Ground Cover");
     if def.cover.is_empty() {
         ui.label(
@@ -511,7 +517,11 @@ fn cover_section(ui: &mut egui::Ui, def: &mut TerrainDef, mut shown: usize, cata
     ui.horizontal(|ui| {
         ui.add_enabled_ui(def.cover.len() < MAX_GROUND_COVER, |ui| {
             if ui
-                .button(theme::with_icon(theme::icon::PLUS, "Add ground cover", theme::TEXT))
+                .button(theme::with_icon(
+                    theme::icon::PLUS,
+                    "Add ground cover",
+                    theme::TEXT,
+                ))
                 .on_disabled_hover_text("A terrain has at most 8 kinds of ground cover")
                 .clicked()
             {
@@ -523,7 +533,8 @@ fn cover_section(ui: &mut egui::Ui, def: &mut TerrainDef, mut shown: usize, cata
             }
         });
         if shown < def.cover.len()
-            && theme::icon_button(ui, theme::icon::TRASH, "Remove the selected ground cover").clicked()
+            && theme::icon_button(ui, theme::icon::TRASH, "Remove the selected ground cover")
+                .clicked()
         {
             remove = Some(shown);
         }
@@ -562,9 +573,14 @@ fn cover_ui(ui: &mut egui::Ui, cover: &mut GroundCoverDef, layers: &[String], ca
                     .range(0.0..=GroundCoverDef::MAX_DENSITY),
             );
         });
-        super::inspector::row_hint(ui, "min weight", "How thickly the layer has to be painted for it to grow", |ui| {
-            ui.add(theme::Slider::new(&mut cover.min_weight, 0.0..=1.0));
-        });
+        super::inspector::row_hint(
+            ui,
+            "min weight",
+            "How thickly the layer has to be painted for it to grow",
+            |ui| {
+                ui.add(theme::Slider::new(&mut cover.min_weight, 0.0..=1.0));
+            },
+        );
         super::inspector::row_hint(
             ui,
             "model",
@@ -577,8 +593,12 @@ fn cover_ui(ui: &mut egui::Ui, cover: &mut GroundCoverDef, layers: &[String], ca
             row(ui, "height", |ui| {
                 pair(
                     ui,
-                    DragValue::new(&mut cover.height).speed(0.01).range(0.01..=10.0),
-                    DragValue::new(&mut cover.width).speed(0.005).range(0.005..=2.0),
+                    DragValue::new(&mut cover.height)
+                        .speed(0.01)
+                        .range(0.01..=10.0),
+                    DragValue::new(&mut cover.width)
+                        .speed(0.005)
+                        .range(0.005..=2.0),
                 )
                 .on_hover_text("Height and width of a blade");
             });
@@ -592,9 +612,14 @@ fn cover_ui(ui: &mut egui::Ui, cover: &mut GroundCoverDef, layers: &[String], ca
                 super::inspector::color_opaque(ui, &mut color);
                 cover.tip_color = [color.0[0], color.0[1], color.0[2]];
             });
-            super::inspector::row_hint(ui, "color spread", "How much blades differ in color", |ui| {
-                ui.add(theme::Slider::new(&mut cover.color_spread, 0.0..=1.0));
-            });
+            super::inspector::row_hint(
+                ui,
+                "color spread",
+                "How much blades differ in color",
+                |ui| {
+                    ui.add(theme::Slider::new(&mut cover.color_spread, 0.0..=1.0));
+                },
+            );
         }
         super::inspector::row_hint(ui, "size spread", "How much they differ in size", |ui| {
             ui.add(theme::Slider::new(&mut cover.size_spread, 0.0..=0.9));

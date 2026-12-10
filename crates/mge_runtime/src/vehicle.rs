@@ -131,7 +131,11 @@ fn engine_push(def: &VehicleDef, throttle: f32, speed: f32) -> f32 {
     if throttle == 0.0 || braking(throttle, speed) {
         return 0.0;
     }
-    let top = if throttle > 0.0 { def.top_speed } else { def.reverse_speed };
+    let top = if throttle > 0.0 {
+        def.top_speed
+    } else {
+        def.reverse_speed
+    };
     let left = 1.0 - (speed * throttle.signum() / top.max(0.1)).clamp(0.0, 1.0);
     throttle * def.engine.max(0.0) * left
 }
@@ -175,7 +179,8 @@ mod physics {
             let index = (std::iter::once(entity).chain(parents.iter_ancestors(entity)))
                 .find_map(|above| indexes.get(above).ok());
             for (visual, wheel) in vehicle.visuals.iter_mut().zip(&vehicle.def.wheels) {
-                *visual = (wheel.visual).and_then(|wanted| index.and_then(|index| index.get(wanted)));
+                *visual =
+                    (wheel.visual).and_then(|wanted| index.and_then(|index| index.get(wanted)));
             }
         }
     }
@@ -183,7 +188,12 @@ mod physics {
     /// Carries the bodies on their springs and drives them.
     #[allow(clippy::type_complexity)]
     /// Pushes the body, and only keeps it awake when it is driven.
-    fn shove(forces: &mut avian3d::dynamics::rigid_body::forces::ForcesItem, wakes: bool, force: Vec3, at: Vec3) {
+    fn shove(
+        forces: &mut avian3d::dynamics::rigid_body::forces::ForcesItem,
+        wakes: bool,
+        force: Vec3,
+        at: Vec3,
+    ) {
         if wakes {
             forces.apply_force_at_point(force, at);
         } else {
@@ -214,7 +224,8 @@ mod physics {
         if step <= 0.0 {
             return;
         }
-        for (entity, mut vehicle, intent, mass, centre, scale, asleep, mut forces) in &mut vehicles {
+        for (entity, mut vehicle, intent, mass, centre, scale, asleep, mut forces) in &mut vehicles
+        {
             let vehicle = &mut *vehicle;
             let def = &vehicle.def;
             let count = def.wheels.len();
@@ -242,7 +253,12 @@ mod physics {
             let stiffness = share * rate * rate;
             let damping = 2.0 * def.damping.max(0.0) * share * rate;
             let travel = def.travel.max(0.01);
-            let driven = def.wheels.iter().filter(|wheel| wheel.drives).count().max(1);
+            let driven = def
+                .wheels
+                .iter()
+                .filter(|wheel| wheel.drives)
+                .count()
+                .max(1);
             let push = engine_push(def, intent.throttle, speed) / driven as f32;
             let parked = def.parks && intent.throttle == 0.0 && speed.abs() < ROLLING;
             let foot = if braking(intent.throttle, speed) {
@@ -279,11 +295,14 @@ mod physics {
 
                 // the spring carries what rests on the wheel when it is at its place
                 let sinks = -moves.dot(normal);
-                let load = (weight - stiffness * drop + damping * sinks).clamp(0.0, weight * SPRING_LIMIT);
+                let load =
+                    (weight - stiffness * drop + damping * sinks).clamp(0.0, weight * SPRING_LIMIT);
                 shove(&mut forces, wakes, normal * load, hit.point);
 
                 // the tyre, along the ground
-                let along = (turn * turned * Vec3::NEG_Z).reject_from(normal).normalize_or_zero();
+                let along = (turn * turned * Vec3::NEG_Z)
+                    .reject_from(normal)
+                    .normalize_or_zero();
                 let across = along.cross(normal);
                 let rolls = moves.dot(along);
                 let slides = moves.dot(across);
@@ -310,7 +329,11 @@ mod physics {
                     grounded: true,
                     drop,
                     load,
-                    roll: if locked { state.roll } else { state.roll + rolls / radius * step },
+                    roll: if locked {
+                        state.roll
+                    } else {
+                        state.roll + rolls / radius * step
+                    },
                     slip: if wants.length() > most { slides } else { 0.0 },
                     ground: Some(hit.body),
                 };
@@ -331,8 +354,12 @@ mod physics {
             let count = vehicle.def.wheels.len();
             vehicle.rest.resize(count, None);
             let wheels = vehicle.def.wheels.iter().zip(&vehicle.wheels);
-            for ((wheel, state), (visual, rest)) in wheels.zip(vehicle.visuals.iter().zip(&mut vehicle.rest)) {
-                let Some((mut transform, parent)) = visual.and_then(|visual| visuals.get_mut(visual).ok()) else {
+            for ((wheel, state), (visual, rest)) in
+                wheels.zip(vehicle.visuals.iter().zip(&mut vehicle.rest))
+            {
+                let Some((mut transform, parent)) =
+                    visual.and_then(|visual| visuals.get_mut(visual).ok())
+                else {
                     continue;
                 };
                 let rest = *rest.get_or_insert(transform.rotation);
@@ -389,7 +416,10 @@ mod tests {
         let def = VehicleDef::default();
         assert_eq!(steer_left(&def, 0.0), 1.0);
         assert!((steer_left(&def, def.top_speed) - def.steer_at_speed).abs() < 1e-6);
-        assert!(steer_turn(&def, 1.0) < 0.0, "right is a turn the other way around up");
+        assert!(
+            steer_turn(&def, 1.0) < 0.0,
+            "right is a turn the other way around up"
+        );
     }
 
     #[test]

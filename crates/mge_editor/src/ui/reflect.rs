@@ -29,9 +29,10 @@ pub(super) fn reflect_ui(ui: &mut egui::Ui, value: &mut dyn Struct, hide: &[&str
         if hide.contains(&field.name()) {
             continue;
         }
-        let label = field
-            .get_attribute::<Label>()
-            .map_or_else(|| field.name().replace('_', " "), |label| label.0.to_owned());
+        let label = field.get_attribute::<Label>().map_or_else(
+            || field.name().replace('_', " "),
+            |label| label.0.to_owned(),
+        );
         let hint = tidy(field.docs());
         row_hint(ui, &label, &hint, |ui| field_ui(ui, field, target));
     }
@@ -78,7 +79,13 @@ fn field_ui(ui: &mut egui::Ui, field: &NamedField, target: &mut dyn PartialRefle
     }
 }
 
-fn number(ui: &mut egui::Ui, field: &NamedField, value: &mut f32, min: Option<f32>, speed: Option<f32>) {
+fn number(
+    ui: &mut egui::Ui,
+    field: &NamedField,
+    value: &mut f32,
+    min: Option<f32>,
+    speed: Option<f32>,
+) {
     let unit = field.get_attribute::<Unit>();
     if let Some(Slider(low, high)) = field.get_attribute::<Slider>().copied() {
         let mut slider = theme::Slider::new(value, low..=high).fixed_decimals(2);
@@ -103,13 +110,20 @@ fn number(ui: &mut egui::Ui, field: &NamedField, value: &mut f32, min: Option<f3
 
 fn pick_number(ui: &mut egui::Ui, salt: &str, value: &mut u32, choices: &[u32]) {
     // a value from an older file shows as the choice it is used as
-    let now = choices.iter().copied().find(|choice| choice >= value).or(choices.last().copied());
+    let now = choices
+        .iter()
+        .copied()
+        .find(|choice| choice >= value)
+        .or(choices.last().copied());
     let now = now.unwrap_or(*value);
     egui::ComboBox::from_id_salt(salt)
         .selected_text(now.to_string())
         .show_ui(ui, |ui| {
             for &choice in choices {
-                if ui.selectable_label(choice == now, choice.to_string()).clicked() {
+                if ui
+                    .selectable_label(choice == now, choice.to_string())
+                    .clicked()
+                {
                     *value = choice;
                 }
             }
@@ -137,7 +151,10 @@ fn unit_enum(ui: &mut egui::Ui, salt: &str, target: &mut dyn PartialReflect) -> 
     let Some(TypeInfo::Enum(info)) = target.get_represented_type_info() else {
         return false;
     };
-    if !info.iter().all(|variant| variant.variant_type() == VariantType::Unit) {
+    if !info
+        .iter()
+        .all(|variant| variant.variant_type() == VariantType::Unit)
+    {
         return false;
     }
     let ReflectMut::Enum(current) = target.reflect_mut() else {
@@ -183,11 +200,17 @@ mod tests {
     fn fields_carry_their_docs_and_widgets() {
         let sensor = field::<DepthOfFieldDef>("sensor_height");
         assert_eq!(sensor.get_attribute::<Unit>().unwrap().suffix, " mm");
-        assert!(!tidy(sensor.docs()).is_empty(), "docs need reflect_documentation");
+        assert!(
+            !tidy(sensor.docs()).is_empty(),
+            "docs need reflect_documentation"
+        );
         let angle = field::<PerceptionDef>("angle");
         assert_eq!(angle.get_attribute::<Slider>(), Some(&Slider(0.0, 360.0)));
         let side = field::<ReflectionProbeDef>("resolution");
-        assert_eq!(side.get_attribute::<Choices>().unwrap().0, &[16, 32, 64, 128]);
+        assert_eq!(
+            side.get_attribute::<Choices>().unwrap().0,
+            &[16, 32, 64, 128]
+        );
     }
 
     #[test]
@@ -197,7 +220,8 @@ mod tests {
         let ReflectMut::Enum(mode) = target.reflect_mut() else {
             panic!("mode is an enum");
         };
-        mode.try_apply(&DynamicEnum::new("Bokeh", DynamicVariant::Unit)).unwrap();
+        mode.try_apply(&DynamicEnum::new("Bokeh", DynamicVariant::Unit))
+            .unwrap();
         assert_eq!(dof.mode, mge_format::DofMode::Bokeh);
     }
 }

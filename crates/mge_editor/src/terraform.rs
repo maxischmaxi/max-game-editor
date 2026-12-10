@@ -280,15 +280,16 @@ impl Default for Stroke {
 struct HeightmapDialog(Option<(HeightmapIo, Mutex<Receiver<Option<PathBuf>>>)>);
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<HeightmapDialog>()
-        .add_systems(Update, (
-                brush_wheel,
-                stroke,
-                heightmap_dialog,
-                heightmap_work,
-                generating,
-            ),
-        );
+    app.init_resource::<HeightmapDialog>().add_systems(
+        Update,
+        (
+            brush_wheel,
+            stroke,
+            heightmap_dialog,
+            heightmap_work,
+            generating,
+        ),
+    );
 }
 
 /// A landscape a thread is working out.
@@ -744,10 +745,14 @@ fn heightmap_dialog(mut editor: ResMut<Editor>, mut dialog: ResMut<HeightmapDial
         HeightmapIo::Import => {
             let (low, high) = (editor.terraform.height_low, editor.terraform.height_high);
             let size = max - min + 1;
-            let job = Job::pooled("Importing the heightmap", crate::jobs::Priority::Soon, move |_| {
-                let map = Heightmap::read(&path)?;
-                Ok(stretched(&map, size, low, high))
-            });
+            let job = Job::pooled(
+                "Importing the heightmap",
+                crate::jobs::Priority::Soon,
+                move |_| {
+                    let map = Heightmap::read(&path)?;
+                    Ok(stretched(&map, size, low, high))
+                },
+            );
             HeightmapWork::Import(job, name)
         }
         HeightmapIo::Export => {
@@ -759,11 +764,15 @@ fn heightmap_dialog(mut editor: ResMut<Editor>, mut dialog: ResMut<HeightmapDial
             };
             // the heights are copied here, making the picture is what takes long
             let window = editor.field().window(min, max);
-            let job = Job::pooled("Exporting the heightmap", crate::jobs::Priority::Soon, move |_| {
-                let (map, low, high) = picture_of(&window).ok_or("the terrain has no tiles")?;
-                map.write(&path)?;
-                Ok((low, high))
-            });
+            let job = Job::pooled(
+                "Exporting the heightmap",
+                crate::jobs::Priority::Soon,
+                move |_| {
+                    let (map, low, high) = picture_of(&window).ok_or("the terrain has no tiles")?;
+                    map.write(&path)?;
+                    Ok((low, high))
+                },
+            );
             HeightmapWork::Export(job, name)
         }
     });

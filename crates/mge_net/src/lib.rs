@@ -19,9 +19,9 @@
 mod client;
 mod ids;
 mod messages;
-mod protocol;
 #[cfg(feature = "avian3d")]
 mod predict;
+mod protocol;
 mod replicate;
 mod server;
 mod smooth;
@@ -34,17 +34,17 @@ pub use messages::{Delivery, FromClient, FromServer, NetMessageExt, Target, ToCl
 #[cfg(feature = "avian3d")]
 pub use predict::{CharacterInput, CharacterSync, NetCharacter, Prediction};
 pub use replicate::ReplicateExt;
-pub use smooth::{Blend, NetView, Smooth};
 pub use server::{ClientJoined, ClientLeft, NetServer};
+pub use smooth::{Blend, NetView, Smooth};
 
 pub mod prelude {
+    #[cfg(feature = "avian3d")]
+    pub use crate::{CharacterInput, CharacterSync, NetCharacter, Prediction};
     pub use crate::{
         ClientJoined, ClientLeft, Delivery, FromClient, FromServer, HOST, NetClient, NetConfig,
         NetEntities, NetId, NetMessageExt, NetOwner, NetPlugin, NetServer, NetSet, NetSpawn,
         NetStatus, NetTick, NetView, Predicted, ReplicateExt, Target, ToClients, ToServer,
     };
-    #[cfg(feature = "avian3d")]
-    pub use crate::{CharacterInput, CharacterSync, NetCharacter, Prediction};
 }
 
 /// On a client: what this client moves by itself, ahead of the server. The

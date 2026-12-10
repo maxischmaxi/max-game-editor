@@ -42,8 +42,11 @@ impl StreamPlan {
             streamed: HashSet::default(),
         };
         // the topmost entity of each one
-        let parents: HashMap<EntityId, Option<EntityId>> =
-            map.entities.iter().map(|def| (def.id, def.parent)).collect();
+        let parents: HashMap<EntityId, Option<EntityId>> = map
+            .entities
+            .iter()
+            .map(|def| (def.id, def.parent))
+            .collect();
         let top = |mut id: EntityId| {
             // a loop of parents ends after as many steps as there are entities
             for _ in 0..parents.len() {
@@ -84,11 +87,7 @@ impl StreamPlan {
 
     /// A point of the map on the plane the squares lie in.
     pub fn flat(&self, point: Vec3) -> Vec2 {
-        if self.flat_xy {
-            point.xy()
-        } else {
-            point.xz()
-        }
+        if self.flat_xy { point.xy() } else { point.xz() }
     }
 
     /// From a square to the closest of `points`.

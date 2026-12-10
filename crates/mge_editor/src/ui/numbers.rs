@@ -167,7 +167,9 @@ pub const OPS: [(ModOp, &str); 3] = [
 ];
 
 fn op_name(op: ModOp) -> &'static str {
-    OPS.iter().find(|(known, _)| *known == op).map_or("", |(_, name)| name)
+    OPS.iter()
+        .find(|(known, _)| *known == op)
+        .map_or("", |(_, name)| name)
 }
 
 /// A modifier in a few words, for cells that only show it.

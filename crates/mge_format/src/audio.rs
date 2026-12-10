@@ -82,7 +82,9 @@ impl AudioDef {
             AudioBus::Music | AudioBus::Effects | AudioBus::Ui => return Some(AudioBus::Master),
             AudioBus::Named(name) => name,
         };
-        let parent = self.bus(name).map_or(AudioBus::Effects, |bus| bus.parent.clone());
+        let parent = self
+            .bus(name)
+            .map_or(AudioBus::Effects, |bus| bus.parent.clone());
         // walk up, more steps than there are buses is a ring
         let mut above = parent.clone();
         for _ in 0..=self.buses.len() {
@@ -103,15 +105,24 @@ impl AudioDef {
             if bus.name.trim().is_empty() {
                 return Some("a bus has no name".to_owned());
             }
-            if AudioBus::ALL.iter().any(|own| own.label().eq_ignore_ascii_case(&bus.name)) {
+            if AudioBus::ALL
+                .iter()
+                .any(|own| own.label().eq_ignore_ascii_case(&bus.name))
+            {
                 return Some(format!("every game has a bus \"{}\" already", bus.name));
             }
-            if self.buses[..index].iter().any(|other| other.name == bus.name) {
+            if self.buses[..index]
+                .iter()
+                .any(|other| other.name == bus.name)
+            {
                 return Some(format!("two buses are named \"{}\"", bus.name));
             }
             let named = AudioBus::Named(bus.name.clone());
             if self.parent(&named) != Some(bus.parent.clone()) {
-                return Some(format!("the bus \"{}\" plays into itself or into a bus that is not there", bus.name));
+                return Some(format!(
+                    "the bus \"{}\" plays into itself or into a bus that is not there",
+                    bus.name
+                ));
             }
         }
         None

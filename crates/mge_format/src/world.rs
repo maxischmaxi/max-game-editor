@@ -90,7 +90,9 @@ impl Default for WorldDef {
 impl WorldDef {
     /// The language texts are written in.
     pub fn source_language(&self) -> &str {
-        self.languages.first().map_or(crate::DEFAULT_LANGUAGE, String::as_str)
+        self.languages
+            .first()
+            .map_or(crate::DEFAULT_LANGUAGE, String::as_str)
     }
 
     pub fn map(&self, name: &str) -> Option<&AssetRef> {
@@ -107,7 +109,10 @@ impl WorldDef {
 
     /// How the picture at `path` is filtered.
     pub fn filter(&self, path: &AssetRef) -> TextureFilter {
-        self.imports.get(path).map(|import| import.filter).unwrap_or_default()
+        self.imports
+            .get(path)
+            .map(|import| import.filter)
+            .unwrap_or_default()
     }
 
     /// A loose document by name and kind: `document("prices", "table")`.

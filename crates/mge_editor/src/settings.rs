@@ -229,7 +229,10 @@ impl Flat {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (persist, present_mode, graphics, autosave, live_save));
+    app.add_systems(
+        Update,
+        (persist, present_mode, graphics, autosave, live_save),
+    );
 }
 
 /// Graphics settings apply while the editor runs.
@@ -382,7 +385,11 @@ mod tests {
         assert_eq!(Settings::read(&file), Settings::default());
 
         // graphics settings of older files are carried over
-        std::fs::write(&file, "(msaa: 2, shadow_cascades: 2, local_shadows: 0, anisotropy: 4)").unwrap();
+        std::fs::write(
+            &file,
+            "(msaa: 2, shadow_cascades: 2, local_shadows: 0, anisotropy: 4)",
+        )
+        .unwrap();
         let graphics = Settings::read(&file).graphics;
         assert_eq!(graphics.anti_aliasing, AntiAliasing::Msaa2);
         assert_eq!(graphics.shadows.cascades, 2);
@@ -391,7 +398,10 @@ mod tests {
         assert_eq!(graphics.textures.anisotropy, 4);
         // but do not win over the group once it is there
         std::fs::write(&file, "(msaa: 2, graphics: (anti_aliasing: Taa))").unwrap();
-        assert_eq!(Settings::read(&file).graphics.anti_aliasing, AntiAliasing::Taa);
+        assert_eq!(
+            Settings::read(&file).graphics.anti_aliasing,
+            AntiAliasing::Taa
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

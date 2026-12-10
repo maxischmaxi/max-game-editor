@@ -22,9 +22,9 @@ use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
 use bevy::window::WindowResolution;
 use bevy::winit::WinitSettings;
 use mge_format::{AssetRef, ComponentDef, EntityDef, MarkerDef};
-use mge_runtime::{AntiAliasing, MapReady};
 use mge_runtime::bench::{BenchCamera, BenchConfig, BenchPlugin};
 use mge_runtime::terrain::{Brush, BrushEdit, Rng, TerrainDraft, brush::apply};
+use mge_runtime::{AntiAliasing, MapReady};
 
 use crate::camera::{OrbitCamera, ViewportCamera};
 use crate::state::Editor;
@@ -40,7 +40,11 @@ const SETTINGS_SHOT: f32 = 2.5;
 const ACT_ROUND: f32 = 1.0;
 /// Seconds between two steps of the brush, as in the terraform workspace.
 const BRUSH_STEP: f32 = 1.0 / 30.0;
-const BRUSH: Brush = Brush { radius: 8.0, strength: 1.0, hardness: 0.5 };
+const BRUSH: Brush = Brush {
+    radius: 8.0,
+    strength: 1.0,
+    hardness: 0.5,
+};
 /// How far from the focus of the view the brush circles.
 const BRUSH_REACH: f32 = 12.0;
 
@@ -97,7 +101,9 @@ pub fn plugin(app: &mut App, config: BenchConfig) {
     // `pace` lets the editor rest as it does without a bench
     if config_paces {
         crate::pace::plugin(app);
-        app.world_mut().resource_mut::<crate::pace::Pace>().unfocused = true;
+        app.world_mut()
+            .resource_mut::<crate::pace::Pace>()
+            .unfocused = true;
     }
 }
 
@@ -151,12 +157,18 @@ fn act(
                     entity.components.iter().any(wanted)
                 };
                 let found = if name == "patch" {
-                    entities.iter().find(|entity| has(entity, |part| matches!(part, ComponentDef::Light(_))))
+                    entities
+                        .iter()
+                        .find(|entity| has(entity, |part| matches!(part, ComponentDef::Light(_))))
                 } else {
                     entities
                         .iter()
                         .find(|entity| has(entity, |part| matches!(part, ComponentDef::Lod(_))))
-                        .or_else(|| entities.iter().find(|entity| has(entity, |part| matches!(part, ComponentDef::Model(_)))))
+                        .or_else(|| {
+                            entities.iter().find(|entity| {
+                                has(entity, |part| matches!(part, ComponentDef::Model(_)))
+                            })
+                        })
                         .or_else(|| entities.first())
                 };
                 state.base = found.cloned();
@@ -194,7 +206,9 @@ fn act(
             // entity can follow
             let mut entity = base.clone();
             if state.frames.is_multiple_of(2) {
-                entity.components.push(ComponentDef::Marker(MarkerDef::default()));
+                entity
+                    .components
+                    .push(ComponentDef::Marker(MarkerDef::default()));
             }
             editor.set_entity(entity, true);
         }
@@ -215,7 +229,11 @@ fn act(
                 let focus = config.view.map_or(Vec2::ZERO, |view| view.focus.xz());
                 let at = focus + Vec2::from_angle(state.seconds * 0.5) * BRUSH_REACH;
                 // up and down in turns, so the land stays where it is
-                let direction = if state.rounds.is_multiple_of(2) { 1.0 } else { -1.0 };
+                let direction = if state.rounds.is_multiple_of(2) {
+                    1.0
+                } else {
+                    -1.0
+                };
                 let mut rng = Rng(state.rng);
                 let edit = BrushEdit::Raise { direction };
                 apply(editor.field_mut(), edit, BRUSH, at, elapsed, &mut rng);

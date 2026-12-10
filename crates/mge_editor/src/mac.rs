@@ -72,7 +72,11 @@ pub fn bundle(
     }
     let mut warnings = fill(&resources)?;
     let with_icon = match icon {
-        Some(icon) if icon.extension().is_some_and(|extension| extension == "icns") => {
+        Some(icon)
+            if icon
+                .extension()
+                .is_some_and(|extension| extension == "icns") =>
+        {
             fs::copy(icon, resources.join(ICON_FILE)).map_err(failed)?;
             true
         }
@@ -88,14 +92,14 @@ pub fn bundle(
         },
         None => false,
     };
-    fs::write(app.join("Contents/Info.plist"), info_plist(config, &executable, with_icon))
-        .map_err(failed)?;
+    fs::write(
+        app.join("Contents/Info.plist"),
+        info_plist(config, &executable, with_icon),
+    )
+    .map_err(failed)?;
     fs::write(app.join("Contents/PkgInfo"), "APPL????").map_err(failed)?;
     warnings.extend(sign(&app));
-    Ok(Bundle {
-        programs,
-        warnings,
-    })
+    Ok(Bundle { programs, warnings })
 }
 
 /// What macOS reads about the bundle.
@@ -112,7 +116,10 @@ pub fn info_plist(config: &BuildConfig, executable: &str, icon: bool) -> String 
         ("CFBundlePackageType", "APPL".to_owned()),
         ("CFBundleShortVersionString", config.version.clone()),
         ("CFBundleVersion", config.version.clone()),
-        ("LSApplicationCategoryType", "public.app-category.games".to_owned()),
+        (
+            "LSApplicationCategoryType",
+            "public.app-category.games".to_owned(),
+        ),
         ("LSMinimumSystemVersion", MINIMUM_SYSTEM.to_owned()),
     ];
     if icon {
@@ -183,7 +190,9 @@ fn sign(app: &Path) -> Vec<String> {
         ("codesign", &["--force", "--deep", "--sign", "-"]),
         ("rcodesign", &["sign"]),
     ];
-    let Some((tool, arguments)) = tools.into_iter().find(|(tool, _)| crate::build::on_path(tool))
+    let Some((tool, arguments)) = tools
+        .into_iter()
+        .find(|(tool, _)| crate::build::on_path(tool))
     else {
         return vec![
             "the bundle is not signed, install rcodesign or build on a Mac; players have to \
@@ -253,7 +262,10 @@ mod tests {
         assert!(plist.contains("<string>icon.icns</string>"));
         let icns = fs::read(app.join("Contents/Resources/icon.icns")).unwrap();
         assert_eq!(&icns[..4], b"icns");
-        assert_eq!(u32::from_be_bytes(icns[4..8].try_into().unwrap()) as usize, icns.len());
+        assert_eq!(
+            u32::from_be_bytes(icns[4..8].try_into().unwrap()) as usize,
+            icns.len()
+        );
         // a small picture gives the smallest size and the one of 128
         assert_eq!(&icns[8..12], b"ic07");
         let _ = fs::remove_dir_all(&folder);

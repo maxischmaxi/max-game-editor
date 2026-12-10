@@ -181,12 +181,18 @@ pub fn grid_cells(image: UVec2, grid: GridDef) -> Vec<[u32; 4]> {
         let mut x = grid.offset.x;
         while fits(x, grid.cell.x, image.x) {
             cells.push([x, y, grid.cell.x, grid.cell.y]);
-            let Some(next) = x.checked_add(grid.cell.x).and_then(|x| x.checked_add(grid.padding.x)) else {
+            let Some(next) = x
+                .checked_add(grid.cell.x)
+                .and_then(|x| x.checked_add(grid.padding.x))
+            else {
                 break;
             };
             x = next;
         }
-        let Some(next) = y.checked_add(grid.cell.y).and_then(|y| y.checked_add(grid.padding.y)) else {
+        let Some(next) = y
+            .checked_add(grid.cell.y)
+            .and_then(|y| y.checked_add(grid.padding.y))
+        else {
             break;
         };
         y = next;

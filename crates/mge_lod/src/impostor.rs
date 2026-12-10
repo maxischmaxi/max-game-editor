@@ -451,7 +451,12 @@ mod tests {
         // what the bake shader writes for a world space normal
         let encode = |normal: Vec3| {
             let color = (normal * 0.5 + 0.5) * 255.0;
-            [color.x.round() as u8, color.y.round() as u8, color.z.round() as u8, 255]
+            [
+                color.x.round() as u8,
+                color.y.round() as u8,
+                color.z.round() as u8,
+                255,
+            ]
         };
         let made = cards(Vec3::NEG_ONE, Vec3::ONE, 3, true);
         for (index, card) in made.iter().enumerate() {
@@ -465,9 +470,11 @@ mod tests {
                 // and what a material reads out of the map of that card
                 let tangent = Vec3::new(found[0] as f32, found[1] as f32, found[2] as f32) / 127.5
                     - Vec3::ONE;
-                let back =
-                    card.right * tangent.x + card.up * tangent.y + card.facing * tangent.z;
-                assert!(back.normalize().distance(world) < 0.03, "{world} became {back}");
+                let back = card.right * tangent.x + card.up * tangent.y + card.facing * tangent.z;
+                assert!(
+                    back.normalize().distance(world) < 0.03,
+                    "{world} became {back}"
+                );
             }
         }
     }

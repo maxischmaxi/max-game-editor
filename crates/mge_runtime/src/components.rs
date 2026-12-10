@@ -90,12 +90,14 @@ pub struct Respawn(pub Vec<mge_format::EntityId>);
 impl Respawn {
     /// Asks for entities on top of the ones that are asked for already.
     pub fn request(root: &mut EntityCommands, ids: Vec<mge_format::EntityId>) {
-        root.queue(move |mut root: EntityWorldMut| match root.get_mut::<Respawn>() {
-            Some(mut respawn) => respawn.0.extend(ids),
-            None => {
-                root.insert(Respawn(ids));
-            }
-        });
+        root.queue(
+            move |mut root: EntityWorldMut| match root.get_mut::<Respawn>() {
+                Some(mut respawn) => respawn.0.extend(ids),
+                None => {
+                    root.insert(Respawn(ids));
+                }
+            },
+        );
     }
 }
 
@@ -256,8 +258,16 @@ mod tests {
             size: Vec3::new(4.0, 1.0, 1.0),
         };
         // the long side points along z after the turn
-        assert!(marker_contains(shape, &transform, Vec3::new(10.0, 0.0, 3.5)));
-        assert!(!marker_contains(shape, &transform, Vec3::new(13.5, 0.0, 0.0)));
+        assert!(marker_contains(
+            shape,
+            &transform,
+            Vec3::new(10.0, 0.0, 3.5)
+        ));
+        assert!(!marker_contains(
+            shape,
+            &transform,
+            Vec3::new(13.5, 0.0, 0.0)
+        ));
     }
 
     #[test]
@@ -265,7 +275,11 @@ mod tests {
         let transform = GlobalTransform::from(Transform::from_scale(Vec3::splat(3.0)));
         let shape = MarkerShape::Sphere { radius: 1.0 };
         assert!(marker_contains(shape, &transform, Vec3::new(2.5, 0.0, 0.0)));
-        assert!(!marker_contains(shape, &transform, Vec3::new(3.5, 0.0, 0.0)));
+        assert!(!marker_contains(
+            shape,
+            &transform,
+            Vec3::new(3.5, 0.0, 0.0)
+        ));
         assert!(!marker_contains(MarkerShape::Point, &transform, Vec3::ZERO));
     }
 }

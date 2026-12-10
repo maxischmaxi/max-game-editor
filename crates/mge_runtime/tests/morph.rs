@@ -20,7 +20,12 @@ fn write(root: &Path, file: &str, bytes: impl AsRef<[u8]>) {
 /// A quad whose mesh has two targets, the second without a name of its own.
 fn write_face(root: &Path) {
     let mut buffer = Vec::new();
-    let positions = [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+    let positions = [
+        [0.0f32, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ];
     for value in positions.iter().flatten() {
         buffer.extend_from_slice(&value.to_le_bytes());
     }

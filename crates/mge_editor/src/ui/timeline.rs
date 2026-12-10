@@ -255,7 +255,13 @@ fn shown(ui: &egui::Ui, editor: &Editor) -> Arc<Shown> {
     let (rows, hidden) = rows(editor);
     let all = summary(&rows);
     let all_times = all.iter().map(|(time, _)| *time).collect();
-    let made = Arc::new(Shown { source, rows, hidden, all, all_times });
+    let made = Arc::new(Shown {
+        source,
+        rows,
+        hidden,
+        all,
+        all_times,
+    });
     ui.data_mut(|data| data.insert_temp(id, made.clone()));
     made
 }
@@ -263,7 +269,9 @@ fn shown(ui: &egui::Ui, editor: &Editor) -> Arc<Shown> {
 /// The key of a row at a time, its keys are in order.
 fn key_at(keys: &[f32], time: f32) -> Option<f32> {
     let from = keys.partition_point(|key| *key < time - SAME_TIME);
-    keys.get(from).copied().filter(|key| (*key - time).abs() <= SAME_TIME)
+    keys.get(from)
+        .copied()
+        .filter(|key| (*key - time).abs() <= SAME_TIME)
 }
 
 /// The tracks that pass the filter, in the order of the bones, and how many it hides.
@@ -381,7 +389,12 @@ fn select_row(editor: &mut Editor, row: &Row) {
         editor.anim.shape = Some(shape.clone());
         editor.anim.selected = None;
         editor.anim.curve_keys.clear();
-    } else if let Some(bone) = editor.anim.bones.iter().position(|bone| bone.name == row.name) {
+    } else if let Some(bone) = editor
+        .anim
+        .bones
+        .iter()
+        .position(|bone| bone.name == row.name)
+    {
         editor.anim.selected = Some(bone);
     }
 }
@@ -1201,10 +1214,7 @@ fn key_menu(ui: &mut egui::Ui, editor: &mut Editor, menu: &Menu, frame_rate: f32
         }
         ui.separator();
     }
-    if ui
-        .add_enabled(some, egui::Button::new("Copy"))
-        .clicked()
-    {
+    if ui.add_enabled(some, egui::Button::new("Copy")).clicked() {
         editor.copy_keys();
         ui.close();
     }

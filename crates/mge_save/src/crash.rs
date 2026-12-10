@@ -23,7 +23,10 @@ pub fn install_panic_log_in(folder: impl Into<PathBuf>) {
     std::panic::set_hook(Box::new(move |info| {
         let trace = std::backtrace::Backtrace::force_capture();
         let seconds = crate::platform::unix_now();
-        let _ = append(&folder, &entry(seconds, &info.to_string(), &trace.to_string()));
+        let _ = append(
+            &folder,
+            &entry(seconds, &info.to_string(), &trace.to_string()),
+        );
         before(info);
     }));
 }

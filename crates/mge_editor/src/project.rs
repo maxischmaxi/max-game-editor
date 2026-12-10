@@ -13,11 +13,12 @@ use std::{
 
 use bevy::math::{IVec2, Vec3};
 use mge_format::{
-    AnimClipDef, AnimatorDef, AssetRef, BehaviorDef, BehaviorKind, BehaviorNodeDef, ColliderAssetDef, ComponentDef, CueDef, CustomMaterialDef, EffectDef, SpriteSheetDef, TextDef,
-    Document, EntityDef, EntityId, LightDef, LightKind, LodAssetDef, LodMeshesDef, LodPartMesh, LodSource,
-    MapDef, MapKind, MaterialDef, NamedRef, PrefabDef, References, Rgba, RigDef, SchemaDef,
-    ShaderParam, ColumnDef, ColumnKind, TableDef, TableProblem, UiDef, UiLayoutDef, UiNodeDef, UiSize,
-    TerrainDef, TerrainTile, TerrainTileRef, TransformDef, WorldDef,
+    AnimClipDef, AnimatorDef, AssetRef, BehaviorDef, BehaviorKind, BehaviorNodeDef,
+    ColliderAssetDef, ColumnDef, ColumnKind, ComponentDef, CueDef, CustomMaterialDef, Document,
+    EffectDef, EntityDef, EntityId, LightDef, LightKind, LodAssetDef, LodMeshesDef, LodPartMesh,
+    LodSource, MapDef, MapKind, MaterialDef, NamedRef, PrefabDef, References, Rgba, RigDef,
+    SchemaDef, ShaderParam, SpriteSheetDef, TableDef, TableProblem, TerrainDef, TerrainTile,
+    TerrainTileRef, TextDef, TransformDef, UiDef, UiLayoutDef, UiNodeDef, UiSize, WorldDef,
 };
 use mge_runtime::{SKY_TEMPLATE_SHADER, TEMPLATE_SHADER, terrain::TerrainField};
 
@@ -756,7 +757,10 @@ impl<D: Clone + PartialEq> GraphDoc<D> {
     /// Puts a document that was read or made into the list, in the place of one whose file
     /// was deleted when there is one. Gives back where it is.
     pub fn place(list: &mut Vec<Self>, doc: Self) -> usize {
-        match list.iter().position(|other| other.gone && other.path == doc.path) {
+        match list
+            .iter()
+            .position(|other| other.gone && other.path == doc.path)
+        {
             Some(index) => {
                 list[index] = doc;
                 index
@@ -1407,11 +1411,7 @@ impl Project {
         path.is_dir() && matches!(find_world_file(path), Ok(Some(_)))
     }
 
-    fn load(
-        root: PathBuf,
-        world_file: String,
-        report: &mut dyn FnMut(f32, &str),
-    ) -> Result<Self> {
+    fn load(root: PathBuf, world_file: String, report: &mut dyn FnMut(f32, &str)) -> Result<Self> {
         /// Tiles read between two reports.
         const TILE_BLOCK: usize = 16;
         let world = WorldDef::decode(&fs::read(root.join(&world_file))?)?;
@@ -1869,7 +1869,9 @@ impl Project {
     pub fn remove_table(&mut self, index: usize) -> Result<()> {
         self.settle_save();
         let table = self.tables.remove(index);
-        self.world.documents.retain(|entry| entry.path != table.path);
+        self.world
+            .documents
+            .retain(|entry| entry.path != table.path);
         write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
         self.touch();
         self.remove_file(&table.path)
@@ -2375,7 +2377,12 @@ impl Project {
 
     /// What is wrong with the table, checked against the others.
     pub fn table_problems(&self, index: usize) -> Vec<TableProblem> {
-        let others = |name: &str| self.tables.iter().find(|doc| doc.name == name).map(|doc| &doc.def);
+        let others = |name: &str| {
+            self.tables
+                .iter()
+                .find(|doc| doc.name == name)
+                .map(|doc| &doc.def)
+        };
         self.tables[index].def.problems(&others)
     }
 
@@ -2979,7 +2986,10 @@ impl Project {
             Some(meta) => self.meta.insert(file.to_owned(), meta),
             None => self.meta.remove(file),
         };
-        if let Err(at) = self.assets.binary_search_by(|other| other.as_str().cmp(file)) {
+        if let Err(at) = self
+            .assets
+            .binary_search_by(|other| other.as_str().cmp(file))
+        {
             self.assets.insert(at, file.to_owned());
             self.kinds = AssetKinds::of(&self.assets);
         }
@@ -3040,7 +3050,9 @@ impl Project {
             return;
         }
         let root = self.root.clone();
-        let job = Job::start("Saving", move |context| Ok(save::write_units(&root, units, context)));
+        let job = Job::start("Saving", move |context| {
+            Ok(save::write_units(&root, units, context))
+        });
         self.saving = Some((job, keys));
     }
 
@@ -3121,7 +3133,11 @@ impl Project {
         }
         for doc in &mut self.lods {
             if std::mem::take(&mut doc.dirty) {
-                units.push(Unit::Lod(doc.path.clone(), doc.def.clone(), doc.meshes.clone()));
+                units.push(Unit::Lod(
+                    doc.path.clone(),
+                    doc.def.clone(),
+                    doc.meshes.clone(),
+                ));
                 keys.push(Key::Lod(doc.path.clone()));
             }
         }
@@ -3386,8 +3402,7 @@ impl Project {
         self.settle_save();
         check_name(name, "")?;
         let taken = |path: &str| {
-            self.root.join(path).exists()
-                || self.behaviors.iter().any(|doc| doc.is(path))
+            self.root.join(path).exists() || self.behaviors.iter().any(|doc| doc.is(path))
         };
         let mut path = format!("assets/ai/{name}{BEHAVIOR_EXTENSION}");
         let mut count = 1;
@@ -3414,8 +3429,7 @@ impl Project {
             file.split('.').next().unwrap_or_default()
         });
         let taken = |path: &str| {
-            self.root.join(path).exists()
-                || self.animators.iter().any(|doc| doc.is(path))
+            self.root.join(path).exists() || self.animators.iter().any(|doc| doc.is(path))
         };
         let mut path = format!("assets/anims/{stem}{ANIMATOR_EXTENSION}");
         let mut count = 1;
@@ -3824,7 +3838,10 @@ mod tests {
 
         // an edit during the save is written by the save that follows
         let before = project.maps[0].def.entities.len();
-        project.maps[0].def.entities.push(EntityDef::new(EntityId(7), "late"));
+        project.maps[0]
+            .def
+            .entities
+            .push(EntityDef::new(EntityId(7), "late"));
         project.maps[0].dirty = true;
         project.start_save();
         project.finish_save().unwrap();
@@ -3880,7 +3897,10 @@ mod tests {
         assert_eq!(project.world.audio.buses[shouts].name, "shouts");
 
         project.rename_bus(voices, "speech").unwrap();
-        assert_eq!(project.world.audio.buses[shouts].parent, AudioBus::Named("speech".into()));
+        assert_eq!(
+            project.world.audio.buses[shouts].parent,
+            AudioBus::Named("speech".into())
+        );
         project.rename_bus(shouts, "yells").unwrap();
         assert_eq!(project.cues[cue].def.bus, AudioBus::Named("yells".into()));
 
@@ -3897,12 +3917,21 @@ mod tests {
 
     #[test]
     fn gltf_uris_are_decoded_and_resolved() {
-        assert_eq!(percent_decoded("my%20t%C3%A4xture%28a%29.png"), "my täxture(a).png");
+        assert_eq!(
+            percent_decoded("my%20t%C3%A4xture%28a%29.png"),
+            "my täxture(a).png"
+        );
         // a lone or broken escape stays as it is
         assert_eq!(percent_decoded("100%"), "100%");
         assert_eq!(percent_decoded("a%zz"), "a%zz");
-        assert_eq!(beside("models/car", "../textures/a.png").as_deref(), Some("models/textures/a.png"));
-        assert_eq!(beside("models", "./a\\b.png").as_deref(), Some("models/a/b.png"));
+        assert_eq!(
+            beside("models/car", "../textures/a.png").as_deref(),
+            Some("models/textures/a.png")
+        );
+        assert_eq!(
+            beside("models", "./a\\b.png").as_deref(),
+            Some("models/a/b.png")
+        );
         assert_eq!(beside("models", "../../a.png"), None);
     }
 }

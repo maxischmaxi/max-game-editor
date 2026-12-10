@@ -70,7 +70,11 @@ fn setup(
     ));
     // a hollow the box of fog lies in, with a rim around it
     let rim = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
-    for (x, z, w, d) in [(0.0, -12.0, 26.0, 2.0), (-12.0, 0.0, 2.0, 22.0), (12.0, 0.0, 2.0, 22.0)] {
+    for (x, z, w, d) in [
+        (0.0, -12.0, 26.0, 2.0),
+        (-12.0, 0.0, 2.0, 22.0),
+        (12.0, 0.0, 2.0, 22.0),
+    ] {
         commands.spawn((
             Mesh3d(rim.clone()),
             MeshMaterial3d(stone.clone()),

@@ -287,7 +287,12 @@ fn what_a_placed_prefab_spawned_moves_on_the_clients() {
     let other = server.world().get::<NetId>(body).copied();
     assert!(other.is_some() && other != id, "{other:?} {id:?}");
 
-    server.world_mut().get_mut::<Transform>(theirs).unwrap().translation.y = 7.0;
+    server
+        .world_mut()
+        .get_mut::<Transform>(theirs)
+        .unwrap()
+        .translation
+        .y = 7.0;
     run_until(&mut server, &mut [&mut one], |_, clients| {
         at(clients[0], ours).y == 7.0
     });

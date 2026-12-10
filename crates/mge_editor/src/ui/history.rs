@@ -17,8 +17,10 @@ fn show(mut canvases: Query<(&mut Canvas, &mut EguiContext)>, mut editor: ResMut
     let mut wanted: Option<Option<u64>> = None;
     windows::show(Kind::History, &mut canvases, 12, |ui| {
         ui.label(
-            egui::RichText::new("Steps of the open document and of the project, newest at the bottom.")
-                .weak(),
+            egui::RichText::new(
+                "Steps of the open document and of the project, newest at the bottom.",
+            )
+            .weak(),
         );
         ui.add_space(6.0);
         egui::ScrollArea::vertical()

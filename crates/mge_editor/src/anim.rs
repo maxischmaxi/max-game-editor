@@ -17,8 +17,8 @@ use bevy::{
 };
 use mge_anim::{
     BoneTransform, ClipBinding, CurveId, CurveKey, FIT_ANGLE, FIT_DISTANCE, KeyValues, RetargetRig,
-    SAME_TIME, clip_time, curve_of_mut, guess_humanoid, ik_chain, key_rotation, key_scale, key_times,
-    eval, key_translation, reduce_curve, retarget_clip, sample_clip, sample_track, solve_ik,
+    SAME_TIME, clip_time, curve_of_mut, eval, guess_humanoid, ik_chain, key_rotation, key_scale,
+    key_times, key_translation, reduce_curve, retarget_clip, sample_clip, sample_track, solve_ik,
     world_pose,
 };
 use mge_format::{
@@ -429,7 +429,9 @@ impl Editor {
         };
         let time = self.clip_frame(time);
         self.edit_clip(false, |clip| {
-            on_curve_track(clip, index, |track| mge_anim::insert_curve_key(track, id, time));
+            on_curve_track(clip, index, |track| {
+                mge_anim::insert_curve_key(track, id, time)
+            });
         });
         self.anim.curve_keys = vec![(id, time)];
     }
@@ -701,8 +703,7 @@ impl Editor {
 
     /// Shows where the ik chain of the selected bone gets to `target`, without a key.
     pub fn ik_show(&mut self, target: Vec3) {
-        let (Some(selected), Some(turned)) = (self.anim.selected, self.ik_rotations(target))
-        else {
+        let (Some(selected), Some(turned)) = (self.anim.selected, self.ik_rotations(target)) else {
             return;
         };
         self.anim.preview = Some(IkPreview {
@@ -891,7 +892,13 @@ impl Editor {
             .filter_map(|(index, time)| {
                 let keys = &clip.morphs.get(index.checked_sub(MORPH)?)?.weight.keys;
                 let key = keys.iter().find(|key| (key.t - time).abs() <= SAME_TIME)?;
-                Some((*index, ScalarKey { t: time + by, ..*key }))
+                Some((
+                    *index,
+                    ScalarKey {
+                        t: time + by,
+                        ..*key
+                    },
+                ))
             })
             .collect();
         self.edit_clip(false, |clip| {
@@ -1150,9 +1157,11 @@ impl Editor {
             });
             match work {
                 Ok(work) => {
-                    let job = Job::pooled("Bringing the clip over", crate::jobs::Priority::Soon, move |_| {
-                        work().map_err(|error| error.to_string())
-                    });
+                    let job = Job::pooled(
+                        "Bringing the clip over",
+                        crate::jobs::Priority::Soon,
+                        move |_| work().map_err(|error| error.to_string()),
+                    );
                     let (path, model) = (path.clone(), self.anim.model.clone());
                     self.anim.work = Some(ClipWork::Retarget { job, path, model });
                 }
@@ -1229,7 +1238,8 @@ impl Editor {
     fn bringing_over(
         &mut self,
         clip: &AnimClipDef,
-    ) -> project::Result<impl FnOnce() -> project::Result<AnimClipDef> + Send + 'static + use<>> {
+    ) -> project::Result<impl FnOnce() -> project::Result<AnimClipDef> + Send + 'static + use<>>
+    {
         let Some(model) = self.anim.model.clone() else {
             return Err("there is no model on the stage".into());
         };
@@ -1298,7 +1308,8 @@ impl Editor {
                         self.status = "fitted curves to every track".to_owned();
                     }
                     Ok(_) => {
-                        self.status = "the clip changed meanwhile, no curves were fitted".to_owned();
+                        self.status =
+                            "the clip changed meanwhile, no curves were fitted".to_owned();
                     }
                     Err(error) => self.status = format!("could not fit curves: {error}"),
                 }
@@ -1621,7 +1632,7 @@ fn stage(
                 ready: false,
                 collected: false,
                 entities: Vec::new(),
-            shapes: Vec::new(),
+                shapes: Vec::new(),
             },
             WorldAssetRoot(handle),
             Transform::default(),
@@ -1876,8 +1887,7 @@ fn pose(
 
     let machine = &editor.anim.machine;
     let follows = machine.focus && machine.open.is_some();
-    for (index, (shape, (entity, slot))) in
-        editor.anim.shapes.iter().zip(&stage.shapes).enumerate()
+    for (index, (shape, (entity, slot))) in editor.anim.shapes.iter().zip(&stage.shapes).enumerate()
     {
         // an animator leaves a shape none of its clips has where the model has it
         let weight = match follows {
@@ -1885,7 +1895,10 @@ fn pose(
             false => editor.shape_now(shape),
         };
         if let Ok(mut weights) = morphed.get_mut(*entity)
-            && weights.weights().get(*slot).is_some_and(|now| *now != weight)
+            && weights
+                .weights()
+                .get(*slot)
+                .is_some_and(|now| *now != weight)
         {
             weights.weights_mut()[*slot] = weight;
         }
@@ -2334,7 +2347,12 @@ pub(crate) mod tests {
         editor.seek_clip(0.52);
         editor.key_morph("face", "smile", 1.0);
         editor.key_morph("face", "smile", f32::NAN);
-        let keys = &editor.clip().unwrap().morph("face", "smile").unwrap().weight;
+        let keys = &editor
+            .clip()
+            .unwrap()
+            .morph("face", "smile")
+            .unwrap()
+            .weight;
         let times: Vec<f32> = keys.keys.iter().map(|key| key.t).collect();
         assert_eq!(times, [0.0, 0.5]);
         assert!(editor.morph_keyed("face", "smile"));
@@ -2879,7 +2897,12 @@ pub(crate) mod tests {
         std::fs::write(&file, other(0.5)).unwrap();
         editor.follow_clip_files();
         let doc = editor.clip_doc().unwrap();
-        assert_eq!((doc.disk, doc.dirty), (Disk::Same, false), "{}", editor.status);
+        assert_eq!(
+            (doc.disk, doc.dirty),
+            (Disk::Same, false),
+            "{}",
+            editor.status
+        );
         assert_eq!(editor.clip().unwrap().tracks.len(), 1);
         // selection and playhead fit the new clip
         assert!(editor.anim.keys.is_empty());
@@ -2897,7 +2920,11 @@ pub(crate) mod tests {
         assert_eq!(editor.clip_doc().unwrap().disk, Disk::Changed);
         assert_eq!(editor.clip().unwrap().duration, 0.5);
         editor.save();
-        assert!(editor.status.contains("changed outside"), "{}", editor.status);
+        assert!(
+            editor.status.contains("changed outside"),
+            "{}",
+            editor.status
+        );
         let on_disk = AnimClipDef::decode(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(on_disk.duration, 0.25);
         // "keep mine"
@@ -2917,14 +2944,24 @@ pub(crate) mod tests {
         // a file that can not be read leaves the clip alone and is not read every second
         std::fs::write(&file, "not a clip").unwrap();
         editor.follow_clip_files();
-        assert_eq!(editor.clip_doc().unwrap().disk, Disk::Broken, "{}", editor.status);
+        assert_eq!(
+            editor.clip_doc().unwrap().disk,
+            Disk::Broken,
+            "{}",
+            editor.status
+        );
         assert_eq!(editor.clip().unwrap().duration, 0.75);
         editor.status.clear();
         editor.follow_clip_files();
         assert!(editor.status.is_empty(), "{}", editor.status);
         std::fs::write(&file, other(0.6)).unwrap();
         editor.follow_clip_files();
-        assert_eq!(editor.clip_doc().unwrap().disk, Disk::Same, "{}", editor.status);
+        assert_eq!(
+            editor.clip_doc().unwrap().disk,
+            Disk::Same,
+            "{}",
+            editor.status
+        );
         assert_eq!(editor.clip().unwrap().duration, 0.6);
 
         // gone: the clip stays open, a save does not bring the file back by itself
@@ -2942,7 +2979,10 @@ pub(crate) mod tests {
     fn an_open_clip_goes_along_when_its_file_is_renamed() {
         let (mut editor, root) = editor("anim_rename");
         editor.edit_clip(false, |clip| clip.looping = false);
-        let new = editor.project.rename_asset("assets/anims/walk.anim.ron", "run").unwrap();
+        let new = editor
+            .project
+            .rename_asset("assets/anims/walk.anim.ron", "run")
+            .unwrap();
         // the name changes, what kind of file it is does not
         assert_eq!(new, "assets/anims/run.anim.ron");
         assert_eq!(editor.clip_doc().unwrap().path.as_str(), new);

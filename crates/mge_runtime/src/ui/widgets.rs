@@ -173,7 +173,13 @@ pub(crate) struct BoundColor {
 
 /// Colours nodes by the values they follow.
 pub(crate) fn colors(
-    mut bound: Query<(Entity, &UiNode, &BoundColor, Option<&UiInItem>, Option<&mut StateLook>)>,
+    mut bound: Query<(
+        Entity,
+        &UiNode,
+        &BoundColor,
+        Option<&UiInItem>,
+        Option<&mut StateLook>,
+    )>,
     mut painted: Query<(
         Option<&mut TextColor>,
         Option<&mut TextTint>,
@@ -378,7 +384,10 @@ pub(crate) fn sheet_frames(
         };
         wanted.shown = true;
         let Some(index) = sheet.frame(&wanted.frame) else {
-            warn!("an interface shows the frame {:?} its sheet does not have", wanted.frame);
+            warn!(
+                "an interface shows the frame {:?} its sheet does not have",
+                wanted.frame
+            );
             continue;
         };
         image.image = sheet.image.clone();
@@ -397,7 +406,10 @@ pub(crate) fn glyphs(
     navigation: Res<super::navigate::UiNavigation>,
 ) {
     for (of, mut glyph, mut image) in &mut images {
-        let name = match values.of(of.interface).get(&format!("@{}.glyph", glyph.action)) {
+        let name = match values
+            .of(of.interface)
+            .get(&format!("@{}.glyph", glyph.action))
+        {
             Some(super::UiValue::Text(name)) => name.as_str(),
             _ => "",
         };
@@ -406,7 +418,10 @@ pub(crate) fn glyphs(
             image.image = match &glyph.root {
                 Some(root) if !name.is_empty() => {
                     let file = format!("{}/{name}.png", navigation.glyphs);
-                    server.load(crate::paths::resolve(root, &mge_format::AssetRef::new(&file)))
+                    server.load(crate::paths::resolve(
+                        root,
+                        &mge_format::AssetRef::new(&file),
+                    ))
                 }
                 _ => Handle::default(),
             };
@@ -427,7 +442,14 @@ fn action(
 ) -> UiAction {
     let mut argument = String::new();
     // an argument is for the game, it stays as written
-    render(&button.argument, values, item, &format.0, None, &mut argument);
+    render(
+        &button.argument,
+        values,
+        item,
+        &format.0,
+        None,
+        &mut argument,
+    );
     UiAction {
         name: button.action.clone(),
         argument,
@@ -438,7 +460,12 @@ fn action(
 
 pub(crate) fn activate(
     event: On<Activate>,
-    buttons: Query<(&UiNode, &UiButton, Option<&UiInItem>, Has<InteractionDisabled>)>,
+    buttons: Query<(
+        &UiNode,
+        &UiButton,
+        Option<&UiInItem>,
+        Has<InteractionDisabled>,
+    )>,
     values: Values,
     format: Res<UiNumberFormat>,
     mut actions: MessageWriter<UiAction>,
@@ -580,7 +607,13 @@ pub(crate) fn follow(
         &SliderRange,
         Option<&UiInItem>,
     )>,
-    toggles: Query<(Entity, &UiNode, &BoundToggle, Has<Checked>, Option<&UiInItem>)>,
+    toggles: Query<(
+        Entity,
+        &UiNode,
+        &BoundToggle,
+        Has<Checked>,
+        Option<&UiInItem>,
+    )>,
     values: Values,
     rebind: Res<Rebind>,
     mut commands: Commands,

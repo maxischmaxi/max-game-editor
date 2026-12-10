@@ -7,8 +7,7 @@ use bevy_egui::{
 };
 
 use mge_runtime::{
-    AmbientOcclusion, AntiAliasing, DepthOfFieldQuality, DrawCalls, GraphicsPreset,
-    ShadowFiltering,
+    AmbientOcclusion, AntiAliasing, DepthOfFieldQuality, DrawCalls, GraphicsPreset, ShadowFiltering,
 };
 
 use crate::{
@@ -295,7 +294,9 @@ const ENTRIES: &[Entry] = &[
             "quality low medium high ultra performance",
             |ui, s| {
                 let current = s.graphics.matching_preset();
-                let at = GraphicsPreset::ALL.iter().position(|preset| Some(*preset) == current);
+                let at = GraphicsPreset::ALL
+                    .iter()
+                    .position(|preset| Some(*preset) == current);
                 let labels = GraphicsPreset::ALL.map(GraphicsPreset::label);
                 if let Some(picked) = segments(ui, "preset", at, &labels) {
                     s.graphics.apply_preset(GraphicsPreset::ALL[picked]);
@@ -639,11 +640,12 @@ const ENTRIES: &[Entry] = &[
         )
     ),
     Entry {
-        blocked: |s| s
-            .graphics
-            .anti_aliasing
-            .is_msaa()
-            .then_some("Not drawn with MSAA, pick another anti-aliasing."),
+        blocked: |s| {
+            s.graphics
+                .anti_aliasing
+                .is_msaa()
+                .then_some("Not drawn with MSAA, pick another anti-aliasing.")
+        },
         ..graphics!(
             "Effects",
             effects.ambient_occlusion,
@@ -820,43 +822,198 @@ const ENTRIES: &[Entry] = &[
             );
         }
     ),
-    key!("Editor", Undo, "Takes back the last change.", "shortcut hotkey keybinding back"),
-    key!("Editor", Redo, "Does again what was taken back.", "shortcut hotkey keybinding again"),
-    key!("Editor", Save, "Saves the project.", "shortcut hotkey keybinding write"),
-    key!("Editor", Build, "Opens the build of the game.", "shortcut hotkey keybinding package export"),
-    key!("Editor", Play, "Starts the game, or stops it.", "shortcut hotkey keybinding run start stop"),
+    key!(
+        "Editor",
+        Undo,
+        "Takes back the last change.",
+        "shortcut hotkey keybinding back"
+    ),
+    key!(
+        "Editor",
+        Redo,
+        "Does again what was taken back.",
+        "shortcut hotkey keybinding again"
+    ),
+    key!(
+        "Editor",
+        Save,
+        "Saves the project.",
+        "shortcut hotkey keybinding write"
+    ),
+    key!(
+        "Editor",
+        Build,
+        "Opens the build of the game.",
+        "shortcut hotkey keybinding package export"
+    ),
+    key!(
+        "Editor",
+        Play,
+        "Starts the game, or stops it.",
+        "shortcut hotkey keybinding run start stop"
+    ),
     key!(
         "Selection",
         Copy,
         "Copies what is selected, in the timeline the selected keys.",
         "shortcut hotkey keybinding clipboard"
     ),
-    key!("Selection", Paste, "Puts in what was copied.", "shortcut hotkey keybinding clipboard insert"),
-    key!("Selection", Duplicate, "Copies what is selected next to itself.", "shortcut hotkey keybinding clone"),
-    key!("Selection", SelectAll, "Selects all keys of the timeline.", "shortcut hotkey keybinding everything"),
-    key!("Selection", Delete, "Removes what is selected.", "shortcut hotkey keybinding remove erase"),
-    key!("Selection", Focus, "Moves the camera to what is selected.", "shortcut hotkey keybinding frame look at"),
-    key!("Tools", Translate, "The gizmo moves.", "shortcut hotkey keybinding translate position gizmo"),
-    key!("Tools", Rotate, "The gizmo turns.", "shortcut hotkey keybinding rotation gizmo"),
-    key!("Tools", Scale, "The gizmo sizes.", "shortcut hotkey keybinding size gizmo"),
-    key!("Tools", EditPath, "Edits the points of the selected path.", "shortcut hotkey keybinding spline points"),
-    key!("Tools", BrushSmaller, "Shrinks the brush of the terrain.", "shortcut hotkey keybinding radius terraform"),
-    key!("Tools", BrushLarger, "Grows the brush of the terrain.", "shortcut hotkey keybinding radius terraform"),
-    key!("Tools", PlayClip, "Plays the open clip, or pauses it.", "shortcut hotkey keybinding animation pause"),
-    key!("Tools", KeyBone, "Sets a key for the selected bone.", "shortcut hotkey keybinding animation keyframe"),
-    key!("Tools", RemovePoint, "Removes the selected point of a path.", "shortcut hotkey keybinding spline delete"),
-    key!("Camera", FlyForward, "Flies the camera ahead while held.", "shortcut hotkey keybinding move wasd"),
-    key!("Camera", FlyBack, "Flies the camera back while held.", "shortcut hotkey keybinding move wasd"),
-    key!("Camera", FlyLeft, "Flies the camera to the left while held.", "shortcut hotkey keybinding move wasd strafe"),
-    key!("Camera", FlyRight, "Flies the camera to the right while held.", "shortcut hotkey keybinding move wasd strafe"),
-    key!("Camera", FlyUp, "Flies the camera up while held.", "shortcut hotkey keybinding move rise"),
-    key!("Camera", FlyDown, "Flies the camera down while held.", "shortcut hotkey keybinding move sink"),
-    key!("Animation", PreviousFrame, "Moves the playhead a frame back.", "shortcut hotkey keybinding timeline step"),
-    key!("Animation", NextFrame, "Moves the playhead a frame on.", "shortcut hotkey keybinding timeline step"),
-    key!("Animation", PreviousKey, "Moves the playhead to the key before.", "shortcut hotkey keybinding timeline keyframe"),
-    key!("Animation", NextKey, "Moves the playhead to the next key.", "shortcut hotkey keybinding timeline keyframe"),
-    key!("Animation", ClipStart, "Moves the playhead to the start of the clip.", "shortcut hotkey keybinding timeline begin home"),
-    key!("Animation", ClipEnd, "Moves the playhead to the end of the clip.", "shortcut hotkey keybinding timeline finish end"),
+    key!(
+        "Selection",
+        Paste,
+        "Puts in what was copied.",
+        "shortcut hotkey keybinding clipboard insert"
+    ),
+    key!(
+        "Selection",
+        Duplicate,
+        "Copies what is selected next to itself.",
+        "shortcut hotkey keybinding clone"
+    ),
+    key!(
+        "Selection",
+        SelectAll,
+        "Selects all keys of the timeline.",
+        "shortcut hotkey keybinding everything"
+    ),
+    key!(
+        "Selection",
+        Delete,
+        "Removes what is selected.",
+        "shortcut hotkey keybinding remove erase"
+    ),
+    key!(
+        "Selection",
+        Focus,
+        "Moves the camera to what is selected.",
+        "shortcut hotkey keybinding frame look at"
+    ),
+    key!(
+        "Tools",
+        Translate,
+        "The gizmo moves.",
+        "shortcut hotkey keybinding translate position gizmo"
+    ),
+    key!(
+        "Tools",
+        Rotate,
+        "The gizmo turns.",
+        "shortcut hotkey keybinding rotation gizmo"
+    ),
+    key!(
+        "Tools",
+        Scale,
+        "The gizmo sizes.",
+        "shortcut hotkey keybinding size gizmo"
+    ),
+    key!(
+        "Tools",
+        EditPath,
+        "Edits the points of the selected path.",
+        "shortcut hotkey keybinding spline points"
+    ),
+    key!(
+        "Tools",
+        BrushSmaller,
+        "Shrinks the brush of the terrain.",
+        "shortcut hotkey keybinding radius terraform"
+    ),
+    key!(
+        "Tools",
+        BrushLarger,
+        "Grows the brush of the terrain.",
+        "shortcut hotkey keybinding radius terraform"
+    ),
+    key!(
+        "Tools",
+        PlayClip,
+        "Plays the open clip, or pauses it.",
+        "shortcut hotkey keybinding animation pause"
+    ),
+    key!(
+        "Tools",
+        KeyBone,
+        "Sets a key for the selected bone.",
+        "shortcut hotkey keybinding animation keyframe"
+    ),
+    key!(
+        "Tools",
+        RemovePoint,
+        "Removes the selected point of a path.",
+        "shortcut hotkey keybinding spline delete"
+    ),
+    key!(
+        "Camera",
+        FlyForward,
+        "Flies the camera ahead while held.",
+        "shortcut hotkey keybinding move wasd"
+    ),
+    key!(
+        "Camera",
+        FlyBack,
+        "Flies the camera back while held.",
+        "shortcut hotkey keybinding move wasd"
+    ),
+    key!(
+        "Camera",
+        FlyLeft,
+        "Flies the camera to the left while held.",
+        "shortcut hotkey keybinding move wasd strafe"
+    ),
+    key!(
+        "Camera",
+        FlyRight,
+        "Flies the camera to the right while held.",
+        "shortcut hotkey keybinding move wasd strafe"
+    ),
+    key!(
+        "Camera",
+        FlyUp,
+        "Flies the camera up while held.",
+        "shortcut hotkey keybinding move rise"
+    ),
+    key!(
+        "Camera",
+        FlyDown,
+        "Flies the camera down while held.",
+        "shortcut hotkey keybinding move sink"
+    ),
+    key!(
+        "Animation",
+        PreviousFrame,
+        "Moves the playhead a frame back.",
+        "shortcut hotkey keybinding timeline step"
+    ),
+    key!(
+        "Animation",
+        NextFrame,
+        "Moves the playhead a frame on.",
+        "shortcut hotkey keybinding timeline step"
+    ),
+    key!(
+        "Animation",
+        PreviousKey,
+        "Moves the playhead to the key before.",
+        "shortcut hotkey keybinding timeline keyframe"
+    ),
+    key!(
+        "Animation",
+        NextKey,
+        "Moves the playhead to the next key.",
+        "shortcut hotkey keybinding timeline keyframe"
+    ),
+    key!(
+        "Animation",
+        ClipStart,
+        "Moves the playhead to the start of the clip.",
+        "shortcut hotkey keybinding timeline begin home"
+    ),
+    key!(
+        "Animation",
+        ClipEnd,
+        "Moves the playhead to the end of the clip.",
+        "shortcut hotkey keybinding timeline finish end"
+    ),
     entry!(
         Agents,
         mcp_enabled,
@@ -901,27 +1058,42 @@ fn connection(ui: &mut egui::Ui, _: &mut Settings) {
         mcp::discovery::renew_token();
     }
     if let Some(url) = &status.http_url
-        && theme::icon_button(ui, icon::PLUGS_CONNECTED, "Copy the http client settings, with the token")
-            .clicked()
+        && theme::icon_button(
+            ui,
+            icon::PLUGS_CONNECTED,
+            "Copy the http client settings, with the token",
+        )
+        .clicked()
     {
         let config = serde_json::json!({"mcpServers": {"mge_editor": {
             "type": "http",
             "url": url,
             "headers": {"Authorization": format!("Bearer {}", mcp::discovery::token())},
         }}});
-        ui.ctx().copy_text(serde_json::to_string_pretty(&config).unwrap_or_default());
+        ui.ctx()
+            .copy_text(serde_json::to_string_pretty(&config).unwrap_or_default());
     }
-    if theme::icon_button(ui, icon::COPY, "Copy the client settings that start `mge_editor mcp`").clicked() {
+    if theme::icon_button(
+        ui,
+        icon::COPY,
+        "Copy the client settings that start `mge_editor mcp`",
+    )
+    .clicked()
+    {
         let program = std::env::current_exe().unwrap_or_else(|_| "mge_editor".into());
         let config = serde_json::json!({"mcpServers": {"mge_editor": {
             "command": program,
             "args": ["mcp", "--project", status.project],
         }}});
-        ui.ctx().copy_text(serde_json::to_string_pretty(&config).unwrap_or_default());
+        ui.ctx()
+            .copy_text(serde_json::to_string_pretty(&config).unwrap_or_default());
     }
     let (text, color) = match (&status.error, &status.http_url) {
         (Some(error), _) => (error.clone(), theme::WARN),
-        (None, Some(url)) => (url.trim_start_matches("http://").to_owned(), ui.visuals().text_color()),
+        (None, Some(url)) => (
+            url.trim_start_matches("http://").to_owned(),
+            ui.visuals().text_color(),
+        ),
         (None, None) => ("off".to_owned(), ui.visuals().weak_text_color()),
     };
     ui.add(egui::Label::new(egui::RichText::new(text).color(color).small()).truncate());
@@ -1001,7 +1173,12 @@ fn choice<T: PartialEq + Copy>(
 
 /// Row of text cells with one of them marked, as wide as there is room.
 /// Returns the cell that was clicked.
-fn segments(ui: &mut egui::Ui, salt: &str, current: Option<usize>, labels: &[&str]) -> Option<usize> {
+fn segments(
+    ui: &mut egui::Ui,
+    salt: &str,
+    current: Option<usize>,
+    labels: &[&str],
+) -> Option<usize> {
     let pad = 2.0;
     let width = ui.available_width().min(240.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, theme::CONTROL), Sense::hover());
@@ -1255,8 +1432,11 @@ fn sidebar(ui: &mut egui::Ui, view: &mut SettingsView, shown: &[Shown], compact:
             }
             ui.add_space(6.0);
             let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-            ui.painter()
-                .hline(line.x_range(), line.center().y, egui::Stroke::new(1.0, theme::BORDER));
+            ui.painter().hline(
+                line.x_range(),
+                line.center().y,
+                egui::Stroke::new(1.0, theme::BORDER),
+            );
             ui.add_space(6.0);
             for (at, category) in Category::ALL.into_iter().enumerate() {
                 let count = count_of(category);
@@ -1365,7 +1545,10 @@ fn header(
     let query = view.query.trim().to_owned();
     let subtitle = match (count, query.is_empty()) {
         (_, true) => wanted
-            .map_or("Preferences of the editor, saved as they change.", Category::about)
+            .map_or(
+                "Preferences of the editor, saved as they change.",
+                Category::about,
+            )
             .to_owned(),
         (1, false) => format!("1 match for “{query}”"),
         (n, false) => format!("{n} matches for “{query}”"),

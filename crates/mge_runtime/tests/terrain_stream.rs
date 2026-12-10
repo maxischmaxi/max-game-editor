@@ -222,7 +222,9 @@ fn nobody_to_load_for_loads_nothing() {
 #[test]
 fn the_map_has_ground_once_the_tiles_around_the_anchor_stand() {
     let mut game = Game::new("grounded", 20.0, 8.0);
-    game.wait("ground", |game| game.app.world().resource::<Grounded>().0.is_some());
+    game.wait("ground", |game| {
+        game.app.world().resource::<Grounded>().0.is_some()
+    });
     let seen = game.app.world_mut().resource_mut::<Grounded>().0.take();
     assert_eq!(seen, Some(vec![0, 1]));
     // the ground stands where the tiles are, colliders follow with physics
@@ -236,7 +238,9 @@ fn the_map_has_ground_once_the_tiles_around_the_anchor_stand() {
 #[test]
 fn a_map_without_a_load_distance_has_ground_with_all_its_tiles() {
     let mut game = Game::new("grounded_whole", 0.0, 8.0);
-    game.wait("ground", |game| game.app.world().resource::<Grounded>().0.is_some());
+    game.wait("ground", |game| {
+        game.app.world().resource::<Grounded>().0.is_some()
+    });
     let seen = game.app.world().resource::<Grounded>().0.clone().unwrap();
     assert_eq!(seen, (0..TILES).collect::<Vec<_>>());
 }

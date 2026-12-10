@@ -93,13 +93,17 @@ impl SkyClouds {
 
     /// How much of the sunlight reaches the ground, 0 to 1.
     pub fn sun_factor(&self) -> f32 {
-        let dimming = self.current.map_or(0.0, |clouds| clouds.sun_dimming.clamp(0.0, 1.0));
+        let dimming = self
+            .current
+            .map_or(0.0, |clouds| clouds.sun_dimming.clamp(0.0, 1.0));
         1.0 - self.sun_cover.clamp(0.0, 1.0) * dimming
     }
 
     /// The image the shadows of the clouds are drawn with, if any.
     pub fn shadow_image(&self) -> Option<&Handle<Image>> {
-        self.shadow_image_override.as_ref().or(self.shadow_image.as_ref())
+        self.shadow_image_override
+            .as_ref()
+            .or(self.shadow_image.as_ref())
     }
 }
 
@@ -180,7 +184,8 @@ pub fn blend(from: Option<&CloudsDef>, to: Option<&CloudsDef>, t: f32) -> Option
 }
 
 pub(crate) fn plugin(app: &mut App) {
-    app.init_resource::<SkyClouds>().init_resource::<CloudWeather>();
+    app.init_resource::<SkyClouds>()
+        .init_resource::<CloudWeather>();
 }
 
 /// Blends, moves and measures the clouds, before the lights follow the sky.
@@ -217,7 +222,10 @@ pub(crate) fn update(
 
     if let Some(def) = current {
         let step = f64::from(step);
-        let heading = DVec2::new(f64::from(def.direction.cos()), f64::from(def.direction.sin()));
+        let heading = DVec2::new(
+            f64::from(def.direction.cos()),
+            f64::from(def.direction.sin()),
+        );
         // f64 keeps the sums exact for centuries, they are never wrapped here
         let drift = clouds.drift + heading * f64::from(def.speed) * step / 60.0;
         let morph = clouds.morph + f64::from(def.morph) * CLOUD_MORPH * step;
@@ -228,8 +236,7 @@ pub(crate) fn update(
     let cover = match (clouds.sun_cover_override, current) {
         (Some(cover), _) => cover,
         (None, None) => 0.0,
-        (None, Some(_)) => sun_direction(&status, &skies)
-            .map_or(0.0, |sun| clouds.cover_at(sun)),
+        (None, Some(_)) => sun_direction(&status, &skies).map_or(0.0, |sun| clouds.cover_at(sun)),
     };
     if clouds.sun_cover != cover {
         clouds.sun_cover = cover;
@@ -493,9 +500,15 @@ mod tests {
             }
             covered.push(sum);
         }
-        assert!(covered[0] < covered[1] && covered[1] < covered[2], "{covered:?}");
+        assert!(
+            covered[0] < covered[1] && covered[1] < covered[2],
+            "{covered:?}"
+        );
         // nothing below the horizon
-        assert_eq!(sky_cover(&CloudsDef::default(), Vec3::ZERO, Vec3::NEG_Y), 0.0);
+        assert_eq!(
+            sky_cover(&CloudsDef::default(), Vec3::ZERO, Vec3::NEG_Y),
+            0.0
+        );
     }
 
     #[test]
@@ -557,7 +570,9 @@ mod tests {
         assert_eq!(app.world().resource::<SkyClouds>().current, Some(overcast));
         assert!(app.world().resource::<CloudWeather>().is_away());
 
-        app.world_mut().resource_mut::<CloudWeather>().back_to_map(0.0);
+        app.world_mut()
+            .resource_mut::<CloudWeather>()
+            .back_to_map(0.0);
         app.update();
         assert_eq!(app.world().resource::<SkyClouds>().current, Some(fair));
         assert!(app.world().resource::<CloudWeather>().progress().is_none());
@@ -566,7 +581,9 @@ mod tests {
     #[test]
     fn a_game_can_take_the_sun_cover_over() {
         let mut app = app();
-        app.world_mut().resource_mut::<SkyClouds>().sun_cover_override = Some(0.75);
+        app.world_mut()
+            .resource_mut::<SkyClouds>()
+            .sun_cover_override = Some(0.75);
         app.update();
         let clouds = app.world().resource::<SkyClouds>();
         assert_eq!(clouds.sun_cover, 0.75);

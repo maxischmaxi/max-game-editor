@@ -283,7 +283,11 @@ fn a_reloaded_map_reports_ready_again() {
     {
         let mut maps = app.world_mut().resource_mut::<Assets<MgeMap>>();
         let mut map = maps.get_mut(&handle).unwrap();
-        let lamp = map.def.entities.iter_mut().find(|entity| entity.name == "lamp");
+        let lamp = map
+            .def
+            .entities
+            .iter_mut()
+            .find(|entity| entity.name == "lamp");
         lamp.unwrap().name = "lantern".to_owned();
     }
     run_until(&mut app, |ready| ready.maps == 2);
@@ -352,7 +356,10 @@ fn an_entity_reference_points_at_the_spawned_entity() {
     for label in labels {
         let body = app.world().get::<ChildOf>(label).unwrap().parent();
         assert_eq!(app.world().get::<Name>(body).unwrap().as_str(), "body");
-        assert_eq!(app.world().get::<Pointer>(label).unwrap().target, Some(body));
+        assert_eq!(
+            app.world().get::<Pointer>(label).unwrap().target,
+            Some(body)
+        );
     }
 }
 
@@ -379,7 +386,12 @@ fn single_entities_are_spawned_again() {
     let ground = find(&mut app, "ground")[0];
     let lamp = find(&mut app, "lamp")[0];
     let sign = find(&mut app, "sign")[0];
-    let crate_a = app.world().get::<MgeIndex>(root).unwrap().get(CRATE_A).unwrap();
+    let crate_a = app
+        .world()
+        .get::<MgeIndex>(root)
+        .unwrap()
+        .get(CRATE_A)
+        .unwrap();
 
     // changed without an event, so the map as a whole stays as it is
     let handle = app.world().get::<MapRoot>(root).unwrap().0.clone();
@@ -403,7 +415,10 @@ fn single_entities_are_spawned_again() {
     // what refers to it came again as well and points at the new one
     let again = find(&mut app, "sign")[0];
     assert_ne!(again, sign);
-    assert_eq!(app.world().get::<Pointer>(again).unwrap().target, Some(lantern));
+    assert_eq!(
+        app.world().get::<Pointer>(again).unwrap().target,
+        Some(lantern)
+    );
     assert_eq!(app.world().get::<ChildOf>(again).unwrap().parent(), ground);
     // the rest was not touched
     assert_eq!(find(&mut app, "ground"), vec![ground]);
@@ -416,7 +431,9 @@ fn single_entities_are_spawned_again() {
     assert_eq!(entities.iter(app.world()).count(), 9);
 
     // an entity the map no longer has goes away
-    rename(&mut app, &|def| def.entities.retain(|entity| entity.id != SIGN));
+    rename(&mut app, &|def| {
+        def.entities.retain(|entity| entity.id != SIGN)
+    });
     Respawn::request(&mut app.world_mut().commands().entity(root), vec![SIGN]);
     for _ in 0..5 {
         app.update();
@@ -486,7 +503,11 @@ fn a_map_is_spawned_over_several_frames() {
     assert_eq!(Some(parent), index.get(EntityId(140)));
     // nothing empty is left under the root
     let children = app.world().get::<Children>(root).unwrap();
-    assert!(children.iter().all(|child| app.world().get::<MgeEntity>(child).is_some()));
+    assert!(
+        children
+            .iter()
+            .all(|child| app.world().get::<MgeEntity>(child).is_some())
+    );
 }
 
 #[test]
@@ -535,7 +556,10 @@ fn scenery_comes_and_goes_with_the_anchor() {
     let pebble = find(&mut app, "far pebble");
     assert_eq!(pebble.len(), 1);
     let stone = find(&mut app, "far stone")[0];
-    assert_eq!(app.world().get::<ChildOf>(pebble[0]).unwrap().parent(), stone);
+    assert_eq!(
+        app.world().get::<ChildOf>(pebble[0]).unwrap().parent(),
+        stone
+    );
     let index = app.world().get::<MgeIndex>(map).unwrap();
     assert!(!index.0.contains_key(&EntityId(100)));
     assert_eq!(index.0.get(&EntityId(102)), Some(&pebble[0]));

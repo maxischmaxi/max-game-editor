@@ -216,12 +216,11 @@ project, so it travels with it.
 ## Checks
 
 ```sh
+cargo fmt --all
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-Do not run `cargo fmt --all`, the repository is not rustfmt-clean. Format only
-the files you add.
 
 ## Performance
 

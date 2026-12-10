@@ -61,7 +61,14 @@ fn package(project: &Path) -> String {
     }
     // cargo keeps these names for the folders of its builds and for itself
     const TAKEN: [&str; 8] = [
-        "build", "deps", "examples", "incremental", "test", "core", "std", "bevy",
+        "build",
+        "deps",
+        "examples",
+        "incremental",
+        "test",
+        "core",
+        "std",
+        "bevy",
     ];
     if TAKEN.contains(&package.as_str()) {
         package.push_str("_game");
@@ -80,7 +87,9 @@ pub fn check(project: &Path) -> Result<(), String> {
 
 /// A path as text inside of quotes, in a manifest and in Rust alike.
 fn quoted(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/").replace('"', "\\\"")
+    path.to_string_lossy()
+        .replace('\\', "/")
+        .replace('"', "\\\"")
 }
 
 /// The repository a released editor takes the engine crates from.
@@ -93,7 +102,10 @@ fn engine_from_git(text: &str, engine: &Path) -> String {
     if engine.join("mge_runtime/Cargo.toml").is_file() {
         return text.to_owned();
     }
-    let git = format!("git = \"{REPOSITORY}\", tag = \"v{}\"", env!("CARGO_PKG_VERSION"));
+    let git = format!(
+        "git = \"{REPOSITORY}\", tag = \"v{}\"",
+        env!("CARGO_PKG_VERSION")
+    );
     let mut text = text.to_owned();
     for name in ["mge_runtime", "mge_save", "mge_net"] {
         let path = format!("path = \"{}/{name}\"", quoted(engine));
@@ -106,7 +118,10 @@ fn engine_from_git(text: &str, engine: &Path) -> String {
 pub fn create(plan: &Plan) -> std::io::Result<PathBuf> {
     let folder = folder(plan.project);
     if folder.exists() {
-        return Err(std::io::Error::other(format!("{} already exists", folder.display())));
+        return Err(std::io::Error::other(format!(
+            "{} already exists",
+            folder.display()
+        )));
     }
     let made = write_crate(plan, folder.clone());
     // half a crate would be refused as already there next time
@@ -122,7 +137,10 @@ fn write_crate(plan: &Plan, folder: PathBuf) -> std::io::Result<PathBuf> {
     let engine = quoted(&engine_path);
     let (physics, plugins) = match plan.kind {
         MapKind::D3 => ("avian3d", "DefaultPlugins"),
-        MapKind::D2 => ("avian2d", "DefaultPlugins\n                .set(ImagePlugin::default_nearest())"),
+        MapKind::D2 => (
+            "avian2d",
+            "DefaultPlugins\n                .set(ImagePlugin::default_nearest())",
+        ),
     };
     let camera = match plan.kind {
         MapKind::D3 => CAMERA_3D,
@@ -146,7 +164,10 @@ fn write_crate(plan: &Plan, folder: PathBuf) -> std::io::Result<PathBuf> {
         Game::Multiplayer => (NET, MAIN_MULTIPLAYER),
     };
     let manifest = MANIFEST.replace(CRATES_MARK, crates);
-    fs::write(folder.join("Cargo.toml"), engine_from_git(&fill(&manifest), &engine_path))?;
+    fs::write(
+        folder.join("Cargo.toml"),
+        engine_from_git(&fill(&manifest), &engine_path),
+    )?;
     fs::write(folder.join(".gitignore"), "/target\n")?;
     fs::write(folder.join("src/main.rs"), fill(main))?;
     let mut build = BuildConfig::of_crate(&folder).unwrap_or_default();
@@ -340,13 +361,19 @@ mod tests {
     #[test]
     fn an_installed_editor_takes_the_engine_from_the_repository() {
         let gone = Path::new("/nowhere/crates");
-        let text = format!("mge_runtime = {{ path = \"{}/mge_runtime\", features = [] }}", quoted(gone));
+        let text = format!(
+            "mge_runtime = {{ path = \"{}/mge_runtime\", features = [] }}",
+            quoted(gone)
+        );
         let fixed = engine_from_git(&text, gone);
         assert!(fixed.contains(REPOSITORY), "{fixed}");
         assert!(fixed.contains(&format!("tag = \"v{}\"", env!("CARGO_PKG_VERSION"))));
         // from the sources the path stays
         let here = Path::new(ENGINE);
-        let text = format!("mge_runtime = {{ path = \"{}/mge_runtime\" }}", quoted(here));
+        let text = format!(
+            "mge_runtime = {{ path = \"{}/mge_runtime\" }}",
+            quoted(here)
+        );
         assert_eq!(engine_from_git(&text, here), text);
     }
 
@@ -376,7 +403,10 @@ mod tests {
         assert!(create(&plan).is_err());
 
         let manifest = fs::read_to_string(folder.join("Cargo.toml")).unwrap();
-        assert_eq!(game_config::package_name(&manifest).as_deref(), Some("my_game"));
+        assert_eq!(
+            game_config::package_name(&manifest).as_deref(),
+            Some("my_game")
+        );
         assert!(manifest.contains("avian3d = \"0.8\""));
         assert!(manifest.contains("/mge_runtime\""));
         let main = fs::read_to_string(folder.join("src/main.rs")).unwrap();
@@ -385,7 +415,14 @@ mod tests {
         assert!(main.contains("title: \"My 'Game'\".into()"));
         // nothing of the templates is left over
         for text in [&manifest, &main] {
-            for mark in ["{package}", "{engine}", "{physics}", "{plugins}", "{camera}", "{crates}"] {
+            for mark in [
+                "{package}",
+                "{engine}",
+                "{physics}",
+                "{plugins}",
+                "{camera}",
+                "{crates}",
+            ] {
                 assert!(!text.contains(mark), "{mark}");
             }
         }
@@ -414,7 +451,10 @@ mod tests {
         .unwrap();
         let manifest = fs::read_to_string(folder.join("Cargo.toml")).unwrap();
         // a package starts with a letter and has no spaces
-        assert_eq!(game_config::package_name(&manifest).as_deref(), Some("game_2d_jump"));
+        assert_eq!(
+            game_config::package_name(&manifest).as_deref(),
+            Some("game_2d_jump")
+        );
         assert!(manifest.contains("avian2d = \"0.8\""));
         assert_eq!(package(Path::new("/x/incremental")), "incremental_game");
         let main = fs::read_to_string(folder.join("src/main.rs")).unwrap();
@@ -440,7 +480,14 @@ mod tests {
         let main = fs::read_to_string(folder.join("src/main.rs")).unwrap();
         assert!(main.contains("const GAME: &str = \"arena\";"));
         for text in [&manifest, &main] {
-            for mark in ["{package}", "{engine}", "{physics}", "{plugins}", "{crates}", "{map}"] {
+            for mark in [
+                "{package}",
+                "{engine}",
+                "{physics}",
+                "{plugins}",
+                "{crates}",
+                "{map}",
+            ] {
                 assert!(!text.contains(mark), "{mark}");
             }
         }
@@ -449,7 +496,10 @@ mod tests {
             .find(|target| target.kind == game_config::TargetKind::Server)
             .unwrap();
         assert!(server.enabled && !server.for_players());
-        assert_eq!(server.command, "cargo build --release --no-default-features");
+        assert_eq!(
+            server.command,
+            "cargo build --release --no-default-features"
+        );
         assert_eq!(server.binary, "target/release/arena");
         let _ = fs::remove_dir_all(&dir);
     }

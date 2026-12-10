@@ -14,7 +14,9 @@ use bevy::{
     pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
     platform::collections::{HashMap, HashSet},
     prelude::*,
-    render::render_resource::{AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError},
+    render::render_resource::{
+        AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+    },
     shader::{ShaderDefVal, ShaderRef},
 };
 
@@ -67,8 +69,10 @@ pub(crate) const ROUTING_TRANSMISSION: f32 = 0.0001;
 /// Whether a material becomes glass: blended, lit, smooth enough to mirror
 /// and without a transmission of its own, which bevy draws.
 pub fn mirrors(material: &StandardMaterial) -> bool {
-    matches!(material.alpha_mode, AlphaMode::Blend | AlphaMode::Premultiplied)
-        && !material.unlit
+    matches!(
+        material.alpha_mode,
+        AlphaMode::Blend | AlphaMode::Premultiplied
+    ) && !material.unlit
         && material.perceptual_roughness < ROUGH
         && material.specular_transmission <= 0.0
         && material.diffuse_transmission <= 0.0
@@ -100,8 +104,7 @@ struct ReflectionLibrary(#[allow(dead_code)] Handle<Shader>);
 struct Glasses(HashMap<AssetId<StandardMaterial>, Handle<GlassMaterial>>);
 
 pub(crate) fn plugin(app: &mut App) {
-    app.init_resource::<Glasses>()
-        .add_systems(PostUpdate, swap);
+    app.init_resource::<Glasses>().add_systems(PostUpdate, swap);
     if app.is_plugin_added::<bevy::pbr::PbrPlugin>() {
         bevy::asset::embedded_asset!(app, "glass.wesl");
         app.add_plugins(MaterialPlugin::<GlassMaterial>::default());
@@ -184,33 +187,31 @@ fn swap(
     };
 
     // `standard`: the entity wears `original` itself, `was_glass`: it is glass
-    let mut settle = |entity: Entity,
-                      original: &Handle<StandardMaterial>,
-                      standard: bool,
-                      was_glass: bool| {
-        let mut entity = commands.entity(entity);
-        match glass_for(original.id()) {
-            Some(handle) => {
-                entity.try_insert((
-                    MeshMaterial3d(handle),
-                    Glassed {
-                        original: original.clone(),
-                    },
-                ));
-                if standard {
-                    entity.try_remove::<MeshMaterial3d<StandardMaterial>>();
+    let mut settle =
+        |entity: Entity, original: &Handle<StandardMaterial>, standard: bool, was_glass: bool| {
+            let mut entity = commands.entity(entity);
+            match glass_for(original.id()) {
+                Some(handle) => {
+                    entity.try_insert((
+                        MeshMaterial3d(handle),
+                        Glassed {
+                            original: original.clone(),
+                        },
+                    ));
+                    if standard {
+                        entity.try_remove::<MeshMaterial3d<StandardMaterial>>();
+                    }
+                }
+                None => {
+                    if was_glass {
+                        entity.try_remove::<(Glassed, MeshMaterial3d<GlassMaterial>)>();
+                    }
+                    if !standard {
+                        entity.try_insert(MeshMaterial3d(original.clone()));
+                    }
                 }
             }
-            None => {
-                if was_glass {
-                    entity.try_remove::<(Glassed, MeshMaterial3d<GlassMaterial>)>();
-                }
-                if !standard {
-                    entity.try_insert(MeshMaterial3d(original.clone()));
-                }
-            }
-        }
-    };
+        };
 
     if turned {
         for (entity, material, _) in &plain {
@@ -249,10 +250,19 @@ mod tests {
         };
         assert!(mirrors(&glass));
         assert!(!mirrors(&StandardMaterial::default()));
-        assert!(!mirrors(&StandardMaterial { unlit: true, ..glass.clone() }));
-        assert!(!mirrors(&StandardMaterial { perceptual_roughness: 0.9, ..glass.clone() }));
+        assert!(!mirrors(&StandardMaterial {
+            unlit: true,
+            ..glass.clone()
+        }));
+        assert!(!mirrors(&StandardMaterial {
+            perceptual_roughness: 0.9,
+            ..glass.clone()
+        }));
         // bevy draws a transmission of its own
-        assert!(!mirrors(&StandardMaterial { specular_transmission: 0.5, ..glass.clone() }));
+        assert!(!mirrors(&StandardMaterial {
+            specular_transmission: 0.5,
+            ..glass.clone()
+        }));
 
         let made = glass_of(&glass);
         assert_eq!(made.base.specular_transmission, ROUTING_TRANSMISSION);

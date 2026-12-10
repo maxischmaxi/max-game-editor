@@ -190,7 +190,10 @@ fn window(
         let machine = Machine {
             has: &build::on_path,
             rust_targets: targets.clone(),
-            bindgen: view.bindgen.get_or_insert_with(build::bindgen_version).clone(),
+            bindgen: view
+                .bindgen
+                .get_or_insert_with(build::bindgen_version)
+                .clone(),
         };
         let default_map = editor.project.world.default_map.is_some();
         let root = &editor.project.root;
@@ -207,7 +210,15 @@ fn window(
     windows::show(Kind::Build, &mut canvases, 12, |ui| {
         let on_steam = view.steam.then_some(&mut draft.steam);
         let package = &mut draft.package;
-        action = body(ui, package, &mut compress, &draft.folder, on_steam, view, progress);
+        action = body(
+            ui,
+            package,
+            &mut compress,
+            &draft.folder,
+            on_steam,
+            view,
+            progress,
+        );
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             action = Some(Action::Close);
         }
@@ -340,12 +351,11 @@ fn targets(
                         .on_hover_text("What the command produces, relative to the game folder.");
                     theme::text_field(ui, &mut target.binary, "target/release/game", 460.0);
                     ui.end_row();
-                    ui.label("Kind")
-                        .on_hover_text(
-                            "A page is bound with wasm-bindgen and gets an index.html. A server \
+                    ui.label("Kind").on_hover_text(
+                        "A page is bound with wasm-bindgen and gets an index.html. A server \
                              gets a script that starts the program without a window. A macOS \
                              app is put into a bundle with the data among its resources.",
-                        );
+                    );
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut target.kind, TargetKind::Native, "Program");
                         ui.radio_value(&mut target.kind, TargetKind::Web, "Web page");
@@ -589,5 +599,13 @@ pub(super) fn sample(ui: &mut egui::Ui) {
     };
     let mut on_steam = SteamConfig::default();
     let folder = std::path::Path::new("");
-    body(ui, &mut config, &mut true, folder, Some(&mut on_steam), &mut view, Some(0.5));
+    body(
+        ui,
+        &mut config,
+        &mut true,
+        folder,
+        Some(&mut on_steam),
+        &mut view,
+        Some(0.5),
+    );
 }

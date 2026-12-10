@@ -41,8 +41,8 @@ use bevy::core_pipeline::prepass::{
 };
 use bevy::light::ShadowFilteringMethod;
 use bevy::pbr::{
-    DefaultOpaqueRendererMethod, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel,
-    ScreenSpaceReflections, ScreenSpaceTransmission,
+    DefaultOpaqueRendererMethod, ScreenSpaceAmbientOcclusion,
+    ScreenSpaceAmbientOcclusionQualityLevel, ScreenSpaceReflections, ScreenSpaceTransmission,
 };
 use bevy::prelude::*;
 use bevy::render::camera::{MipBias, TemporalJitter};
@@ -53,8 +53,8 @@ use mge_format::DofMode;
 use serde::{Deserialize, Serialize};
 
 use crate::dof::DofSettings;
-use crate::look::LookSettings;
 use crate::lod::{LodCrossfade, LodSettings};
+use crate::look::LookSettings;
 use crate::render::RenderSettings;
 use crate::sky::SkyConfig;
 
@@ -611,7 +611,8 @@ impl GraphicsSettings {
         let shadows = &mut self.shadows;
         shadows.cascades = shadows.cascades.min(can.shadow_cascades.max(1));
         if let Some(most) = can.local_shadows {
-            shadows.local_lights = Some(shadows.local_lights.map_or(most, |lights| lights.min(most)));
+            shadows.local_lights =
+                Some(shadows.local_lights.map_or(most, |lights| lights.min(most)));
         }
         if !can.shadows_filtering_high && shadows.filtering == ShadowFiltering::Temporal {
             shadows.filtering = ShadowFiltering::Smooth;
@@ -1305,7 +1306,10 @@ mod tests {
         assert_eq!(web.clone().limited(&Capabilities::WEBGL2), web);
         assert_eq!(web.clone().clamped(), web);
         assert_eq!(web.matching_preset(), Some(GraphicsPreset::Web));
-        assert_eq!(GraphicsSettings::platform_default(), GraphicsSettings::default());
+        assert_eq!(
+            GraphicsSettings::platform_default(),
+            GraphicsSettings::default()
+        );
     }
 
     fn app(settings: GraphicsSettings, config: GraphicsConfig) -> App {
@@ -1397,7 +1401,9 @@ mod tests {
     #[test]
     fn defaults_leave_the_game_alone() {
         let mut app = app(GraphicsSettings::default(), GraphicsConfig::default());
-        app.world_mut().resource_mut::<RenderSettings>().shadow_cascades = 2;
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .shadow_cascades = 2;
         let camera = app.world_mut().spawn((Camera3d::default(), Msaa::Off)).id();
         let window = app
             .world_mut()
@@ -1472,7 +1478,12 @@ mod tests {
         assert!(world.get::<TemporalAntiAliasing>(camera).is_some());
         assert!(world.get::<ScreenSpaceAmbientOcclusion>(camera).is_some());
         assert!(world.get::<NormalPrepass>(camera).is_some());
-        assert!(!world.get::<DirectionalLight>(light).unwrap().shadow_maps_enabled);
+        assert!(
+            !world
+                .get::<DirectionalLight>(light)
+                .unwrap()
+                .shadow_maps_enabled
+        );
 
         // back to msaa takes the effects and their prepasses off again
         let mut settings = app.world_mut().resource_mut::<GraphicsSettings>();
@@ -1487,9 +1498,19 @@ mod tests {
         assert!(world.get::<DepthPrepass>(camera).is_none());
         assert!(world.get::<MotionVectorPrepass>(camera).is_none());
         assert!(world.get::<GraphicsPrepasses>(camera).is_none());
-        assert!(world.get::<DirectionalLight>(light).unwrap().shadow_maps_enabled);
+        assert!(
+            world
+                .get::<DirectionalLight>(light)
+                .unwrap()
+                .shadow_maps_enabled
+        );
         // a light that never cast shadows does not start to
-        assert!(!world.get::<DirectionalLight>(unlit).unwrap().shadow_maps_enabled);
+        assert!(
+            !world
+                .get::<DirectionalLight>(unlit)
+                .unwrap()
+                .shadow_maps_enabled
+        );
     }
 
     #[test]

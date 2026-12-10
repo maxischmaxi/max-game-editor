@@ -382,7 +382,11 @@ fn settings(ctx: &mut Ctx, args: Value) -> OpResult {
         let filter = match filter.as_str() {
             "linear" => mge_format::TextureFilter::Linear,
             "nearest" => mge_format::TextureFilter::Nearest,
-            other => return Err(OpError::invalid(format!("filter is linear or nearest, not {other}"))),
+            other => {
+                return Err(OpError::invalid(format!(
+                    "filter is linear or nearest, not {other}"
+                )));
+            }
         };
         project.set_filter(&path, filter);
     }
@@ -394,7 +398,8 @@ fn settings(ctx: &mut Ctx, args: Value) -> OpResult {
 }
 
 fn reimport(ctx: &mut Ctx, args: Value) -> Outcome {
-    let path = match parse::<OnePath>(args).and_then(|args| known(&ctx.editor.project, &args.path)) {
+    let path = match parse::<OnePath>(args).and_then(|args| known(&ctx.editor.project, &args.path))
+    {
         Ok(path) => path,
         Err(error) => return Outcome::Done(Err(error)),
     };

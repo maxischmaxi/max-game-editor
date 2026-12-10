@@ -11,13 +11,13 @@ use bevy::ui::{Checked, InteractionDisabled, UiGlobalTransform};
 use bevy::ui_widgets::{Activate, SliderRange, SliderStep, SliderValue, ValueChange};
 
 use super::UiAction;
+use super::fields::{BoundInput, UiTab};
 use super::screens::{Shown, Ui};
 use super::spawn::{MgeUi, UiNode, UiRoot};
 use super::values::{UiItem, UiValues};
-use super::fields::{BoundInput, UiTab};
 use super::widgets::{BoundSlider, BoundToggle, UiButton, UiFlash, UiFocused};
-use bevy::input_focus::InputFocus;
 use crate::input::{ActionKind, Actions, Bindings, Device, Rebind, UI_ACCEPT, UI_BACK, UI_MOVE};
+use bevy::input_focus::InputFocus;
 
 /// Name of the list [`publish_bindings`] fills.
 pub const BINDINGS: &str = "bindings";
@@ -166,7 +166,15 @@ pub(crate) fn navigate(
     mut actions: ResMut<Actions>,
     navigation: Res<UiNavigation>,
     time: Res<Time>,
-    nodes: Query<Focusable, Or<(With<UiButton>, With<BoundSlider>, With<BoundToggle>, With<UiTab>)>>,
+    nodes: Query<
+        Focusable,
+        Or<(
+            With<UiButton>,
+            With<BoundSlider>,
+            With<BoundToggle>,
+            With<UiTab>,
+        )>,
+    >,
     sliders: Query<(&SliderValue, &SliderRange, Option<&SliderStep>)>,
     checked: Query<Has<Checked>>,
     roots: Query<&UiRoot>,
