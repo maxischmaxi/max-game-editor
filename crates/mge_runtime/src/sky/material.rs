@@ -112,9 +112,20 @@ const GAS_DRIFT: f64 = 0.002;
 const GAS_CHURN: f64 = 0.004;
 const CLOUD_MORPH: f64 = 0.012;
 const AURORA_DRIFT: f64 = 0.05;
-/// Where the sums start over, long before the precision of the shader shows.
-const PHASE_WRAP: f64 = 36_000.0;
-const DRIFT_WRAP: f64 = 4096.0;
+/// After this many seconds everything `sky.time.x` draws repeats,
+/// `TIME_PERIOD` in sky.wesl.
+const TIME_PERIOD: f64 = 51_200.0;
+
+/// A drift or phase handed to the shader: its hundredths within the 256 cells
+/// after which the noise repeats, as the bits of a fixed point number with 22
+/// bits behind the point. The shader multiplies the bits as integers
+/// (`shifted` in sky.wesl), wrapping exactly where the noise repeats, so the
+/// sum never jumps however long it grew. The top bits stay clear, the bits
+/// are never those of a NaN the GPU could rewrite.
+fn fixed(value: f64) -> f32 {
+    let within = (value * 0.01).rem_euclid(256.0);
+    f32::from_bits(((within * 4_194_304.0).round() as u64 & 0x3FFF_FFFF) as u32)
+}
 
 fn heading(direction: f32) -> DVec2 {
     let (sin, cos) = f64::from(direction).sin_cos();
@@ -124,7 +135,8 @@ fn heading(direction: f32) -> DVec2 {
 impl SkyMotion {
     pub fn advance(&mut self, sky: &SkyDef, step: f32) {
         let step = f64::from(step);
-        self.seconds = (self.seconds + step) % PHASE_WRAP;
+        // the sums are never wrapped, `SkyUniform` hands over one period
+        self.seconds += step;
         if let Some(clouds) = sky.clouds {
             let by = heading(clouds.direction) * f64::from(clouds.speed) * step / 60.0;
             // never wrapped here, `set_clouds` hands the shader one period
@@ -135,14 +147,13 @@ impl SkyMotion {
         let towards = heading(night.direction);
         let by = DVec3::new(towards.x, 0.0, towards.y) * f64::from(night.speed) * GAS_DRIFT * step;
         let parallax = f64::from(night.parallax.clamp(0.0, 1.0));
-        self.gas_far = (self.gas_far + by) % DRIFT_WRAP;
-        self.gas_near = (self.gas_near + by * (1.0 + 2.0 * parallax)) % DRIFT_WRAP;
-        self.gas_churn =
-            (self.gas_churn + f64::from(night.turbulence) * GAS_CHURN * step) % PHASE_WRAP;
+        self.gas_far += by;
+        self.gas_near += by * (1.0 + 2.0 * parallax);
+        self.gas_churn += f64::from(night.turbulence) * GAS_CHURN * step;
         if let Some(aurora) = sky.aurora {
             let by = heading(aurora.direction) * f64::from(aurora.drift) * AURORA_DRIFT * step;
-            self.aurora = (self.aurora + by) % DRIFT_WRAP;
-            self.aurora_wave = (self.aurora_wave + f64::from(aurora.speed) * step) % PHASE_WRAP;
+            self.aurora += by;
+            self.aurora_wave += f64::from(aurora.speed) * step;
         }
     }
 }
@@ -190,7 +201,7 @@ impl SkyUniform {
         let meteors = sky.meteors.unwrap_or_default();
         let mut uniform = Self {
             time: Vec4::new(
-                motion.seconds as f32,
+                motion.seconds.rem_euclid(TIME_PERIOD) as f32,
                 state.hour,
                 state.day_factor,
                 state.twilight,
@@ -211,8 +222,16 @@ impl SkyUniform {
                 sky.night.detail,
                 (sky.night.seed % 1024) as f32,
             ),
-            night_drift_a: motion.gas_far.as_vec3().extend(motion.gas_churn as f32),
-            night_drift_b: motion.gas_near.as_vec3().extend(0.0),
+            night_drift_a: {
+                let scale = f64::from(sky.night.scale.max(0.05));
+                let (far, near) = (motion.gas_far * scale, motion.gas_near * scale);
+                Vec4::new(fixed(far.x), fixed(far.z), fixed(near.x), fixed(near.z))
+            },
+            night_drift_b: {
+                let scale = f64::from(sky.night.scale.max(0.05));
+                let between = (motion.gas_far + motion.gas_near) * 0.5 * scale;
+                Vec4::new(fixed(between.x), fixed(between.z), fixed(motion.gas_churn), 0.0)
+            },
             stars_a: Vec4::new(
                 sky.stars.density,
                 sky.stars.size,
@@ -239,12 +258,12 @@ impl SkyUniform {
             ),
             aurora_b: rgb(aurora.color_b, aurora.height),
             aurora_c: Vec4::new(
-                motion.aurora_wave as f32,
+                fixed(motion.aurora_wave),
                 aurora.scale,
                 aurora.shimmer.clamp(0.0, 1.0),
                 aurora.pulse.clamp(0.0, 1.0),
             ),
-            aurora_d: motion.aurora.as_vec2().extend(0.0).extend(0.0),
+            aurora_d: Vec4::new(fixed(motion.aurora.x), fixed(motion.aurora.y), 0.0, 0.0),
             meteors: Vec4::new(
                 if sky.meteors.is_some() {
                     meteors.rate.max(0.0)
@@ -523,6 +542,26 @@ mod tests {
     use mge_format::{AuroraDef, CloudsDef, SkyBodyDef};
 
     use super::*;
+
+    /// `shifted` of sky.wesl.
+    fn shifted(value: f32, n: u32) -> f64 {
+        f64::from(value.to_bits().wrapping_mul(n) & 0x3FFF_FFFF) / 4_194_304.0
+    }
+
+    #[test]
+    fn drifts_reach_the_shader_within_one_period_and_exactly() {
+        for value in [0.0, 1.25, 77.5, -3.0, 1.0e7 + 0.37, 9.9e9] {
+            let bits = fixed(value);
+            assert!(!bits.is_nan(), "{value}");
+            for n in [6u32, 35, 130, 700] {
+                let wanted = (value * 0.01 * f64::from(n)).rem_euclid(256.0);
+                let got = shifted(bits, n);
+                let off = (wanted - got).abs();
+                let off = off.min(256.0 - off);
+                assert!(off < 1e-3 * f64::from(n), "{value} {n}: {wanted} {got}");
+            }
+        }
+    }
 
     #[test]
     fn the_uniform_follows_the_sky() {

@@ -22,7 +22,7 @@ struct Body {
 }
 
 struct Sky {
-    // x seconds, y hour, z day factor, w twilight
+    // x seconds, starting over every 51200, y hour, z day factor, w twilight
     time: vec4<f32>,
     // xyz towards the first sun, w 1 if there is one
     sun: vec4<f32>,
@@ -39,9 +39,12 @@ struct Sky {
     night_tint_b: vec4<f32>,
     // x intensity, y scale, z detail, w seed
     night: vec4<f32>,
-    // xyz how far the far gas of the night drifted, w phase of its turbulence
+    // how far the gas of the night drifted, xy the far and zw the near layer
+    // (x and z of the ground): the bits of hundredths of drift times scale,
+    // within 256, in fixed point with 22 bits behind it (`shifted` in sky.wesl)
     night_drift_a: vec4<f32>,
-    // xyz how far the near gas drifted
+    // xy drift of the gas between both layers, z phase of its turbulence, the
+    // same fixed point
     night_drift_b: vec4<f32>,
     // x density, y size, z size variation, w brightness
     stars_a: vec4<f32>,
@@ -61,9 +64,10 @@ struct Sky {
     aurora_a: vec4<f32>,
     // rgb upper color, w height
     aurora_b: vec4<f32>,
-    // x phase of the waves, y scale, z shimmer, w pulse
+    // x phase of the waves in the fixed point of night_drift_a, y scale,
+    // z shimmer, w pulse
     aurora_c: vec4<f32>,
-    // xy drift
+    // xy drift, the same fixed point
     aurora_d: vec4<f32>,
     // x per minute, 0 is off, y length, z speed, w brightness
     meteors: vec4<f32>,
@@ -121,26 +125,60 @@ fn hash33(p: vec3<f32>) -> vec3<f32> {
     return vec3(unit(a), unit(b), unit(pcg(b)));
 }
 
+// The noise repeats after 256 cells along every axis and the octaves of fbm
+// double exactly, so whatever moves the noise is handed over within that
+// period and never has to jump back.
+const LATTICE: u32 = 255u;
+// sky.time.x starts over after this many seconds, all drawn from it repeats
+const TIME_PERIOD: f32 = 51200.0;
+
+// n hundredths of a drift handed over in fixed point (`fixed` in
+// material.rs), within the period of the noise. u32 wraps where the noise
+// repeats, it stays exact however far the drift went.
+fn shifted(u: f32, n: u32) -> f32 {
+    return f32((bitcast<u32>(u) * n) & 1073741823u) / 4194304.0;
+}
+
+fn shifted2(u: vec2<f32>, n: u32) -> vec2<f32> {
+    return vec2(shifted(u.x, n), shifted(u.y, n));
+}
+
+// a drift of the gas along the ground plane
+fn gas_shift(u: vec2<f32>, n: u32) -> vec3<f32> {
+    return vec3(shifted(u.x, n), 0.0, shifted(u.y, n));
+}
+
+// the phase of a wave of about `rate` per second, whole turns of it fit into
+// TIME_PERIOD
+fn cycle(rate: f32) -> f32 {
+    let turns = round(rate * TIME_PERIOD / TAU);
+    return fract(sky.time.x / TIME_PERIOD * turns) * TAU;
+}
+
 // the hashes of the corners share their inner rounds
 fn noise3(p: vec3<f32>) -> f32 {
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
     let q = vec3<u32>(vec3<i32>(floor(p)));
-    let z0 = pcg(q.z);
-    let z1 = pcg(q.z + 1u);
-    let a = pcg(q.y + z0);
-    let b = pcg(q.y + 1u + z0);
-    let c = pcg(q.y + z1);
-    let d = pcg(q.y + 1u + z1);
+    let x0 = q.x & LATTICE;
+    let x1 = (q.x + 1u) & LATTICE;
+    let y0 = q.y & LATTICE;
+    let y1 = (q.y + 1u) & LATTICE;
+    let z0 = pcg(q.z & LATTICE);
+    let z1 = pcg((q.z + 1u) & LATTICE);
+    let a = pcg(y0 + z0);
+    let b = pcg(y1 + z0);
+    let c = pcg(y0 + z1);
+    let d = pcg(y1 + z1);
     return mix(
         mix(
-            mix(unit(pcg(q.x + a)), unit(pcg(q.x + 1u + a)), u.x),
-            mix(unit(pcg(q.x + b)), unit(pcg(q.x + 1u + b)), u.x),
+            mix(unit(pcg(x0 + a)), unit(pcg(x1 + a)), u.x),
+            mix(unit(pcg(x0 + b)), unit(pcg(x1 + b)), u.x),
             u.y,
         ),
         mix(
-            mix(unit(pcg(q.x + c)), unit(pcg(q.x + 1u + c)), u.x),
-            mix(unit(pcg(q.x + d)), unit(pcg(q.x + 1u + d)), u.x),
+            mix(unit(pcg(x0 + c)), unit(pcg(x1 + c)), u.x),
+            mix(unit(pcg(x0 + d)), unit(pcg(x1 + d)), u.x),
             u.y,
         ),
         u.z,
@@ -151,11 +189,13 @@ fn noise2(p: vec2<f32>) -> f32 {
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
     let q = vec2<u32>(vec2<i32>(floor(p)));
-    let a = pcg(q.y);
-    let b = pcg(q.y + 1u);
+    let x0 = q.x & LATTICE;
+    let x1 = (q.x + 1u) & LATTICE;
+    let a = pcg(q.y & LATTICE);
+    let b = pcg((q.y + 1u) & LATTICE);
     return mix(
-        mix(unit(pcg(q.x + a)), unit(pcg(q.x + 1u + a)), u.x),
-        mix(unit(pcg(q.x + b)), unit(pcg(q.x + 1u + b)), u.x),
+        mix(unit(pcg(x0 + a)), unit(pcg(x1 + a)), u.x),
+        mix(unit(pcg(x0 + b)), unit(pcg(x1 + b)), u.x),
         u.y,
     );
 }
@@ -170,21 +210,25 @@ fn noise33(p: vec3<f32>) -> vec3<f32> {
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
     let q = vec3<u32>(vec3<i32>(floor(p)));
-    let z0 = pcg(q.z);
-    let z1 = pcg(q.z + 1u);
-    let a = pcg(q.y + z0);
-    let b = pcg(q.y + 1u + z0);
-    let c = pcg(q.y + z1);
-    let d = pcg(q.y + 1u + z1);
+    let x0 = q.x & LATTICE;
+    let x1 = (q.x + 1u) & LATTICE;
+    let y0 = q.y & LATTICE;
+    let y1 = (q.y + 1u) & LATTICE;
+    let z0 = pcg(q.z & LATTICE);
+    let z1 = pcg((q.z + 1u) & LATTICE);
+    let a = pcg(y0 + z0);
+    let b = pcg(y1 + z0);
+    let c = pcg(y0 + z1);
+    let d = pcg(y1 + z1);
     return mix(
         mix(
-            mix(triple(pcg(q.x + a)), triple(pcg(q.x + 1u + a)), u.x),
-            mix(triple(pcg(q.x + b)), triple(pcg(q.x + 1u + b)), u.x),
+            mix(triple(pcg(x0 + a)), triple(pcg(x1 + a)), u.x),
+            mix(triple(pcg(x0 + b)), triple(pcg(x1 + b)), u.x),
             u.y,
         ),
         mix(
-            mix(triple(pcg(q.x + c)), triple(pcg(q.x + 1u + c)), u.x),
-            mix(triple(pcg(q.x + d)), triple(pcg(q.x + 1u + d)), u.x),
+            mix(triple(pcg(x0 + c)), triple(pcg(x1 + c)), u.x),
+            mix(triple(pcg(x0 + d)), triple(pcg(x1 + d)), u.x),
             u.y,
         ),
         u.z,
@@ -197,7 +241,7 @@ fn fbm33(p: vec3<f32>, octaves: i32) -> vec3<f32> {
     var at = p;
     for (var i = 0; i < octaves; i++) {
         sum += noise33(at) * weight;
-        at = at * 2.03 + vec3(17.1, 5.3, 11.7);
+        at = at * 2.0 + vec3(17.1, 5.3, 11.7);
         weight *= 0.5;
     }
     return sum;
@@ -209,7 +253,7 @@ fn fbm(p: vec3<f32>, octaves: i32) -> f32 {
     var at = p;
     for (var i = 0; i < octaves; i++) {
         sum += noise3(at) * weight;
-        at = at * 2.03 + vec3(17.1, 5.3, 11.7);
+        at = at * 2.0 + vec3(17.1, 5.3, 11.7);
         weight *= 0.5;
     }
     return sum;
@@ -255,7 +299,7 @@ fn star_layer(ray: vec3<f32>, cells: f32, share: f32, radius: f32, pixel: f32, g
             + exp(-abs(across.y) * 5.0) * exp(-abs(across.x) * 0.35);
         light += arms * glint * (0.2 + rank);
     }
-    let twinkle = 1.0 - sky.stars_b.x * (0.5 + 0.5 * sin(sky.time.x * (1.5 + other.y * 4.0) + other.z * 90.0));
+    let twinkle = 1.0 - sky.stars_b.x * (0.5 + 0.5 * sin(cycle(1.5 + other.y * 4.0) + other.z * 90.0));
     let warm = vec3(1.0, 0.6, 0.38);
     let cold = vec3(0.55, 0.72, 1.0);
     let tint = mix(vec3(1.0), mix(warm, cold, random.z), sky.stars_b.y);
@@ -299,19 +343,21 @@ fn deep_sky(ray: vec3<f32>) -> Deep {
     let seed = vec3(sky.night.w * 3.17);
     let octaves = 2 + i32(clamp(sky.night.z, 0.0, 1.0) * 4.0);
     // the gas drifts in layers, the near ones faster
-    let far = ray - sky.night_drift_a.xyz;
-    let near = ray - sky.night_drift_b.xyz;
-    let between = mix(far, near, 0.5);
-    let churn = vec3(0.37, 1.0, 0.61) * sky.night_drift_a.w;
+    // each place takes the drift of its layer as far as it scales it
+    let far = sky.night_drift_a.xy;
+    let near = sky.night_drift_a.zw;
+    let between = sky.night_drift_b.xy;
+    let turbulence = sky.night_drift_b.z;
+    let churn = vec3(shifted(turbulence, 37u), shifted(turbulence, 100u), shifted(turbulence, 61u));
     var deep = Deep(vec3(0.0), 1.0);
     if style == 1.0 {
         // a band around the star sphere, split by dark dust
         let band = exp(-pow(ray.y * 3.2 / scale, 2.0));
         let wide = exp(-pow(ray.y * 1.4 / scale, 2.0));
         if wide > 0.002 {
-            let warp = (noise33(far * 1.3 * scale + seed + churn) - 0.5) * 0.5;
-            let gas = fbm(far * 3.0 * scale + seed + warp, octaves);
-            let dust = smoothstep(0.35, 0.65, fbm(near * vec3(5.0, 9.0, 5.0) * scale + seed + 4.0 + warp, octaves));
+            let warp = (noise33(ray * 1.3 * scale - gas_shift(far, 130u) + seed + churn) - 0.5) * 0.5;
+            let gas = fbm(ray * 3.0 * scale - gas_shift(far, 300u) + seed + warp, octaves);
+            let dust = smoothstep(0.35, 0.65, fbm(ray * vec3(5.0, 9.0, 5.0) * scale - gas_shift(near, 500u) + seed + 4.0 + warp, octaves));
             let core = 0.6 + 0.4 * dot(ray.xz, vec2(0.8, 0.6));
             let color = mix(sky.night_tint_b.rgb, sky.night_tint_a.rgb, gas * 1.6);
             deep.glow = color * (band * (0.35 + gas) * (1.0 - dust * 0.85) + wide * 0.06) * core * 0.5;
@@ -319,18 +365,17 @@ fn deep_sky(ray: vec3<f32>) -> Deep {
         }
     } else if style == 2.0 {
         // warped clouds of gas in two colors, the warp slowly changes them
-        let warp = fbm33(far * 1.7 * scale + seed + churn, 3) * 1.8;
-        let back = far * 2.2 * scale + warp;
-        let middle = between * 2.2 * scale + warp;
-        let front = near * 2.2 * scale + warp;
-        let first = fbm(back + seed, octaves);
-        let second = fbm(middle * 1.3 + seed + 31.0, octaves);
+        let warp = fbm33(ray * 1.7 * scale - gas_shift(far, 170u) + seed + churn, 3) * 1.8;
+        // the far, middle and near layer are this moved by their drift
+        let place = ray * 2.2 * scale + warp;
+        let first = fbm(place - gas_shift(far, 220u) + seed, octaves);
+        let second = fbm(place * 1.3 - gas_shift(between, 286u) + seed + 31.0, octaves);
         let a = smoothstep(0.42, 0.78, first);
         let b = smoothstep(0.45, 0.8, second);
-        let veins = pow(1.0 - abs(fbm(middle * 2.6 + seed, octaves) * 2.0 - 1.0), 6.0);
-        let grain = 0.55 + 0.9 * fbm(back * 6.0 + seed + 3.0, octaves);
+        let veins = pow(1.0 - abs(fbm(place * 2.6 - gas_shift(between, 572u) + seed, octaves) * 2.0 - 1.0), 6.0);
+        let grain = 0.55 + 0.9 * fbm(place * 6.0 - gas_shift(far, 1320u) + seed + 3.0, octaves);
         // dark dust in front of it all
-        let lanes = smoothstep(0.38, 0.6, fbm(front * 1.9 + seed + 47.0, octaves));
+        let lanes = smoothstep(0.38, 0.6, fbm(place * 1.9 - gas_shift(near, 418u) + seed + 47.0, octaves));
         deep.glow = sky.night_tint_a.rgb * a * a * 1.3
             + sky.night_tint_b.rgb * b * b * 1.3
             + mix(sky.night_tint_a.rgb, sky.night_tint_b.rgb, 0.5) * veins * (a + b) * 0.5
@@ -396,7 +441,14 @@ fn aurora(ray: vec3<f32>) -> vec3<f32> {
         return vec3(0.0);
     }
     let scale = max(sky.aurora_c.y, 0.05);
+    // the drift and the phase of the waves, as far as each place scales them
     let wave = sky.aurora_c.x;
+    let moved = sky.aurora_d.xy;
+    let bend_at = vec3(shifted2(moved, 35u), -shifted(wave, 6u));
+    let ripple_at = shifted2(moved, 50u).yx - vec2(shifted(wave, 15u), 0.0);
+    let fold_at = shifted(moved.x, 22u);
+    let flicker_at = vec2(shifted(moved.x, 700u), shifted(moved.y, 60u) + shifted(wave, 50u));
+    let swell_at = shifted2(moved, 25u) + vec2(shifted(wave, 20u), -shifted(wave, 7u));
     let shimmer = sky.aurora_c.z;
     let plane = ray.xz / ray.y;
     var light = vec3(0.0);
@@ -405,16 +457,16 @@ fn aurora(ray: vec3<f32>) -> vec3<f32> {
     let grain = fract(sin(dot(plane, vec2(12.9898, 78.233))) * 43758.5453);
     for (var i = 0; i < 12; i++) {
         let level = (f32(i) + grain) / 12.0;
-        let at = plane * (1.0 + level * 0.35 * height) * scale - sky.aurora_d.xy;
-        let bend = noise3(vec3(at * 0.35, wave * 0.06)) * 5.0;
-        let ripple = noise2(at.yx * 0.5 + vec2(wave * 0.15, 0.0));
-        let fold = abs(fract(at.x * 0.22 + bend * 0.3 + ripple) * 2.0 - 1.0);
+        let at = plane * (1.0 + level * 0.35 * height) * scale;
+        let bend = noise3(vec3(at * 0.35, 0.0) - bend_at) * 5.0;
+        let ripple = noise2(at.yx * 0.5 - ripple_at);
+        let fold = abs(fract(at.x * 0.22 - fold_at + bend * 0.3 + ripple) * 2.0 - 1.0);
         let curtain = pow(1.0 - fold, 9.0);
         if curtain < 0.003 {
             continue;
         }
         // the flicker runs up the rays
-        let flicker = noise2(vec2(at.x * 7.0, at.y * 0.6 + level * 1.5 - wave * 0.5));
+        let flicker = noise2(vec2(at.x * 7.0, at.y * 0.6 + level * 1.5) - flicker_at);
         let rays = 1.0 - (0.35 + 0.5 * shimmer) * (1.0 - flicker);
         let fade = (1.0 - level) * (1.0 - level);
         // a bright hem at the lower edge
@@ -423,7 +475,7 @@ fn aurora(ray: vec3<f32>) -> vec3<f32> {
         light += color * curtain * rays * mix(fade, 1.0, 0.25);
     }
     // waves of light running through all of it
-    let swell = smoothstep(0.2, 0.8, noise2(plane * scale * 0.25 - sky.aurora_d.xy * 0.25 + vec2(-wave * 0.2, wave * 0.07)));
+    let swell = smoothstep(0.2, 0.8, noise2(plane * scale * 0.25 - swell_at));
     let pulse = mix(1.0, swell * 1.8, sky.aurora_c.w);
     let distant = exp(-length(plane) * 0.12);
     return light * reach * distant * pulse * sky.aurora_a.w * 0.19;
@@ -436,11 +488,13 @@ fn meteors(ray: vec3<f32>) -> vec3<f32> {
     }
     let period = 60.0 / rate;
     let lifetime = 0.9 / max(sky.meteors.z, 0.05);
+    // whole spans fit into the period of the time, it starts over between two
+    let span = TIME_PERIOD / max(round(TIME_PERIOD / (period * 2.0)), 1.0);
     var light = 0.0;
     for (var slot = 0; slot < 2; slot++) {
-        let at = sky.time.x / (period * 2.0) + f32(slot) * 0.5;
+        let at = sky.time.x / span + f32(slot) * 0.5;
         let id = floor(at) * 2.0 + f32(slot);
-        let life = fract(at) * period * 2.0 / lifetime;
+        let life = fract(at) * span / lifetime;
         if life >= 1.0 {
             continue;
         }
@@ -497,9 +551,9 @@ fn sun_body(body: Body, ray: vec3<f32>, pixel: f32) -> Drawn {
         let soft = max(pixel / radius, 0.01);
         let disc = 1.0 - smoothstep(1.0 - soft, 1.0 + soft, d);
         let out = max(d - 1.0, 0.0);
-        let turn = atan2(across.y, across.x) + sky.time.x * 0.02;
+        let turn = atan2(across.y, across.x) + cycle(0.02);
         let fan = pow(0.5 + 0.5 * cos(turn * 8.0), 3.0);
-        let reach = mix(0.7, 1.5, 0.5 + 0.5 * cos(turn * 4.0)) * (1.0 + 0.06 * sin(sky.time.x * 0.6));
+        let reach = mix(0.7, 1.5, 0.5 + 0.5 * cos(turn * 4.0)) * (1.0 + 0.06 * sin(cycle(0.6)));
         let rays = fan * exp(-out / reach) * 0.3;
         let halo = exp(-out * 1.4) * 0.4 + exp(-d * 0.3) * 0.07;
         // painted, not blinding: the color survives whatever the intensity is
@@ -638,39 +692,6 @@ fn cloud_plane(at: vec2<f32>) -> vec2<f32> {
     return vec2(along, across);
 }
 
-// noise3 whose lattice repeats every CLOUD_PERIOD cells along each axis, as
-// `noise3` in clouds.rs: the drift comes within one period and never jumps
-const CLOUD_MASK: u32 = 255u;
-
-fn cloud_noise(p: vec3<f32>) -> f32 {
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let q = vec3<u32>(vec3<i32>(floor(p)));
-    let x0 = q.x & CLOUD_MASK;
-    let x1 = (q.x + 1u) & CLOUD_MASK;
-    let y0 = q.y & CLOUD_MASK;
-    let y1 = (q.y + 1u) & CLOUD_MASK;
-    let z0 = pcg(q.z & CLOUD_MASK);
-    let z1 = pcg((q.z + 1u) & CLOUD_MASK);
-    let a = pcg(y0 + z0);
-    let b = pcg(y1 + z0);
-    let c = pcg(y0 + z1);
-    let d = pcg(y1 + z1);
-    return mix(
-        mix(
-            mix(unit(pcg(x0 + a)), unit(pcg(x1 + a)), u.x),
-            mix(unit(pcg(x0 + b)), unit(pcg(x1 + b)), u.x),
-            u.y,
-        ),
-        mix(
-            mix(unit(pcg(x0 + c)), unit(pcg(x1 + c)), u.x),
-            mix(unit(pcg(x0 + d)), unit(pcg(x1 + d)), u.x),
-            u.y,
-        ),
-        u.z,
-    );
-}
-
 // fbm whose small octaves weigh as much as the detail wants, scaled to
 // reach what plain fbm reaches. The octaves double exactly, each repeats
 // where the first does.
@@ -683,7 +704,7 @@ fn cloud_fbm(p: vec3<f32>, octaves: i32) -> f32 {
     var reference = 0.5;
     var at = p;
     for (var i = 0; i < octaves; i++) {
-        sum += cloud_noise(at) * weight;
+        sum += noise3(at) * weight;
         total += weight;
         plain += reference;
         at = at * 2.0 + vec3(17.1, 5.3, 11.7);

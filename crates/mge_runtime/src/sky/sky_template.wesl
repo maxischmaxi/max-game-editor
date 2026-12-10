@@ -23,7 +23,7 @@ struct Body {
 }
 
 struct Sky {
-    // x seconds, y hour, z day factor, w twilight
+    // x seconds, starting over every 51200, y hour, z day factor, w twilight
     time: vec4<f32>,
     // xyz towards the first sun, w 1 if there is one
     sun: vec4<f32>,
@@ -40,9 +40,12 @@ struct Sky {
     night_tint_b: vec4<f32>,
     // x intensity, y scale, z detail, w seed
     night: vec4<f32>,
-    // xyz how far the far gas of the night drifted, w phase of its turbulence
+    // how far the gas of the night drifted, xy the far and zw the near layer
+    // (x and z of the ground): the bits of hundredths of drift times scale,
+    // within 256, in fixed point with 22 bits behind it (`shifted` in sky.wesl)
     night_drift_a: vec4<f32>,
-    // xyz how far the near gas drifted
+    // xy drift of the gas between both layers, z phase of its turbulence, the
+    // same fixed point
     night_drift_b: vec4<f32>,
     // x density, y size, z size variation, w brightness
     stars_a: vec4<f32>,
@@ -62,9 +65,10 @@ struct Sky {
     aurora_a: vec4<f32>,
     // rgb upper color, w height
     aurora_b: vec4<f32>,
-    // x phase of the waves, y scale, z shimmer, w pulse
+    // x phase of the waves in the fixed point of night_drift_a, y scale,
+    // z shimmer, w pulse
     aurora_c: vec4<f32>,
-    // xy drift
+    // xy drift, the same fixed point
     aurora_d: vec4<f32>,
     // x per minute, 0 is off, y length, z speed, w brightness
     meteors: vec4<f32>,
