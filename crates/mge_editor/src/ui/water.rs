@@ -3,7 +3,7 @@
 use bevy_egui::egui;
 use mge_format::{SeaDef, WaterDef, WaterLook, WaterShape};
 
-use super::inspector::{Catalog, color, color_opaque, drag, fill, grid, pick, row, row_hint, vec2};
+use super::inspector::{Catalog, color, color_opaque, drag, grid, pick, row, row_hint, vec2};
 use crate::state::Editor;
 use crate::theme::{self, icon};
 use crate::water_presets::Preset;
@@ -68,7 +68,7 @@ fn look_ui(ui: &mut egui::Ui, look: &mut WaterLook, images: &[&str], depth: bool
         },
     );
     row_hint(ui, "roughness", "Low mirrors the sky sharply", |ui| {
-        fill(ui, egui::Slider::new(&mut look.roughness, 0.02..=1.0));
+        ui.add(theme::Slider::new(&mut look.roughness, 0.02..=1.0));
     });
     row_hint(
         ui,
@@ -83,17 +83,14 @@ fn look_ui(ui: &mut egui::Ui, look: &mut WaterLook, images: &[&str], depth: bool
         "wave strength",
         "How much the waves bend the light",
         |ui| {
-            fill(ui, egui::Slider::new(&mut look.wave_strength, 0.0..=1.0));
+            ui.add(theme::Slider::new(&mut look.wave_strength, 0.0..=1.0));
         },
     );
     row(ui, "wave speed", |ui| {
         drag(ui, &mut look.wave_speed, 0.01, 0.0)
     });
     row_hint(ui, "direction", "Degrees the waves run to", |ui| {
-        fill(
-            ui,
-            egui::Slider::new(&mut look.wave_direction, 0.0..=360.0).suffix("°"),
-        );
+        ui.add(theme::Slider::new(&mut look.wave_direction, 0.0..=360.0).suffix("°"));
     });
     row_hint(ui, "bob", "Metres the surface rises and falls", |ui| {
         drag(ui, &mut look.bob_height, 0.005, 0.0);

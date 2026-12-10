@@ -97,11 +97,12 @@ pub fn show(ui: &mut egui::Ui, launcher: &mut Launcher, action: &mut Option<Acti
                         ),
                         egui::Vec2::splat(theme::CONTROL),
                     );
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(button), |ui| {
-                        if theme::icon_button(ui, icon::X, "Remove from the list").clicked() {
-                            *action = Some(Action::Forget(path.clone()));
-                        }
-                    });
+                    // a child of its own, a scope would take room in the list
+                    // and push the rows below down while the pointer is on one
+                    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(button));
+                    if theme::icon_button(&mut ui, icon::X, "Remove from the list").clicked() {
+                        *action = Some(Action::Forget(path.clone()));
+                    }
                 }
                 // a missing project does not sense clicks itself
                 row.interact(egui::Sense::click()).context_menu(|ui| {

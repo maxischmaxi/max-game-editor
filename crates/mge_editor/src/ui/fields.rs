@@ -219,7 +219,7 @@ fn scalar(ui: &mut egui::Ui, field: &FieldSchema, value: &mut PropertyValue, cat
         }
         (_, PropertyValue::Float(value)) => {
             if field.min.is_some() && field.max.is_some() {
-                ui.add(egui::Slider::new(value, range));
+                ui.add(theme::Slider::new(value, range));
             } else {
                 let drag = DragValue::new(value).speed(0.05).range(range);
                 ui.add_sized(ui.available_size(), drag);

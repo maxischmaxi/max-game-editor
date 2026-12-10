@@ -362,7 +362,7 @@ fn ik(ui: &mut egui::Ui, editor: &mut Editor) {
                 edited.pole = (!pole.is_empty()).then_some(pole);
             });
             row(ui, "weight", |ui| {
-                ui.add(egui::Slider::new(&mut edited.weight, 0.0..=1.0))
+                ui.add(theme::Slider::new(&mut edited.weight, 0.0..=1.0))
                     .on_hover_text("How much of a target the chain takes on in the game at most");
             });
             row(ui, "turn end", |ui| {
@@ -411,7 +411,7 @@ fn shapes(ui: &mut egui::Ui, editor: &mut Editor) {
                     let keyed = editor.morph_keyed(&shape.mesh, &shape.target);
                     let before = editor.shape_now(shape);
                     let mut weight = before;
-                    ui.add(egui::Slider::new(&mut weight, 0.0..=1.0));
+                    ui.add(theme::Slider::new(&mut weight, 0.0..=1.0));
                     if weight != before {
                         editor.key_morph(&shape.mesh, &shape.target, weight);
                     }

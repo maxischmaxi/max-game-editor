@@ -381,10 +381,13 @@ pub fn project_row(ui: &mut Ui, row: &ProjectRow, reserve: f32) -> Response {
         Sense::hover()
     };
     let (rect, response) = ui.allocate_exact_size(size, sense);
+    // the hover fades in but goes at once: a fading out row next to one
+    // fading in looked as if both were hovered when the pointer moves fast
+    let hovered = response.hovered() && row.enabled;
     let hover = ui.ctx().animate_bool_with_time(
         response.id.with("hover"),
-        response.hovered() && row.enabled,
-        FAST,
+        hovered,
+        if hovered { FAST } else { 0.0 },
     );
     ui.painter().rect_filled(
         rect,
@@ -1082,13 +1085,39 @@ impl<N: Numeric> egui::Widget for Slider<'_, N> {
         if N::INTEGRAL {
             slider = slider.integer();
         }
-        if let Some(suffix) = self.suffix {
+        if let Some(suffix) = self.suffix.clone() {
             slider = slider.suffix(suffix);
         }
         if let Some(decimals) = self.decimals {
             slider = slider.fixed_decimals(decimals);
         }
+        // the number next to the rail is as wide as its text, which can be
+        // more than the room egui keeps for it: the rail gives way, so the
+        // slider never gets wider than the space it is in
+        let number = {
+            let text = format!(
+                "{}{}",
+                egui::emath::format_with_decimals_in_range(before, self.decimals.unwrap_or(0)..=self.decimals.unwrap_or(3)),
+                self.suffix.as_deref().unwrap_or("")
+            );
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let text_width = ui.fonts_mut(|fonts| fonts.layout_no_wrap(text, font, Color32::WHITE).size().x);
+            (text_width + 2.0 * ui.spacing().button_padding.x).max(ui.spacing().interact_size.x)
+        };
+        // what the number took last time, egui shows more decimals than guessed
+        let seen = egui::Id::new("slider number").with(key);
+        let number = number.max(ui.data(|data| data.get_temp::<f32>(seen)).unwrap_or(0.0));
+        let room = ui.available_width() - number - ui.spacing().item_spacing.x;
+        if room.is_finite() && room < ui.spacing().slider_width {
+            ui.spacing_mut().slider_width = room.max(24.0);
+        }
+        let rail = ui.spacing().slider_width;
         let mut response = ui.add(slider);
+        let took = response.rect.width() - rail - ui.spacing().item_spacing.x;
+        if took > number + 0.5 {
+            ui.data_mut(|data| data.insert_temp(seen, took));
+            ui.ctx().request_discard("a slider number was wider than guessed");
+        }
 
         if fine {
             if value.to_f64() != before {

@@ -1763,7 +1763,7 @@ fn path_follower_ui(ui: &mut egui::Ui, follower: &mut mge_format::PathFollowerDe
         fill(ui, DragValue::new(&mut follower.speed).speed(0.05));
     });
     row_hint(ui, "start", "Where on the path it begins, from its start to its end.", |ui| {
-        fill(ui, egui::Slider::new(&mut follower.start, 0.0..=1.0));
+        ui.add(theme::Slider::new(&mut follower.start, 0.0..=1.0));
     });
     let ends = [
         ("stop", PathEnd::Stop),
@@ -3185,17 +3185,25 @@ pub(super) fn row_hint(
     let gap = ui.spacing().item_spacing.x;
     let text = egui::RichText::new(theme::title(label)).color(theme::TEXT_WEAK);
     let value = |ui: &mut egui::Ui, width: f32| {
-        let layout = egui::Layout::left_to_right(egui::Align::Center);
-        ui.allocate_ui_with_layout(egui::vec2(width, height), layout, |ui| {
-            ui.set_min_width(width);
-            let spacing = ui.spacing_mut();
-            spacing.combo_width = width;
-            spacing.text_edit_width = width;
-            spacing.slider_width =
-                (width - spacing.interact_size.x - spacing.item_spacing.x).max(24.0);
-            // rows of one grid share a parent, the label keeps their widgets apart
-            ui.push_id(label, content);
-        });
+        // the value gets its own child and takes exactly its width in the
+        // row: a widget a few pixels too wide would otherwise widen the whole
+        // panel, and with it every row after it, until the switches and
+        // buttons at the right edge of the panel are pushed out of it
+        let origin = ui.available_rect_before_wrap().min;
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(label)
+                .max_rect(egui::Rect::from_min_size(origin, egui::vec2(width, height)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        child.set_min_width(width);
+        let spacing = child.spacing_mut();
+        spacing.combo_width = width;
+        spacing.text_edit_width = width;
+        spacing.slider_width = (width - spacing.interact_size.x - spacing.item_spacing.x).max(24.0);
+        content(&mut child);
+        let used = child.min_rect().height().max(height);
+        ui.allocate_rect(egui::Rect::from_min_size(origin, egui::vec2(width, used)), egui::Sense::hover());
     };
     if width < STACK_BELOW {
         labelled(ui, text.small());
@@ -3248,9 +3256,16 @@ fn fields<const N: usize>(
     const GAP: f32 = 4.0;
     let width = ((ui.available_width() - GAP * (N as f32 - 1.0)) / N as f32).max(16.0);
     let size = egui::vec2(width, ui.spacing().interact_size.y);
-    ui.spacing_mut().item_spacing.x = GAP;
+    let origin = ui.available_rect_before_wrap().min;
+    let row = egui::Rect::from_min_size(origin, egui::vec2(width * N as f32 + GAP * (N as f32 - 1.0), size.y));
+    ui.allocate_rect(row, egui::Sense::hover());
     for index in 0..N {
-        let rect = field(ui, index, size).rect;
+        // each field keeps to its share: a long number does not push the next
+        // one, and with it the row, past the edge of the panel
+        let cell = egui::Rect::from_min_size(origin + egui::vec2(index as f32 * (width + GAP), 0.0), size);
+        let mut child = ui.new_child(egui::UiBuilder::new().id_salt(index).max_rect(cell));
+        child.set_clip_rect(cell.intersect(ui.clip_rect()));
+        let rect = field(&mut child, index, size).rect;
         let strip = egui::Rect::from_min_max(
             egui::pos2(rect.left(), rect.top() + 4.0),
             egui::pos2(rect.left() + 2.0, rect.bottom() - 4.0),

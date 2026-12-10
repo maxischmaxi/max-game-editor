@@ -563,7 +563,7 @@ fn cover_ui(ui: &mut egui::Ui, cover: &mut GroundCoverDef, layers: &[String], ca
             );
         });
         super::inspector::row_hint(ui, "min weight", "How thickly the layer has to be painted for it to grow", |ui| {
-            fill(ui, egui::Slider::new(&mut cover.min_weight, 0.0..=1.0));
+            ui.add(theme::Slider::new(&mut cover.min_weight, 0.0..=1.0));
         });
         super::inspector::row_hint(
             ui,
@@ -593,11 +593,11 @@ fn cover_ui(ui: &mut egui::Ui, cover: &mut GroundCoverDef, layers: &[String], ca
                 cover.tip_color = [color.0[0], color.0[1], color.0[2]];
             });
             super::inspector::row_hint(ui, "color spread", "How much blades differ in color", |ui| {
-                fill(ui, egui::Slider::new(&mut cover.color_spread, 0.0..=1.0));
+                ui.add(theme::Slider::new(&mut cover.color_spread, 0.0..=1.0));
             });
         }
         super::inspector::row_hint(ui, "size spread", "How much they differ in size", |ui| {
-            fill(ui, egui::Slider::new(&mut cover.size_spread, 0.0..=0.9));
+            ui.add(theme::Slider::new(&mut cover.size_spread, 0.0..=0.9));
         });
         super::inspector::row_hint(ui, "distance", "How far from the camera it grows", |ui| {
             fill(
@@ -608,10 +608,10 @@ fn cover_ui(ui: &mut egui::Ui, cover: &mut GroundCoverDef, layers: &[String], ca
             );
         });
         super::inspector::row_hint(ui, "sway", "How much the wind moves it", |ui| {
-            fill(ui, egui::Slider::new(&mut cover.sway, 0.0..=3.0));
+            ui.add(theme::Slider::new(&mut cover.sway, 0.0..=3.0));
         });
         super::inspector::row_hint(ui, "max slope", "Steeper ground stays bare", |ui| {
-            fill(ui, egui::Slider::new(&mut cover.max_slope, 0.0..=90.0).suffix("°"));
+            ui.add(theme::Slider::new(&mut cover.max_slope, 0.0..=90.0).suffix("°"));
         });
     });
 }

@@ -1151,7 +1151,7 @@ fn layer_props(ui: &mut egui::Ui, editor: &mut Editor, original: &LayerDef) {
         });
         if index > 0 {
             row(ui, "weight", |ui| {
-                fill(ui, egui::Slider::new(&mut layer.weight, 0.0..=1.0));
+                ui.add(theme::Slider::new(&mut layer.weight, 0.0..=1.0));
             });
             row(ui, "adds", |ui| {
                 theme::switch(ui, &mut layer.additive).on_hover_text(

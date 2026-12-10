@@ -891,7 +891,7 @@ fn tween(ui: &mut egui::Ui, label: &str, tip: &str, tween: &mut Option<UiTween>,
         row(ui, "  offset", |ui| vec2(ui, &mut tween.pose.offset, 0.5));
         row(ui, "  scale", |ui| drag(ui, &mut tween.pose.scale, 0.01, 0.0));
         row(ui, "  opacity", |ui| {
-            ui.add(egui::Slider::new(&mut tween.pose.opacity, 0.0..=1.0));
+            ui.add(theme::Slider::new(&mut tween.pose.opacity, 0.0..=1.0));
         });
         row(ui, "  rotation", |ui| {
             ui.add(egui::DragValue::new(&mut tween.pose.rotation).speed(0.5).suffix("°"));

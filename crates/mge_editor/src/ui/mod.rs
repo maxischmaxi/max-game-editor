@@ -2419,4 +2419,35 @@ mod tests {
         }
         assert!(report.is_empty(), "{}", report.join("\n"));
     }
+
+    #[test]
+    fn the_inspector_keeps_within_its_panel_at_any_width() {
+        // a widget a few pixels too wide used to widen the whole panel and push
+        // the switches at the right edge of the sea and navigation out of it
+        use mge_format::SeaDef;
+        let root = std::env::temp_dir().join(format!("mge_editor_widths_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        editor.set_sea(Some(SeaDef::default()), false);
+        let ctx = context();
+        for width in [180.0f32, 240.0, 300.0, 360.0, 480.0] {
+            let mut right = 0.0;
+            let mut draw = |ui: &mut egui::Ui| {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 2400.0));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                egui::ScrollArea::vertical().show(&mut child, |ui| {
+                    inspector::ui(ui, &mut editor);
+                    right = ui.min_rect().right();
+                });
+            };
+            let input = || egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 2400.0))),
+                ..Default::default()
+            };
+            ctx.run_ui(input(), &mut draw).textures_delta.clear();
+            ctx.run_ui(input(), &mut draw).textures_delta.clear();
+            assert!(right <= width + 0.5, "at {width} the inspector reaches to {right}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
