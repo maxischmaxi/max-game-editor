@@ -968,6 +968,20 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
     response
 }
 
+/// A switch with its text beside it, the text switches too.
+pub fn labeled_switch(ui: &mut Ui, on: &mut bool, text: impl Into<egui::WidgetText>) -> Response {
+    ui.horizontal(|ui| {
+        let mut response = switch(ui, on);
+        let label = ui.add(egui::Label::new(text).sense(Sense::click()));
+        if label.clicked() {
+            *on = !*on;
+            response.mark_changed();
+        }
+        response | label
+    })
+    .inner
+}
+
 /// Pointer distance to a slider up to which it follows the pointer one to one.
 const SCRUB_NEAR: f32 = 40.0;
 /// Distance beyond that after which the travel counts half.

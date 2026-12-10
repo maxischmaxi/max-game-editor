@@ -173,10 +173,10 @@ fn standard_ui(
             row(ui, "alpha cutoff", |ui| unit(ui, cutoff));
         }
         row(ui, "double sided", |ui| {
-            ui.checkbox(&mut material.double_sided, "");
+            theme::switch(ui, &mut material.double_sided);
         });
         row(ui, "unlit", |ui| {
-            ui.checkbox(&mut material.unlit, "");
+            theme::switch(ui, &mut material.unlit);
         });
     });
 
@@ -215,7 +215,7 @@ fn standard_ui(
     grid(ui, "triplanar", |ui| {
         let triplanar = &mut material.triplanar;
         row(ui, "triplanar", |ui| {
-            ui.checkbox(&mut triplanar.enabled, "").on_hover_text(
+            theme::switch(ui, &mut triplanar.enabled).on_hover_text(
                 "Lays the textures along the world axes instead of the uvs of the mesh, \
                  without stretching or seams",
             );
@@ -272,7 +272,7 @@ fn standard_ui(
     grid(ui, "variation", |ui| {
         let variation = &mut material.variation;
         row(ui, "stochastic", |ui| {
-            ui.checkbox(&mut variation.stochastic, "")
+            theme::switch(ui, &mut variation.stochastic)
                 .on_hover_text("Shifts the textures randomly per patch to hide the repetition");
         });
         if variation.stochastic {
@@ -358,7 +358,7 @@ fn custom_ui(ui: &mut egui::Ui, material: &mut CustomMaterialDef, catalog: &Cata
                 ui.weak(format!("{index}"));
                 ui.add(egui::TextEdit::singleline(&mut texture.name).desired_width(90.0));
                 pick_required(ui, "file", &mut texture.texture, &catalog.images);
-                ui.checkbox(&mut texture.data, "data")
+                theme::labeled_switch(ui, &mut texture.data, "data")
                     .on_hover_text("Normals, roughness and the like: read linear, not as colour");
                 if theme::icon_button(ui, theme::icon::X, "Remove").clicked() {
                     remove = Some(index);

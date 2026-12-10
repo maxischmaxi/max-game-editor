@@ -347,7 +347,7 @@ pub fn node_ui(ui: &mut egui::Ui, view_picked: Option<u32>, def: &mut GraphMater
             MaterialNodeKind::Texture { texture, data } => {
                 row(ui, "texture", |ui| pick(ui, "graph texture", texture, &catalog.images));
                 row(ui, "data", |ui| {
-                    ui.checkbox(data, "")
+                    theme::switch(ui, data)
                         .on_hover_text("Normals, roughness and the like: read linear, not as colour");
                 });
             }

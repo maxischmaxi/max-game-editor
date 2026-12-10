@@ -696,7 +696,7 @@ fn kind_ui(
             );
         });
         row(ui, "random turn", |ui| {
-            ui.checkbox(&mut kind.random_yaw, "");
+            theme::switch(ui, &mut kind.random_yaw);
         });
         row(ui, "follow slope", |ui| {
             ui.add(theme::Slider::new(&mut kind.align_to_normal, 0.0..=1.0))
@@ -722,7 +722,7 @@ fn kind_ui(
             row(ui, "impostor", |ui| {
                 ui.horizontal(|ui| {
                     let mut on = kind.lod.is_some();
-                    ui.checkbox(&mut on, "").on_hover_text(
+                    theme::switch(ui, &mut on).on_hover_text(
                         "Draws the whole prefab as a few flat pictures from afar. \
                          Models in the prefab keep their own detail levels up to there.",
                     );
@@ -783,7 +783,7 @@ fn kind_ui(
             };
             ui.horizontal(|ui| {
                 let mut on = kind.lod.is_some();
-                ui.checkbox(&mut on, "").on_hover_text(
+                theme::switch(ui, &mut on).on_hover_text(
                     "Draws simpler versions of the model from afar. \
                      The levels are shared with every node that uses the model.",
                 );

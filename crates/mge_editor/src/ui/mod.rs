@@ -1035,25 +1035,25 @@ fn view_menu(ui: &mut egui::Ui, editor: &mut Editor, gizmo: &mut TransformGizmoS
     }
     ui.separator();
     let mut local = gizmo.space == TransformGizmoSpace::Local;
-    if ui.checkbox(&mut local, "Local Space").changed() {
+    if theme::labeled_switch(ui, &mut local, "Local Space").changed() {
         set_local(gizmo, local);
     }
     let mut snap = gizmo.snap_translate.is_some();
-    if ui.checkbox(&mut snap, "Snapping").changed() {
+    if theme::labeled_switch(ui, &mut snap, "Snapping").changed() {
         set_snap(gizmo, &editor.settings, snap);
     }
-    ui.checkbox(&mut editor.show_colliders, "Show Colliders");
-    ui.checkbox(&mut editor.show_cells, "Show Stream Cells")
+    theme::labeled_switch(ui, &mut editor.show_colliders, "Show Colliders");
+    theme::labeled_switch(ui, &mut editor.show_cells, "Show Stream Cells")
         .on_hover_text(
             "The squares of scenery the game spawns and despawns, brighter where a camera \
              at the focus of the view would hold them, and the terrain distance in orange.",
         );
-    ui.checkbox(&mut editor.show_lod, "Show Detail Levels");
-    ui.checkbox(&mut editor.preview_dof, "Preview Depth of Field")
+    theme::labeled_switch(ui, &mut editor.show_lod, "Show Detail Levels");
+    theme::labeled_switch(ui, &mut editor.preview_dof, "Preview Depth of Field")
         .on_hover_text("Looks through the lens of the selected camera.");
-    ui.checkbox(&mut editor.sky_effects, "Sky Camera Effects")
+    theme::labeled_switch(ui, &mut editor.sky_effects, "Sky Camera Effects")
         .on_hover_text("Fog, hdr, bloom and tonemapping the sky of the map asks for.");
-    ui.checkbox(&mut editor.show_messages, "Messages");
+    theme::labeled_switch(ui, &mut editor.show_messages, "Messages");
     ui.separator();
     if item(ui, editor.selection.is_some(), "Focus Selection", &key(editor, Command::Focus)) {
         editor.focus_requested = true;
@@ -1120,10 +1120,10 @@ fn game_menu(ui: &mut egui::Ui, editor: &mut Editor) {
         editor.status = build::open_folder(editor);
     }
     ui.separator();
-    ui.checkbox(&mut editor.show_output, "Output");
-    ui.checkbox(&mut editor.show_profiler, "Profiler");
-    ui.checkbox(&mut editor.show_history, "Undo History");
-    ui.checkbox(&mut editor.settings.live_save, "Live Save")
+    theme::labeled_switch(ui, &mut editor.show_output, "Output");
+    theme::labeled_switch(ui, &mut editor.show_profiler, "Profiler");
+    theme::labeled_switch(ui, &mut editor.show_history, "Undo History");
+    theme::labeled_switch(ui, &mut editor.settings.live_save, "Live Save")
         .on_hover_text("Saves shortly after every change, so a running game shows it at once.");
 }
 
@@ -1148,7 +1148,7 @@ fn map_menu(ui: &mut egui::Ui, editor: &mut Editor) {
                 let label = map_label(&map.name, map.dirty);
                 let hint = "Shows the map in the viewport next to the open one. \
                             It can be looked at, not selected or changed.";
-                if ui.checkbox(&mut shown, label).on_hover_text(hint).changed() {
+                if theme::labeled_switch(ui, &mut shown, label).on_hover_text(hint).changed() {
                     match shown {
                         true => editor.shown_maps.insert(index),
                         false => editor.shown_maps.remove(&index),

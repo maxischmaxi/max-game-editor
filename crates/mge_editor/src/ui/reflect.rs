@@ -56,7 +56,7 @@ fn field_ui(ui: &mut egui::Ui, field: &NamedField, target: &mut dyn PartialRefle
             }
         }
     } else if let Some(value) = target.try_downcast_mut::<bool>() {
-        ui.checkbox(value, "");
+        theme::switch(ui, value);
     } else if let Some(value) = target.try_downcast_mut::<String>() {
         fill(ui, egui::TextEdit::singleline(value));
     } else if let Some(value) = target.try_downcast_mut::<Vec<String>>() {

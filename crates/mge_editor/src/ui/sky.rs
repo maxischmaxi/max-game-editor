@@ -312,7 +312,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
             whole |= optional(ui, "Fog", &mut after.fog, |ui, fog: &mut SkyFogDef| {
                 grid(ui, "fog", |ui| {
                     row(ui, "follow horizon", |ui| {
-                        ui.checkbox(&mut fog.match_horizon, "");
+                        theme::switch(ui, &mut fog.match_horizon);
                     });
                     if !fog.match_horizon {
                         row(ui, "day", |ui| color_opaque(ui, &mut fog.day_color));
@@ -338,7 +338,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                     let lighting = &mut after.lighting;
                     grid(ui, "lighting", |ui| {
                         row(ui, "ambient", |ui| {
-                            ui.checkbox(&mut lighting.drive_ambient, "");
+                            theme::switch(ui, &mut lighting.drive_ambient);
                         });
                         if lighting.drive_ambient {
                             row(ui, "day", |ui| color_opaque(ui, &mut lighting.ambient_day));
@@ -352,7 +352,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                                 drag(ui, &mut lighting.ambient_night_brightness, 0.1, 0.0);
                             });
                             row(ui, "from the sky", |ui| {
-                                ui.checkbox(&mut lighting.sky_light, "").on_hover_text(
+                                theme::switch(ui, &mut lighting.sky_light).on_hover_text(
                                     "The ambient light comes from the colors of the sky and \
                                      is mirrored by what is smooth. Off it is the same from \
                                      everywhere.",
@@ -360,7 +360,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                             });
                         }
                         row(ui, "clear color", |ui| {
-                            ui.checkbox(&mut lighting.drive_clear_color, "");
+                            theme::switch(ui, &mut lighting.drive_clear_color);
                         });
                     });
                 },
@@ -375,7 +375,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                     let camera = &mut after.camera;
                     grid(ui, "camera", |ui| {
                         row(ui, "hdr", |ui| {
-                            ui.checkbox(&mut camera.hdr, "");
+                            theme::switch(ui, &mut camera.hdr);
                         });
                         row(ui, "tonemapping", |ui| {
                             let current = tonemapping_name(camera.tonemapping);
@@ -392,7 +392,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                         });
                         row(ui, "bloom", |ui| {
                             let mut on = camera.bloom.is_some();
-                            if ui.checkbox(&mut on, "").changed() {
+                            if theme::switch(ui, &mut on).changed() {
                                 camera.bloom = on.then(SkyBloomDef::default);
                                 whole = true;
                             }
@@ -582,7 +582,7 @@ fn light(ui: &mut egui::Ui, body: &mut SkyBodyDef, catalog: &Catalog) -> bool {
                 });
                 row(ui, "light color", |ui| color_opaque(ui, &mut own.color));
                 row(ui, "shadows", |ui| {
-                    ui.checkbox(&mut own.shadows, "");
+                    theme::switch(ui, &mut own.shadows);
                 });
             }
             BodyLight::Linked { entity, dim, tint } => {
@@ -605,10 +605,10 @@ fn light(ui: &mut egui::Ui, body: &mut SkyBodyDef, catalog: &Catalog) -> bool {
                         });
                 });
                 row(ui, "dim at the horizon", |ui| {
-                    ui.checkbox(dim, "");
+                    theme::switch(ui, dim);
                 });
                 row(ui, "tint when low", |ui| {
-                    ui.checkbox(tint, "");
+                    theme::switch(ui, tint);
                 });
             }
         }
@@ -628,10 +628,10 @@ fn shader(ui: &mut egui::Ui, sky: &mut SkyDef, catalog: &Catalog, template: &mut
             let mut on = sky.shader.is_some();
             let enabled = on || !catalog.shaders.is_empty();
             if ui
-                .add_enabled(
-                    enabled,
-                    egui::Checkbox::new(&mut on, "draw the sky with a shader"),
-                )
+                .add_enabled_ui(enabled, |ui| {
+                    theme::labeled_switch(ui, &mut on, "draw the sky with a shader")
+                })
+                .inner
                 .changed()
             {
                 sky.shader = on.then(|| SkyShaderDef {
@@ -735,7 +735,7 @@ fn optional<T: Default>(
     let mut on = value.is_some();
     let mut switched = false;
     let trailing = |ui: &mut egui::Ui| {
-        switched = ui.checkbox(&mut on, "").changed();
+        switched = theme::switch(ui, &mut on).changed();
     };
     let mut shown = value.take();
     theme::fold(

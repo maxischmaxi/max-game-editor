@@ -80,7 +80,7 @@ pub fn inspector(ui: &mut egui::Ui, editor: &mut Editor) {
                 row(ui, "length", |ui| drag(ui, &mut duration, 0.01, 0.0));
                 row(ui, "frame rate", |ui| drag(ui, &mut rate, 1.0, 1.0));
                 row(ui, "loops", |ui| {
-                    ui.checkbox(&mut looping, "");
+                    theme::switch(ui, &mut looping);
                 });
                 row(ui, "tracks", |ui| {
                     readout(ui, clip.tracks.len().to_string())
@@ -366,7 +366,7 @@ fn ik(ui: &mut egui::Ui, editor: &mut Editor) {
                     .on_hover_text("How much of a target the chain takes on in the game at most");
             });
             row(ui, "turn end", |ui| {
-                ui.checkbox(&mut edited.rotate_tip, "")
+                theme::switch(ui, &mut edited.rotate_tip)
                     .on_hover_text("The end faces the way a target does, when the target says so");
             });
             row(ui, "", |ui| gone = ui.button("Delete chain").clicked());

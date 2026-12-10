@@ -168,7 +168,7 @@ pub(super) fn settings_body(
             ui.end_row();
 
             ui.label("");
-            ui.checkbox(local, "Keep the folder on this computer only")
+            theme::labeled_switch(ui, local, "Keep the folder on this computer only")
                 .on_hover_text(
                     "For a game folder that is somewhere else here than the project says. \
                      The folder stored in the project stays as it is.",
@@ -204,7 +204,7 @@ pub(super) fn settings_body(
                  Needs the dx tool: cargo install dioxus-cli@0.7.10",
             );
             ui.horizontal(|ui| {
-                ui.checkbox(&mut draft.hot_patch, "");
+                theme::switch(ui, &mut draft.hot_patch);
                 ui.add_enabled_ui(draft.hot_patch, |ui| {
                     theme::text_field(ui, &mut draft.hot_command, game_config::HOT_COMMAND, 330.0);
                 });

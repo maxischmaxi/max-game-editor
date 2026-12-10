@@ -885,7 +885,7 @@ fn map_document(ui: &mut egui::Ui, editor: &mut Editor) {
         }
     });
     let mut is_default = editor.project.world.default_map.as_deref() == Some(name.as_str());
-    if ui.checkbox(&mut is_default, "Default map").changed() && is_default {
+    if theme::labeled_switch(ui, &mut is_default, "Default map").changed() && is_default {
         editor.set_default_map(Some(name.clone()));
     }
     if editor.project.maps.len() > 1 {
@@ -1338,7 +1338,7 @@ fn behavior_ui(ui: &mut egui::Ui, behavior: &mut mge_format::BehaviorRefDef, cat
         row(ui, &key.name, |ui| {
             let mut own = behavior.values.contains_key(&key.name);
             let hint = "Its own value. Without it the entity starts with what the tree says.";
-            if ui.checkbox(&mut own, "").on_hover_text(hint).changed() {
+            if theme::switch(ui, &mut own).on_hover_text(hint).changed() {
                 if own {
                     behavior.values.insert(key.name.clone(), stock.clone());
                 } else {
@@ -1347,7 +1347,7 @@ fn behavior_ui(ui: &mut egui::Ui, behavior: &mut mge_format::BehaviorRefDef, cat
             }
             match behavior.values.get_mut(&key.name) {
                 Some(PropertyValue::Bool(value)) => {
-                    ui.checkbox(value, "");
+                    theme::switch(ui, value);
                 }
                 Some(PropertyValue::Int(value)) => {
                     ui.add(DragValue::new(value));
@@ -1985,7 +1985,7 @@ fn sprite_ui(ui: &mut egui::Ui, sprite: &mut SpriteDef, catalog: &Catalog) {
     row(ui, "color", |ui| color(ui, &mut sprite.color));
     row(ui, "size", |ui| {
         let mut custom = sprite.size.is_some();
-        if ui.checkbox(&mut custom, "").changed() {
+        if theme::switch(ui, &mut custom).changed() {
             sprite.size = custom.then_some(Vec2::ONE);
         }
         match &mut sprite.size {
@@ -1996,13 +1996,13 @@ fn sprite_ui(ui: &mut egui::Ui, sprite: &mut SpriteDef, catalog: &Catalog) {
         }
     });
     row(ui, "flip", |ui| {
-        ui.checkbox(&mut sprite.flip_x, "X");
-        ui.checkbox(&mut sprite.flip_y, "Y");
+        theme::labeled_switch(ui, &mut sprite.flip_x, "X");
+        theme::labeled_switch(ui, &mut sprite.flip_y, "Y");
     });
     let hint = "Where the sprite is held, 0 to 1 from the bottom left. Off uses the pivot of the frame.";
     row_hint(ui, "anchor", hint, |ui| {
         let mut custom = sprite.anchor.is_some();
-        if ui.checkbox(&mut custom, "").changed() {
+        if theme::switch(ui, &mut custom).changed() {
             sprite.anchor = custom.then_some(Vec2::splat(0.5));
         }
         match &mut sprite.anchor {
@@ -2037,8 +2037,8 @@ fn sprite_ui(ui: &mut egui::Ui, sprite: &mut SpriteDef, catalog: &Catalog) {
     });
     if let SpriteDraw::Tiled { x, y } = &mut sprite.draw {
         row(ui, "repeat", |ui| {
-            ui.checkbox(x, "X");
-            ui.checkbox(y, "Y");
+            theme::labeled_switch(ui, x, "X");
+            theme::labeled_switch(ui, y, "Y");
         });
     }
 }
@@ -2195,7 +2195,7 @@ fn override_ui(
     let before = (transform, components.clone(), properties.clone());
 
     let mut on = transform.is_some();
-    if ui.checkbox(&mut on, "Transform").changed() {
+    if theme::labeled_switch(ui, &mut on, "Transform").changed() {
         transform = on.then_some(target.transform);
     }
     if let Some(transform) = &mut transform {
@@ -2214,7 +2214,7 @@ fn override_ui(
         ui.push_id(index, |ui| {
             let slot = components.iter().position(|c| same_kind(c, base));
             let mut on = slot.is_some();
-            if ui.checkbox(&mut on, component_name(base)).changed() {
+            if theme::labeled_switch(ui, &mut on, component_name(base)).changed() {
                 match slot {
                     Some(slot) => {
                         components.remove(slot);
@@ -2346,7 +2346,7 @@ fn property_value(ui: &mut egui::Ui, value: &mut PropertyValue, catalog: &Catalo
         });
     match value {
         PropertyValue::Bool(value) => {
-            ui.checkbox(value, "");
+            theme::switch(ui, value);
         }
         PropertyValue::Int(value) => {
             ui.add(DragValue::new(value));
@@ -2724,7 +2724,7 @@ fn mesh_ui(ui: &mut egui::Ui, mesh: &mut MeshDef, catalog: &Catalog) {
         pick(ui, "material", &mut mesh.material, &catalog.materials);
     });
     row(ui, "cast shadows", |ui| {
-        ui.checkbox(&mut mesh.cast_shadows, "");
+        theme::switch(ui, &mut mesh.cast_shadows);
     });
 }
 
@@ -2872,7 +2872,7 @@ fn light_ui(ui: &mut egui::Ui, light: &mut LightDef) {
     }
     row(ui, "color", |ui| color_opaque(ui, &mut light.color));
     row(ui, "shadows", |ui| {
-        ui.checkbox(&mut light.shadows, "");
+        theme::switch(ui, &mut light.shadows);
     });
 }
 
@@ -3028,7 +3028,7 @@ fn collider_ui(ui: &mut egui::Ui, collider: &mut ColliderDef, catalog: &Catalog)
         euler(ui, &mut collider.offset.rotation)
     });
     row(ui, "sensor", |ui| {
-        ui.checkbox(&mut collider.sensor, "");
+        theme::switch(ui, &mut collider.sensor);
     });
     row(ui, "friction", |ui| {
         drag(ui, &mut collider.friction, 0.01, 0.0)
@@ -3104,7 +3104,7 @@ fn body_ui(ui: &mut egui::Ui, body: &mut RigidBodyDef) {
     row(ui, "mass", |ui| {
         ui.horizontal(|ui| {
             let mut explicit = matches!(body.mass, MassDef::Explicit(_));
-            if ui.checkbox(&mut explicit, "Explicit").changed() {
+            if theme::labeled_switch(ui, &mut explicit, "Explicit").changed() {
                 body.mass = if explicit {
                     MassDef::Explicit(1.0)
                 } else {
@@ -3135,7 +3135,7 @@ fn body_ui(ui: &mut egui::Ui, body: &mut RigidBodyDef) {
         axes(ui, &mut body.locked_axes.rotation)
     });
     row(ui, "ccd", |ui| {
-        ui.checkbox(&mut body.ccd, "");
+        theme::switch(ui, &mut body.ccd);
     });
     row(ui, "start velocity", |ui| {
         vec3(ui, &mut body.initial_linear_velocity, 0.05)
@@ -3363,7 +3363,7 @@ pub(super) fn color_hdr(ui: &mut egui::Ui, color: &mut Rgba) {
 fn axes(ui: &mut egui::Ui, axes: &mut [bool; 3]) {
     ui.horizontal(|ui| {
         for (axis, label) in axes.iter_mut().zip(["x", "y", "z"]) {
-            ui.checkbox(axis, label);
+            theme::labeled_switch(ui, axis, label);
         }
     });
 }

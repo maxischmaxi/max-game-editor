@@ -442,7 +442,7 @@ pub fn settings(ui: &mut egui::Ui, editor: &mut Editor) {
                 if theme::primary_button(ui, icon::PLAY, "Generate").clicked() {
                     editor.lod.generate_requested = true;
                 }
-                ui.checkbox(&mut editor.lod.auto_generate, "automatically");
+                theme::labeled_switch(ui, &mut editor.lod.auto_generate, "automatically");
                 if editor.lod.generating() {
                     ui.spinner();
                     ui.weak("generating…");
@@ -461,7 +461,7 @@ pub fn settings(ui: &mut egui::Ui, editor: &mut Editor) {
         |ui| {
             grid(ui, "lod transition", |ui| {
                 row(ui, "crossfade", |ui| {
-                    ui.checkbox(&mut def.crossfade.enabled, "")
+                    theme::switch(ui, &mut def.crossfade.enabled)
                         .on_hover_text("Fades between two levels instead of switching at once");
                 });
                 if def.crossfade.enabled {
@@ -577,7 +577,7 @@ fn level_ui(ui: &mut egui::Ui, level: &mut LodLevelDef, model: &AssetRef, models
                     rule.max_error = percent / 100.0;
                 });
                 row(ui, "keep borders", |ui| {
-                    ui.checkbox(&mut rule.lock_border, "").on_hover_text(
+                    theme::switch(ui, &mut rule.lock_border).on_hover_text(
                         "Leaves open edges untouched, for meshes that have to line up",
                     );
                 });
@@ -613,13 +613,13 @@ pub(super) fn impostor_setup_ui(ui: &mut egui::Ui, setup: &mut crate::impostor::
             });
     });
     row(ui, "lit", |ui| {
-        ui.checkbox(&mut setup.normals, "").on_hover_text(
+        theme::switch(ui, &mut setup.normals).on_hover_text(
             "Bakes the directions the surfaces face as well, \
              so lights in the game shade the pictures",
         );
     });
     row(ui, "from above", |ui| {
-        ui.checkbox(&mut setup.top, "")
+        theme::switch(ui, &mut setup.top)
             .on_hover_text("Adds a card that lies flat, for games that look down on it");
     });
 }

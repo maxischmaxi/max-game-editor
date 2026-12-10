@@ -304,7 +304,7 @@ fn targets(
     for (index, target) in config.targets.iter_mut().enumerate() {
         let shown = *open == Some(index);
         ui.horizontal(|ui| {
-            ui.checkbox(&mut target.enabled, "");
+            theme::switch(ui, &mut target.enabled);
             let caret = if shown {
                 theme::icon::CARET_DOWN
             } else {

@@ -526,15 +526,15 @@ pub fn settings(ui: &mut egui::Ui, editor: &mut Editor) {
                 if theme::primary_button(ui, icon::PLAY, "Bake").clicked() {
                     editor.bake_collider();
                 }
-                ui.checkbox(&mut editor.collider.auto_bake, "auto bake");
+                theme::labeled_switch(ui, &mut editor.collider.auto_bake, "auto bake");
                 if editor.collider.baking() {
                     ui.spinner();
                     ui.weak("computing…");
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut editor.collider.show_model, "show model");
-                ui.checkbox(&mut editor.collider.on_top, "shapes on top");
+                theme::labeled_switch(ui, &mut editor.collider.show_model, "show model");
+                theme::labeled_switch(ui, &mut editor.collider.on_top, "shapes on top");
             });
         },
     );
@@ -650,7 +650,7 @@ fn part_settings(ui: &mut egui::Ui, editor: &mut Editor, index: usize) {
 
     grid(ui, "part", |ui| {
         row(ui, "enabled", |ui| {
-            ui.checkbox(&mut rule.enabled, "");
+            theme::switch(ui, &mut rule.enabled);
         });
         row(ui, "algorithm", |ui| {
             choice(

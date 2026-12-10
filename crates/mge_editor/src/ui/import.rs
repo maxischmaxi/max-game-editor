@@ -55,7 +55,7 @@ fn table(ui: &mut egui::Ui, salt: (&str, usize), plan: &mut Plan, set: Option<us
                         };
                         let text = theme::with_icon(file_icon(item), &name, color);
                         let path = item.source.display().to_string();
-                        ui.checkbox(&mut item.enabled, text).on_hover_text(path);
+                        theme::labeled_switch(ui, &mut item.enabled, text).on_hover_text(path);
                     });
                 });
                 ui.label(egui::RichText::new(kind_label(item)).color(theme::TEXT_WEAK));
@@ -100,7 +100,7 @@ fn motion(ui: &mut egui::Ui, look: crate::bvh::Look, options: &mut crate::bvh::O
             })
             .response
             .on_hover_text("Unit the file is in, it does not name one");
-        ui.checkbox(&mut options.at_origin, "start at the origin")
+        theme::labeled_switch(ui, &mut options.at_origin, "start at the origin")
             .on_hover_text("Moves the take so its root starts above the origin");
         let mut rate = options.frame_rate.unwrap_or(look.frame_rate);
         let drag = egui::DragValue::new(&mut rate)
@@ -129,7 +129,7 @@ pub(super) fn body(ui: &mut egui::Ui, plan: &mut Plan) {
                 "Create material \"{}\" from these textures",
                 plan.sets[set].material
             );
-            ui.checkbox(&mut plan.sets[set].create_material, label);
+            theme::labeled_switch(ui, &mut plan.sets[set].create_material, label);
             ui.add_space(2.0);
             table(ui, ("set files", set), plan, Some(set));
         });

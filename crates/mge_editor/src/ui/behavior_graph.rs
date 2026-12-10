@@ -130,7 +130,7 @@ fn keys(ui: &mut egui::Ui, editor: &mut Editor, def: &BehaviorDef) {
                     KeyKind::Point(value) => {
                         let mut known = value.is_some();
                         let tip = "Known from the start. Without it nobody knows the place yet.";
-                        if ui.checkbox(&mut known, "").on_hover_text(tip).changed() {
+                        if theme::switch(ui, &mut known).on_hover_text(tip).changed() {
                             *value = known.then_some(bevy::math::Vec3::ZERO);
                         }
                         match value {
