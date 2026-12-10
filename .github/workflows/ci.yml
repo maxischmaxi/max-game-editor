@@ -1,9 +1,10 @@
 name: ci
 
+# a push to main starts nothing, pull requests are checked and the check
+# can be started by hand
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}

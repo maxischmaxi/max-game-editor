@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=MaxGameEditor
+Comment=Game engine and editor on top of Bevy
+Exec=mge_editor %f
+Icon=max-game-editor
+Terminal=false
+Categories=Development;IDE;Game;

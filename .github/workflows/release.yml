@@ -1,0 +1,174 @@
+name: release
+
+# runs only for a pushed version tag, a plain push to main does nothing
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        name: the tag names the version of the workspace
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the version $version in Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: version
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - run: cargo build --release --locked -p mge_editor
+      - name: package
+        run: |
+          name=max-game-editor-${{ needs.version.outputs.version }}-linux-x86_64
+          mkdir -p "$name"
+          cp target/release/mge_editor "$name/"
+          cp packaging/linux/max-game-editor.desktop packaging/icon.png LICENSE-MIT LICENSE-APACHE README.md "$name/"
+          tar czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: max-game-editor-*-linux-x86_64.tar.gz*
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - run: cargo build --release --locked -p mge_editor
+      - name: package
+        shell: pwsh
+        run: |
+          $name = "max-game-editor-${{ needs.version.outputs.version }}-windows-x86_64"
+          New-Item -ItemType Directory $name | Out-Null
+          Copy-Item target/release/mge_editor.exe, LICENSE-MIT, LICENSE-APACHE, README.md $name
+          Compress-Archive -Path $name -DestinationPath "$name.zip"
+          (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower() + "  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: max-game-editor-*-windows-x86_64.zip*
+
+  macos:
+    needs: version
+    runs-on: macos-14
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - run: cargo build --release --locked -p mge_editor --target aarch64-apple-darwin
+      - run: cargo build --release --locked -p mge_editor --target x86_64-apple-darwin
+      - name: app bundle
+        run: |
+          version=${{ needs.version.outputs.version }}
+          app="MaxGameEditor.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          # one program for Apple silicon and Intel
+          lipo -create -output "$app/Contents/MacOS/mge_editor" \
+            target/aarch64-apple-darwin/release/mge_editor \
+            target/x86_64-apple-darwin/release/mge_editor
+          sed "s/{version}/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+          mkdir icon.iconset
+          for size in 16 32 128 256 512; do
+            sips -z $size $size packaging/icon.png --out icon.iconset/icon_${size}x${size}.png
+            sips -z $((size * 2)) $((size * 2)) packaging/icon.png --out icon.iconset/icon_${size}x${size}@2x.png
+          done
+          iconutil -c icns icon.iconset -o "$app/Contents/Resources/icon.icns"
+          # no developer id: signed ad hoc, so it starts after the quarantine is lifted
+          codesign --force --deep --sign - "$app"
+          name=max-game-editor-$version-macos-universal
+          ditto -c -k --keepParent "$app" "$name.zip"
+          shasum -a 256 "$name.zip" > "$name.zip.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: max-game-editor-*-macos-universal.zip*
+
+  release:
+    needs: [version, linux, windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: MaxGameEditor ${{ needs.version.outputs.version }}
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: max-game-editor-*
+
+  aur:
+    needs: [version, release]
+    # pre-releases (v1.2.0-rc.1) stay off the AUR
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+      - name: publish max-game-editor-bin
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          pacman -Syu --noconfirm --needed git openssh
+          sum=$(cut -d' ' -f1 max-game-editor-$VERSION-linux-x86_64.tar.gz.sha256)
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          ssh-keyscan -t ed25519 aur.archlinux.org >> ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/aur -o IdentitiesOnly=yes"
+          git clone ssh://aur@aur.archlinux.org/max-game-editor-bin.git aur
+          sed -e "s/{version}/$VERSION/" -e "s/{sha256}/$sum/" packaging/aur/PKGBUILD > aur/PKGBUILD
+          # makepkg refuses root, .SRCINFO is written by a plain user
+          useradd -m builder
+          chown -R builder aur
+          su builder -c "cd aur && makepkg --printsrcinfo > .SRCINFO"
+          cd aur
+          git config --global --add safe.directory "$PWD"
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add PKGBUILD .SRCINFO
+          git commit -m "max-game-editor-bin $VERSION"
+          git push origin HEAD:master

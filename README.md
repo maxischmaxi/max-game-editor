@@ -1,13 +1,83 @@
-# max game editor
+<p align="center">
+  <img src="docs/assets/logo.svg" alt="MaxGameEditor" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/maxischmaxi/max-game-editor/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/maxischmaxi/max-game-editor?style=flat-square&color=ff3ad8"></a>
+  <a href="https://aur.archlinux.org/packages/max-game-editor-bin"><img alt="AUR" src="https://img.shields.io/aur/version/max-game-editor-bin?style=flat-square&color=21e6ff"></a>
+  <img alt="License" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-7a1cff?style=flat-square">
+  <img alt="Bevy 0.20" src="https://img.shields.io/badge/bevy-0.20-232326?style=flat-square">
+</p>
 
 A game engine and editor on top of [Bevy](https://bevyengine.org) 0.20. Worlds,
 maps, prefabs, materials, interfaces and tables are made in the editor and
 stored as RON files; a game is a plain Rust crate that loads them through the
-runtime. Builds for Linux, Windows and the web.
+runtime. Builds for Linux, Windows, macOS and the web.
 
 Where this is heading: [ROADMAP.md](ROADMAP.md).
 
-## Start
+## Install
+
+Every release is on the [releases page](https://github.com/maxischmaxi/max-game-editor/releases/latest).
+To build and play the game of a project the editor needs a Rust toolchain
+(`rustup`, stable) on every system.
+
+### Arch Linux
+
+From the AUR, with any helper:
+
+```sh
+yay -S max-game-editor-bin
+```
+
+or by hand:
+
+```sh
+git clone https://aur.archlinux.org/max-game-editor-bin.git
+cd max-game-editor-bin && makepkg -si
+```
+
+It starts as `mge_editor` or from the application menu.
+
+### Other Linux
+
+Download `max-game-editor-<version>-linux-x86_64.tar.gz`, unpack it and run
+`mge_editor`. It needs alsa, udev, wayland or X11 with xkbcommon, and a Vulkan
+driver. To have it in the application menu:
+
+```sh
+tar xzf max-game-editor-*-linux-x86_64.tar.gz
+cd max-game-editor-*-linux-x86_64
+install -Dm755 mge_editor ~/.local/bin/mge_editor
+install -Dm644 max-game-editor.desktop ~/.local/share/applications/max-game-editor.desktop
+install -Dm644 icon.png ~/.local/share/icons/hicolor/1024x1024/apps/max-game-editor.png
+```
+
+### Windows
+
+Download `max-game-editor-<version>-windows-x86_64.zip`, unpack it anywhere
+and start `mge_editor.exe`. The program is not signed, so SmartScreen may ask
+once: "More info", then "Run anyway".
+
+### macOS
+
+Download `max-game-editor-<version>-macos-universal.zip` (Apple silicon and
+Intel), unpack it and move `MaxGameEditor.app` to Applications. The app has no
+Apple developer signature, so lift the quarantine once before the first start:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/MaxGameEditor.app
+```
+
+### Checksums
+
+Every download has a `.sha256` next to it:
+
+```sh
+sha256sum -c max-game-editor-<version>-linux-x86_64.tar.gz.sha256
+```
+
+## From the sources
 
 Rust stable (edition 2024) and on Linux the usual Bevy libraries: alsa, udev,
 wayland and xkbcommon.
@@ -169,6 +239,17 @@ tools/bench-report.py target/bench/after-my-change --save       # a new baseline
 The numbers only compare on the machine named in the first line of the
 baseline. `tools/bench-trace.sh` times every system with tracy.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
-MIT OR Apache-2.0
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option. Unless you state otherwise, any contribution you submit for
+inclusion in the work, as defined in the Apache-2.0 license, is dual licensed
+as above, without any additional terms or conditions.

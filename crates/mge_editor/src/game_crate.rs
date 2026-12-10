@@ -83,6 +83,25 @@ fn quoted(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/").replace('"', "\\\"")
 }
 
+/// The repository a released editor takes the engine crates from.
+const REPOSITORY: &str = "https://github.com/maxischmaxi/max-game-editor";
+
+/// A game depends on the engine crates by path when the editor was built from
+/// its sources; an installed editor has no sources, its game takes the crates
+/// of the same release from the repository.
+fn engine_from_git(text: &str, engine: &Path) -> String {
+    if engine.join("mge_runtime/Cargo.toml").is_file() {
+        return text.to_owned();
+    }
+    let git = format!("git = \"{REPOSITORY}\", tag = \"v{}\"", env!("CARGO_PKG_VERSION"));
+    let mut text = text.to_owned();
+    for name in ["mge_runtime", "mge_save", "mge_net"] {
+        let path = format!("path = \"{}/{name}\"", quoted(engine));
+        text = text.replace(&path, &git);
+    }
+    text
+}
+
 /// Writes the crate and tells the project about it. Answers with its folder.
 pub fn create(plan: &Plan) -> std::io::Result<PathBuf> {
     let folder = folder(plan.project);
@@ -99,7 +118,8 @@ pub fn create(plan: &Plan) -> std::io::Result<PathBuf> {
 
 fn write_crate(plan: &Plan, folder: PathBuf) -> std::io::Result<PathBuf> {
     let package = package(plan.project);
-    let engine = fs::canonicalize(ENGINE).unwrap_or_else(|_| PathBuf::from(ENGINE));
+    let engine_path = fs::canonicalize(ENGINE).unwrap_or_else(|_| PathBuf::from(ENGINE));
+    let engine = quoted(&engine_path);
     let (physics, plugins) = match plan.kind {
         MapKind::D3 => ("avian3d", "DefaultPlugins"),
         MapKind::D2 => ("avian2d", "DefaultPlugins\n                .set(ImagePlugin::default_nearest())"),
@@ -111,7 +131,7 @@ fn write_crate(plan: &Plan, folder: PathBuf) -> std::io::Result<PathBuf> {
     let project = plan.project.file_name().unwrap_or_default();
     let fill = |text: &str| {
         text.replace("{package}", &package)
-            .replace("{engine}", &quoted(&engine))
+            .replace("{engine}", &engine)
             .replace("{physics}", physics)
             .replace("{plugins}", plugins)
             .replace("{camera}", camera)
@@ -126,7 +146,7 @@ fn write_crate(plan: &Plan, folder: PathBuf) -> std::io::Result<PathBuf> {
         Game::Multiplayer => (NET, MAIN_MULTIPLAYER),
     };
     let manifest = MANIFEST.replace(CRATES_MARK, crates);
-    fs::write(folder.join("Cargo.toml"), fill(&manifest))?;
+    fs::write(folder.join("Cargo.toml"), engine_from_git(&fill(&manifest), &engine_path))?;
     fs::write(folder.join(".gitignore"), "/target\n")?;
     fs::write(folder.join("src/main.rs"), fill(main))?;
     let mut build = BuildConfig::of_crate(&folder).unwrap_or_default();
@@ -316,6 +336,19 @@ fn need_a_camera(_: On<MapReady>, cameras: Query<(), With<MgeCamera>>, mut comma
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_installed_editor_takes_the_engine_from_the_repository() {
+        let gone = Path::new("/nowhere/crates");
+        let text = format!("mge_runtime = {{ path = \"{}/mge_runtime\", features = [] }}", quoted(gone));
+        let fixed = engine_from_git(&text, gone);
+        assert!(fixed.contains(REPOSITORY), "{fixed}");
+        assert!(fixed.contains(&format!("tag = \"v{}\"", env!("CARGO_PKG_VERSION"))));
+        // from the sources the path stays
+        let here = Path::new(ENGINE);
+        let text = format!("mge_runtime = {{ path = \"{}/mge_runtime\" }}", quoted(here));
+        assert_eq!(engine_from_git(&text, here), text);
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("mge_crate_{name}_{}", std::process::id()));
