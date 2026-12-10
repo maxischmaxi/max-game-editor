@@ -46,7 +46,19 @@ fn setup(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut custom: ResMut<Assets<MgeShaderMaterial>>,
     mut shaders: ResMut<Assets<Shader>>,
+    mut water: ResMut<Assets<mge_runtime::water::WaterMaterial>>,
 ) {
+    // a pool in front, water is blended and mirrors from the transmissive pass
+    let look = mge_runtime::format::WaterLook {
+        roughness: 0.05,
+        wave_strength: 0.08,
+        ..default()
+    };
+    commands.spawn((
+        Mesh3d(meshes.add(Plane3d::default().mesh().size(9.0, 3.0))),
+        MeshMaterial3d(water.add(mge_runtime::water::material(&look, None, false))),
+        Transform::from_xyz(0.5, 0.05, 4.5),
+    ));
     // a material of the engine with its own shader, drawn deferred as well
     let template = shaders.add(Shader::from_wesl(TEMPLATE_SHADER, "reflections/template.wesl"));
     commands.spawn((
@@ -62,6 +74,7 @@ fn setup(
     ));
     commands.spawn((
         Camera3d::default(),
+        mge_runtime::water::WantsDepthPrepass,
         Transform::from_xyz(0.0, 2.5, 9.0).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y),
     ));
     commands.spawn((

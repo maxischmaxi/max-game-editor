@@ -158,6 +158,8 @@ simulated ping without visible rubberbanding.
   - the materials of the engine have a deferred path: terrain, surface shader, custom shaders and node graphs fill the gbuffer with the same shader (`@if(PREPASS_PIPELINE)` → `deferred_output`), wind sways in it too
   - for the whole app, a material is prepared for one way of drawing; switching prepares all of them anew, cameras outside the options get the deferred pass so they still draw
   - not with msaa and not on webgl2, off by default; `examples/reflections.rs` shows it, `ssr` in the bench
+  - water is blended and stays forward: it goes into bevy's transmissive pass (a tiny `specular_transmission`, its blur stripped from the pipeline), takes the copy of the lit scene there and marches its own reflection ray through the depth; fresnel, calm water mirrors, rough scatters
+  - [ ] other blended materials (glass from models, decals, particles) do not mirror yet; glass would need the same march in a shader of its own
 - [x] occlusion culling: a third way to draw (`DrawCalls::Culled`, "Draw calls" in the graphics settings), meshes behind others are left out on the gpu; it brings indirect drawing and a depth prepass
   - not the default, measured it is slower where little hides little: the test map 290 fps direct, 251 indirect, 177 culled; the open stress world 129, 123, 86. A map of rooms or streets is where it can pay
   - not on the web

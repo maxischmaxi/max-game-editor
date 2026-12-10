@@ -42,7 +42,7 @@ use bevy::core_pipeline::prepass::{
 use bevy::light::ShadowFilteringMethod;
 use bevy::pbr::{
     DefaultOpaqueRendererMethod, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel,
-    ScreenSpaceReflections,
+    ScreenSpaceReflections, ScreenSpaceTransmission,
 };
 use bevy::prelude::*;
 use bevy::render::camera::{MipBias, TemporalJitter};
@@ -751,6 +751,10 @@ pub struct NoGraphicsSettings;
 pub struct GraphicsCamera;
 
 /// Prepasses the options put on a camera, only those are taken off again.
+/// The camera got its transmissive pass from the screen reflections.
+#[derive(Component)]
+struct OwnTransmission;
+
 #[derive(Component, Debug, Clone, Copy, PartialEq, Default)]
 struct GraphicsPrepasses {
     depth: bool,
@@ -1036,9 +1040,21 @@ fn cameras(
                     min_perceptual_roughness: 0.0..0.0,
                     ..default()
                 });
+                // water is not drawn deferred, it mirrors with the copy of the
+                // lit scene the transmissive pass makes
+                camera.queue_silenced(|mut camera: EntityWorldMut| {
+                    if !camera.contains::<ScreenSpaceTransmission>() {
+                        camera.insert((ScreenSpaceTransmission::default(), OwnTransmission));
+                    }
+                });
             }
             (false, true) => {
                 camera.try_remove::<ScreenSpaceReflections>();
+                camera.queue_silenced(|mut camera: EntityWorldMut| {
+                    if camera.contains::<OwnTransmission>() {
+                        camera.remove::<(ScreenSpaceTransmission, OwnTransmission)>();
+                    }
+                });
             }
             _ => {}
         }
@@ -1468,6 +1484,7 @@ mod tests {
         app.update();
         let world = app.world();
         assert!(world.get::<ScreenSpaceReflections>(camera).is_some());
+        assert!(world.get::<ScreenSpaceTransmission>(camera).is_some());
         assert!(world.get::<DeferredPrepass>(camera).is_some());
         // deferred materials are drawn by no camera without the pass
         assert!(world.get::<DeferredPrepass>(own).is_some());
@@ -1486,6 +1503,7 @@ mod tests {
         let world = app.world();
         for camera in [camera, own] {
             assert!(world.get::<ScreenSpaceReflections>(camera).is_none());
+            assert!(world.get::<ScreenSpaceTransmission>(camera).is_none());
             assert!(world.get::<DeferredPrepass>(camera).is_none());
             assert!(world.get::<DepthPrepass>(camera).is_none());
         }
