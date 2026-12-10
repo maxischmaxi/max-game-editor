@@ -64,8 +64,11 @@ Game:
 Accepted when the game starts from the play button with a filled generator
 list and buying, prestige and offline progress work.
 
-Not accepted yet: the play button was never clicked on a machine with a
-working graphics driver.
+Play in editor ran on a machine with a working graphics driver (2026-12-10,
+RTX 5070, Vulkan) with `examples/shooter_testbed`: `game build`, `game run`
+(the same request as the play button) started the game on the open map, a
+saved change was reloaded in the running game, `game stop` ended it. The
+incremental game itself was not played that way.
 
 ### m2 — game content and network foundation
 
