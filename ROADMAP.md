@@ -2,9 +2,10 @@
 
 The engine is close to complete for an incremental game: interface documents
 with data binding, big numbers, saves with offline progress, localization,
-audio, Steam, builds for Linux, Windows and the web. Shooters and open worlds
-still miss whole blocks: networking, world streaming, play in editor, code hot
-reload, global illumination beyond light volumes, shooter physics, AI beyond pathfinding.
+audio, Steam, builds for Linux, Windows, macOS and the web. The blocks a
+shooter and an open world need are there too: play in editor, hot patching,
+networking, world streaming, shooter physics, AI, light volumes. What is left
+is in the table below.
 
 Decisions:
 
@@ -20,23 +21,22 @@ streaming) and leaves plain breadth for later.
 
 ## Open points
 
-| #   | area           | gap                                                                                                                                             | milestone |
-| --- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
-| 1   | infra          | no example game in the repository                                                                                                               | m1, m4    |
-| 2   | workflow       | no play in editor; the game config lives per machine instead of in the project; templates create no game crate                                  | m1        |
-| 3   | workflow       | no code hot reload; components show up only after rebuild and schema dump; unknown field types silently fall back to the default               | m1        |
-| 4   | game           | data missing (generators table, languages, cues), no game design beyond the prototype                                                           | m1–m3     |
-| 5   | ui             | no text input, no tabs                                                                                                                          | m2        |
-| 6   | network        | everything: replication, prediction, dedicated server, lag compensation                                                                         | m2, m4    |
-| 7   | world          | a map loads as a whole (every terrain tile is a dependency), nothing unloads, no origin shifting, the editor knows one active map               | m3        |
-| 8   | shooter physics | no query api, hitboxes per bone, hitscan and ballistics, joints, ragdolls, vehicles                                                            | m4, m6    |
-| 9   | rendering      | no env maps, ibl or gi, no ssr, no volumetrics, occlusion culling off, no gpu texture compression in builds, cpu particles only, no wind, no grass | m5, m7    |
-| 10  | ai             | navmesh and a* only: no behavior trees, perception, avoidance, dynamic navmesh                                                                  | m6        |
-| 11  | audio          | four fixed buses, no reverb, no occlusion                                                                                                       | m6        |
-| 12  | editor         | box select, hide and lock, key bindings, prefab apply and revert, reimport with import settings, undo panel, profiler, project switch without restart | m1–m7     |
-| 13  | 2d             | no 2d camera (follow, pixel perfect), tilemap brush paints single tiles only, thin 2d physics                                                   | m7        |
-| 14  | content tools  | no material node graph, the inspector of engine components is written by hand                                                                   | m7        |
-| 15  | platforms      | Linux, Windows and the web only                                                                                                                 | m7        |
+As of 2026-12-10. The table of m0 listed whole blocks (no play in editor, no
+network, no streaming, no gi, ...); those are done, see the milestones. What is
+left, by how much a shooter or an open world misses it:
+
+| #   | area       | gap                                                                                                                         | where     |
+| --- | ---------- | --------------------------------------------------------------------------------------------------------------------------- | --------- |
+| 1   | rendering  | no ground cover that grows by itself on a terrain layer: grass has to be scattered by hand, kind by kind                    | m5        |
+| 2   | rendering  | fog is one box around the camera: no height falloff, no local fog volumes                                                   | m5        |
+| 3   | rendering  | gi beyond light volumes: what moves casts no light, no realtime gi, light leaks through thin walls; sky light without clouds and stars | m5 |
+| 4   | network    | no transport for the web (WebTransport decided, not before the web is wanted)                                               | m2        |
+| 5   | 2d         | 2d physics is thin: bodies and colliders only, no casts, joints or character controller in 2d                              | m7        |
+| 6   | animation  | retargeting between two different skeletons untried                                                                         | agents    |
+| 7   | platforms  | Linux, Windows, macOS and the web; no mobile, no consoles                                                                   | m7        |
+| 8   | game       | max-incremental: workers that walk, its own Steam app and builds (the game is paused)                                      | m2, m3    |
+| 9   | acceptance | tried only through scripts and tests, never by hand at a window: the shooter testbed with keys and mouse, box select drag, key bindings, a click on a beside map | m2–m4 |
+| 10  | performance| the first frame of a window (~70 ms) and a few 20–25 ms frames while a map spawns; wind not measured with the bench suite   | m3, m5    |
 
 ## Milestones
 
