@@ -152,7 +152,8 @@ pub fn call(
 ) -> Result<OpResult, Lost> {
     let hello = json!({"role": "call", "op": op, "args": args});
     let mut reader = open(instance, hello).map_err(Lost::Unreachable)?;
-    let _ = reader.get_ref().set_read_timeout(Some(timeout));
+    // zero would mean no limit to the socket, it waits at least a moment
+    let _ = (reader.get_ref()).set_read_timeout(Some(timeout.max(Duration::from_millis(1))));
     let answer = match line(&mut reader) {
         Ok(answer) => answer,
         // closing the connection tells the editor to stop

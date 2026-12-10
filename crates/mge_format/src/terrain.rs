@@ -248,6 +248,7 @@ impl TerrainTile {
 
     /// Whether the data fits a terrain with this many cells per tile edge.
     pub fn fits(&self, cells: u32) -> bool {
+        let cells = u64::from(cells);
         let samples = ((cells + 1) * (cells + 1)) as usize;
         let cell_bytes = ((cells * cells) as usize).div_ceil(8);
         self.heights.len() == samples

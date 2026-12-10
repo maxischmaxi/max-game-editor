@@ -130,7 +130,9 @@ pub fn rename_emitter(doc: &mut EffectDoc, index: usize, name: &str) -> bool {
     else {
         return false;
     };
-    if name.is_empty() || old == name {
+    // sub emitters name theirs, two of one name could not be told apart
+    let taken = doc.def.emitters.iter().any(|emitter| emitter.name == name);
+    if name.is_empty() || old == name || taken {
         return false;
     }
     doc.checkpoint(false);
@@ -283,6 +285,15 @@ mod tests {
             .iter()
             .map(|emitter| emitter.name.as_str())
             .collect()
+    }
+
+    #[test]
+    fn an_emitter_takes_no_name_another_has() {
+        let mut doc = doc();
+        let other = names(&doc)[1].to_owned();
+        assert!(!rename_emitter(&mut doc, 0, &other));
+        assert!(rename_emitter(&mut doc, 0, "d"));
+        assert_eq!(names(&doc)[..2], ["d", other.as_str()]);
     }
 
     #[test]

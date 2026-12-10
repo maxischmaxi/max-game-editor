@@ -16,6 +16,7 @@ pub fn ray_shape(origin: Vec3, dir: Vec3, shape: &BakedShape) -> Option<f32> {
     let ray = Ray::new(origin, dir);
     let cast = |shape: &dyn RayCast| shape.cast_local_ray(&ray, f32::MAX, true);
     match &shape.geometry {
+        geometry if !geometry.indices_fit() => None,
         BakedGeometry::Box { size } => cast(&Cuboid::new(*size * 0.5)),
         BakedGeometry::Sphere { radius } => cast(&Ball::new(*radius)),
         BakedGeometry::Capsule { radius, height } => {

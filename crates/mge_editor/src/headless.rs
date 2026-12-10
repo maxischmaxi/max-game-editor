@@ -128,7 +128,7 @@ impl Session {
         timeout: Option<Duration>,
     ) -> Result<OpResult, TimedOut> {
         let (answer, cancel) = self.sender.call(op, args);
-        let deadline = timeout.map(|timeout| Instant::now() + timeout);
+        let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
         let mut late = false;
         self.run_until(|| {
             if let Ok(result) = answer.try_recv() {

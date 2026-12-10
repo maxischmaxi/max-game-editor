@@ -446,8 +446,10 @@ fn output(ctx: &mut Ctx, args: Value) -> OpResult {
         return Err(no_commands());
     };
     let limit = args.limit.unwrap_or(LINES).min(LINES);
+    // numbers count every line of the command, also those dropped since
     let wanted: Vec<_> = (output.lines.iter().enumerate())
-        .skip(args.since)
+        .map(|(at, line)| (at + output.dropped, line))
+        .skip(args.since.saturating_sub(output.dropped))
         .filter(|(_, line)| args.errors != Some(true) || line.error)
         .collect();
     let skipped = wanted.len().saturating_sub(limit);
@@ -464,7 +466,7 @@ fn output(ctx: &mut Ctx, args: Value) -> OpResult {
         "running": output.running(),
         "lines": lines,
         "skipped": skipped,
-        "next": output.lines.len(),
+        "next": output.dropped + output.lines.len(),
     });
     let text = match text.is_empty() {
         true => "no lines".to_owned(),

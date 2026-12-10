@@ -221,6 +221,9 @@ fn put(editor: &mut Editor, kind: &str, name: &str, value: Value) -> Result<bool
                 return Err(missing(kind, name));
             }
             let path = AssetRef::new(name);
+            // one the game would refuse to load is not taken
+            let after: mge_format::AnimatorDef = of(value.clone(), kind)?;
+            after.check().map_err(OpError::invalid)?;
             stepped!(animators, path, path).settle();
         }
         "behavior" => {

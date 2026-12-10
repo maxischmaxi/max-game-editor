@@ -329,6 +329,19 @@ pub enum BakedGeometry {
 }
 
 impl BakedGeometry {
+    /// Whether every index points at a corner there is, a damaged file can
+    /// hold others and the physics would fail on them.
+    pub fn indices_fit(&self) -> bool {
+        let fit = |corners: &[Vec3], indices: &[[u32; 3]]| {
+            (indices.iter().flatten()).all(|index| (*index as usize) < corners.len())
+        };
+        match self {
+            Self::Hull { points, indices } => fit(points, indices),
+            Self::Trimesh { vertices, indices } => fit(vertices, indices),
+            _ => true,
+        }
+    }
+
     /// Whether it can go into a compound shape together with others.
     pub fn is_convex(&self) -> bool {
         !matches!(self, Self::Trimesh { .. } | Self::Voxels { .. })

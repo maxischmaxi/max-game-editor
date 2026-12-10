@@ -146,8 +146,14 @@ impl Editor {
             self.anim.machine.live = None;
         }
         if let Some(doc) = self.animator_doc_mut() {
+            // a change the game could not load, as machines nested too deep, is not made
+            let mut def = doc.def.clone();
+            change(&mut def);
+            if def.check().is_err() && doc.def.check().is_ok() {
+                return;
+            }
             doc.checkpoint(coalesce);
-            change(&mut doc.def);
+            doc.def = def;
             doc.settle();
         }
     }

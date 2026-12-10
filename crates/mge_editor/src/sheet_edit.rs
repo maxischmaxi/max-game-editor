@@ -174,15 +174,22 @@ pub fn grid_cells(image: UVec2, grid: GridDef) -> Vec<[u32; 4]> {
     if grid.cell.x == 0 || grid.cell.y == 0 {
         return cells;
     }
-    let step = grid.cell + grid.padding;
+    // any number can be typed, a sum past u32 ends the grid
+    let fits = |at: u32, cell: u32, size: u32| at.checked_add(cell).is_some_and(|end| end <= size);
     let mut y = grid.offset.y;
-    while y + grid.cell.y <= image.y {
+    while fits(y, grid.cell.y, image.y) {
         let mut x = grid.offset.x;
-        while x + grid.cell.x <= image.x {
+        while fits(x, grid.cell.x, image.x) {
             cells.push([x, y, grid.cell.x, grid.cell.y]);
-            x += step.x;
+            let Some(next) = x.checked_add(grid.cell.x).and_then(|x| x.checked_add(grid.padding.x)) else {
+                break;
+            };
+            x = next;
         }
-        y += step.y;
+        let Some(next) = y.checked_add(grid.cell.y).and_then(|y| y.checked_add(grid.padding.y)) else {
+            break;
+        };
+        y = next;
     }
     cells
 }
@@ -415,6 +422,23 @@ mod tests {
         let cells = grid_cells(def.image_size, grid(16));
         reslice(&mut def, &cells, grid(16));
         def
+    }
+
+    #[test]
+    fn a_grid_of_huge_numbers_ends_instead_of_overflowing() {
+        let image = UVec2::new(64, 32);
+        let far = GridDef {
+            cell: UVec2::splat(16),
+            offset: UVec2::new(u32::MAX, 0),
+            ..Default::default()
+        };
+        assert!(grid_cells(image, far).is_empty());
+        let wide = GridDef {
+            cell: UVec2::splat(16),
+            padding: UVec2::splat(u32::MAX),
+            ..Default::default()
+        };
+        assert_eq!(grid_cells(image, wide), vec![[0, 0, 16, 16]]);
     }
 
     #[test]

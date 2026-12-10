@@ -82,7 +82,19 @@ impl GpuRun {
             self.births.push_back((time + longest, born));
             self.alive += born;
         }
-        self.alive = self.alive.min(limit);
+        // the ring overwrote the oldest, they no longer die with their births
+        let mut over = self.alive.saturating_sub(limit);
+        while over > 0
+            && let Some((_, count)) = self.births.front_mut()
+        {
+            let gone = over.min(*count);
+            *count -= gone;
+            over -= gone;
+            self.alive -= gone;
+            if *count == 0 {
+                self.births.pop_front();
+            }
+        }
     }
 }
 
@@ -447,7 +459,7 @@ mod tests {
         assert_eq!(run.alive(), 100, "never more than the limit");
         assert_eq!(run.head, 20);
         run_step(&mut run, &def, 0, 1.15);
-        assert_eq!(run.alive(), 40);
+        assert_eq!(run.alive(), 60, "the overwritten died with the first births");
         run_step(&mut run, &def, 0, 1.25);
         assert_eq!(run.alive(), 0);
     }

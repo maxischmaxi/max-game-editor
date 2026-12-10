@@ -793,9 +793,12 @@ impl Snapshot {
             let Ok(text) = fs::read_to_string(self.root.join(file)) else {
                 continue;
             };
-            let dir = Path::new(file).parent().unwrap_or(Path::new(""));
+            let dir = file.rsplit_once('/').map_or("", |(dir, _)| dir);
             for uri in gltf_uris(&text) {
-                files.insert(dir.join(uri).to_string_lossy().replace('\\', "/"));
+                // one that leaves the project is reported missing as it is
+                let path = (project::beside(dir, &uri))
+                    .unwrap_or_else(|| format!("{dir}/{uri}"));
+                files.insert(path);
             }
         }
         progress.add(files.len());

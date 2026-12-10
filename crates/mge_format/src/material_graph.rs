@@ -381,8 +381,15 @@ impl GraphMaterialDef {
     }
 
     /// The link that comes into this input.
+    /// The link into an input, a damaged one whose start is missing counts
+    /// as none.
     pub fn link_into(&self, node: u32, input: u8) -> Option<&MaterialLink> {
-        (self.links.iter()).find(|link| link.to == node && link.input == input)
+        (self.links.iter())
+            .find(|link| link.to == node && link.input == input)
+            .filter(|link| {
+                (self.nodes.get(link.from as usize))
+                    .is_some_and(|from| usize::from(link.output) < from.kind.info().outputs.len())
+            })
     }
 
     /// Links `from` into `to`, the link that came into that input before is
@@ -637,11 +644,7 @@ impl GraphMaterialDef {
         state[node as usize] = 1;
         let inputs = self.nodes[node as usize].kind.info().inputs.len();
         for input in 0..inputs {
-            if let Some(link) = self.link_into(node, input as u8)
-                && (link.from as usize) < self.nodes.len()
-                && usize::from(link.output)
-                    < self.nodes[link.from as usize].kind.info().outputs.len()
-            {
+            if let Some(link) = self.link_into(node, input as u8) {
                 self.visit(link.from, state, order)?;
             }
         }
@@ -731,6 +734,23 @@ mod tests {
         let compiled = graph.compile().unwrap();
         assert!(compiled.params.is_empty(), "the parameter feeds nothing now");
         assert!(compiled.source.contains("vec4<f32>(2.0)"));
+    }
+
+    #[test]
+    fn a_link_from_a_missing_node_counts_as_none() {
+        let mut graph = tinted();
+        graph.links.retain(|link| link.to != 3);
+        for (from, output) in [(99, 0), (2, 9)] {
+            graph.links.push(MaterialLink {
+                from,
+                output,
+                to: 3,
+                input: 0,
+            });
+        }
+        let compiled = graph.compile().unwrap();
+        assert!(!compiled.source.contains("n99_0"));
+        assert!(!compiled.source.contains("n2_9"));
     }
 
     #[test]

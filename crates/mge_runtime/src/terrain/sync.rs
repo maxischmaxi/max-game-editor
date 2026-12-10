@@ -2170,10 +2170,17 @@ impl Terrain<'_, '_> {
         self.terrains
             .iter()
             .filter_map(|(terrain, transform)| {
-                let offset = transform.translation();
-                let (height, normal) =
-                    self.sample(terrain, Vec2::new(x - offset.x, z - offset.z))?;
-                Some((height + offset.y, normal))
+                // turned and scaled with its root as it is drawn, exact while
+                // the root only turns about the vertical
+                let affine = transform.affine();
+                let local = affine
+                    .inverse()
+                    .transform_point3(Vec3::new(x, transform.translation().y, z));
+                let (height, normal) = self.sample(terrain, Vec2::new(local.x, local.z))?;
+                let world = affine.transform_point3(Vec3::new(local.x, height, local.z));
+                let normal = (affine.matrix3.inverse().transpose() * Vec3A::from(normal))
+                    .normalize_or(Vec3A::Y);
+                Some((world.y, normal.into()))
             })
             .max_by(|a, b| a.0.total_cmp(&b.0))
     }

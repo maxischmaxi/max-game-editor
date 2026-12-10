@@ -408,6 +408,10 @@ fn baked_pieces(def: &ColliderAssetDef) -> Pieces {
         });
         let pose = transform_of(&shape.pose).with_scale(Vec3::ONE);
         let collider = match &shape.geometry {
+            geometry if !geometry.indices_fit() => {
+                warn!("a shape of a collider file points at corners it does not have");
+                None
+            }
             BakedGeometry::Box { size } => Some(Collider::cuboid(size.x, size.y, size.z)),
             BakedGeometry::Sphere { radius } => Some(Collider::sphere(*radius)),
             BakedGeometry::Capsule { radius, height } => Some(capsule(*radius, *height)),

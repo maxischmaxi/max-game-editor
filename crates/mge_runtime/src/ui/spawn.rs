@@ -124,7 +124,15 @@ impl AssetLoader for MgeUiLoader {
         _settings: &(),
         ctx: &mut LoadContext<'_>,
     ) -> Result<MgeUi, MgeLoadError> {
-        let def: UiDef = read_document(reader).await?;
+        let mut def: UiDef = read_document(reader).await?;
+        // a node id that comes twice makes a node its own child, the first
+        // node with it stays
+        let mut ids = bevy::platform::collections::HashSet::new();
+        let before = def.nodes.len();
+        def.nodes.retain(|node| ids.insert(node.id));
+        if def.nodes.len() < before {
+            warn!("{}: node ids that come twice, only the first is shown", ctx.path());
+        }
         let root = world_root(ctx.path());
         let own = ctx.path().clone_owned();
         let UiFiles {

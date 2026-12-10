@@ -1432,7 +1432,7 @@ impl Project {
                         report(start + share * at as f32 / total, &label);
                     }
                     let data = TerrainTile::decode(&fs::read(root.join(tile.path.as_str()))?)?;
-                    if data.fits(terrain.cells) {
+                    if data.fits(terrain.cells.max(1)) {
                         doc.field.load(tile.coord, data);
                     }
                 }
@@ -2624,7 +2624,7 @@ impl Project {
             let home = gltf.rsplit_once('/').map_or("", |(home, _)| home);
             if gltf_uris(&text)
                 .iter()
-                .any(|uri| format!("{home}/{uri}") == file)
+                .any(|uri| beside(home, uri).as_deref() == Some(file))
             {
                 return Err(format!("{gltf} loads it by this name").into());
             }
@@ -3553,6 +3553,46 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 /// External files a text gltf refers to.
+/// A uri with every `%XX` turned back into its byte, as exporters write
+/// spaces and letters beyond ascii.
+fn percent_decoded(uri: &str) -> String {
+    let bytes = uri.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = (bytes[at] == b'%')
+            .then(|| uri.get(at + 1..at + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match hex {
+            Some(byte) => {
+                out.push(byte);
+                at += 3;
+            }
+            None => {
+                out.push(bytes[at]);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| uri.to_owned())
+}
+
+/// `folder/uri` with `.` and `..` gone, none when it leaves the project.
+pub(crate) fn beside(folder: &str, uri: &str) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in folder.split('/').chain(uri.split(['/', '\\'])) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
 pub(crate) fn gltf_uris(text: &str) -> Vec<String> {
     let mut uris = Vec::new();
     let mut rest = text;
@@ -3568,7 +3608,7 @@ pub(crate) fn gltf_uris(text: &str) -> Vec<String> {
         if let Some(end) = value.find('"') {
             let uri = &value[..end];
             if !uri.starts_with("data:") {
-                uris.push(uri.replace("%20", " "));
+                uris.push(percent_decoded(uri));
             }
         }
     }

@@ -237,7 +237,12 @@ pub(crate) fn lists(
         };
         let mut old: HashMap<String, Entity> = list.entries.drain(..).collect();
         let mut entries = Vec::with_capacity(items.len());
+        // an id that comes twice is shown once
+        let mut shown = bevy::platform::collections::HashSet::new();
         for item in items {
+            if !shown.insert(item.id.as_str()) {
+                continue;
+            }
             let node = old.remove(&item.id).or_else(|| {
                 let mut inherit = list.inherit.clone();
                 inherit.item = Some(UiInItem {

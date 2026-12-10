@@ -101,7 +101,7 @@ pub fn graph(ui: &mut egui::Ui, editor: &mut Editor) {
                 Some(Picked::Transition(index)) if index < level.transitions.len() => {
                     transition_props(ui, editor, index, level, &def);
                 }
-                _ if path.is_empty() => layer_props(ui, editor, layer),
+                _ if path.is_empty() => layer_props(ui, editor, layer, &def),
                 _ => machine_props(ui, editor, &path, level),
             }
         });
@@ -916,7 +916,9 @@ fn state_props(
         }
     }
 
-    if state != level.states[index] && !state.name.is_empty() {
+    // states are found by name, two of one name could not both be reached
+    let taken = (level.states.iter().enumerate()).any(|(at, other)| at != index && other.name == state.name);
+    if state != level.states[index] && !state.name.is_empty() && !taken {
         editor.edit_level(true, |level| level.states[index] = state);
     }
     if open {
@@ -1141,7 +1143,7 @@ fn test(ui: &mut egui::Ui, test: &mut ConditionTest, kind: Option<ParamKind>) {
     }
 }
 
-fn layer_props(ui: &mut egui::Ui, editor: &mut Editor, original: &LayerDef) {
+fn layer_props(ui: &mut egui::Ui, editor: &mut Editor, original: &LayerDef, def: &AnimatorDef) {
     theme::section(ui, "Layer");
     let index = editor.anim.machine.layer;
     let mut layer = original.clone();
@@ -1201,7 +1203,8 @@ fn layer_props(ui: &mut egui::Ui, editor: &mut Editor, original: &LayerDef) {
             return;
         }
     }
-    if layer != *original && !layer.name.is_empty() {
+    let taken = (def.layers.iter().enumerate()).any(|(at, other)| at != index && other.name == layer.name);
+    if layer != *original && !layer.name.is_empty() && !taken {
         editor.edit_layer(true, |target| *target = layer);
     }
 }

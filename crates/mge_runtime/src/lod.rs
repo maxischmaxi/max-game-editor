@@ -770,6 +770,7 @@ fn queue_changed(
 pub(crate) fn refresh(
     mut lod_events: MessageReader<AssetEvent<MgeLod>>,
     mut mesh_events: MessageReader<AssetEvent<MgeLodMeshes>>,
+    mut source_events: MessageReader<AssetEvent<Mesh>>,
     lods: Res<Assets<MgeLod>>,
     lod_meshes: Res<Assets<MgeLodMeshes>>,
     roots: Query<(Entity, &ModelLod)>,
@@ -783,13 +784,32 @@ pub(crate) fn refresh(
             _ => None,
         })
         .collect();
-    let changed_meshes: HashSet<AssetId<MgeLodMeshes>> = mesh_events
+    let mut changed_meshes: HashSet<AssetId<MgeLodMeshes>> = HashSet::new();
+    let mut gone_meshes: HashSet<AssetId<MgeLodMeshes>> = HashSet::new();
+    for event in mesh_events.read() {
+        match event {
+            AssetEvent::Added { id } | AssetEvent::Modified { id } => {
+                changed_meshes.insert(*id);
+            }
+            AssetEvent::Removed { id } | AssetEvent::Unused { id } => {
+                gone_meshes.insert(*id);
+            }
+            _ => {}
+        }
+    }
+    // what was made for meshes nobody draws anymore is let go
+    let gone_sources: HashSet<AssetId<Mesh>> = source_events
         .read()
         .filter_map(|event| match event {
-            AssetEvent::Added { id } | AssetEvent::Modified { id } => Some(*id),
+            AssetEvent::Removed { id } | AssetEvent::Unused { id } => Some(*id),
             _ => None,
         })
         .collect();
+    if !gone_meshes.is_empty() || !gone_sources.is_empty() {
+        cache.0.retain(|(meshes, _, source), _| {
+            !gone_meshes.contains(meshes) && !gone_sources.contains(source)
+        });
+    }
     if !changed_meshes.is_empty() {
         changed.extend(lods.iter().filter_map(|(id, lod)| {
             let meshes = lod.meshes.as_ref()?;

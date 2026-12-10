@@ -737,6 +737,9 @@ pub struct Output {
     /// The command.
     pub title: String,
     pub lines: VecDeque<Line>,
+    /// Lines dropped from the front since the command started, the number of
+    /// the first kept line.
+    pub dropped: usize,
     running: Option<Running>,
     /// The label of the command that just ended and whether it worked, until somebody takes it.
     pub done: Option<(String, bool)>,
@@ -774,6 +777,7 @@ impl Output {
     pub fn push(&mut self, line: Line) {
         if self.lines.len() >= Self::CAP {
             self.lines.pop_front();
+            self.dropped += 1;
         }
         self.lines.push_back(line);
     }
@@ -823,6 +827,7 @@ impl Output {
         }
         self.title = command.to_owned();
         self.lines.clear();
+        self.dropped = 0;
         self.last = None;
         let (sender, lines) = channel();
         let (folder, command) = (folder.to_owned(), command.to_owned());

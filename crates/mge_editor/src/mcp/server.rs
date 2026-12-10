@@ -81,8 +81,15 @@ impl Drop for Running {
 fn bind(port: u16) -> std::io::Result<TcpListener> {
     let listener = match port {
         0 => TcpListener::bind((Ipv4Addr::LOCALHOST, 0)),
-        port => TcpListener::bind((Ipv4Addr::LOCALHOST, port))
-            .or_else(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0))),
+        // a server that was just stopped lets go of the port a moment later
+        port => (0..20)
+            .find_map(|attempt| {
+                if attempt > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()
+            })
+            .map_or_else(|| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)), Ok),
     }?;
     listener.set_nonblocking(true)?;
     Ok(listener)

@@ -634,6 +634,7 @@ impl Plugin for MgePlugin {
                     UPLOAD_BYTES_PER_FRAME,
                 ));
             mipmaps::plugin(app);
+            app.add_systems(Last, shader_material::forget_shaders);
         } else {
             app.init_asset::<MgeShaderMaterial>();
         }

@@ -78,18 +78,45 @@ impl SaveEntitiesExt for App {
             let root = ready.entity;
             commands.queue(move |world: &mut World| restore::<C>(world, Some(root)));
         });
+        // a map that is left keeps what its entities had for the next save
+        // and for when it is spawned again
+        self.add_observer(
+            |gone: On<Remove<MapInfo>>,
+             roots: Query<(&MgeIndex, Option<&MapByName>, Option<&MapRoot>)>,
+             components: Query<&C>,
+             mut stored: ResMut<Stored<C>>| {
+                let Ok((index, by_name, root)) = roots.get(gone.entity) else {
+                    return;
+                };
+                let map = map_name(by_name, root);
+                for (id, entity) in &index.0 {
+                    let Ok(component) = components.get(*entity) else {
+                        continue;
+                    };
+                    match serde_json::to_value(component) {
+                        Ok(value) => {
+                            let saved = stored.maps.entry(map.clone()).or_default();
+                            saved.insert(id.0.to_string(), value);
+                        }
+                        Err(error) => warn!("the state of entity {} in {map} is not saved: {error}", id.0),
+                    }
+                }
+            },
+        );
         self
     }
 }
 
 /// The name a map is saved under.
 fn name_of(world: &World, root: Entity) -> String {
-    if let Some(name) = world.get::<MapByName>(root) {
+    map_name(world.get::<MapByName>(root), world.get::<MapRoot>(root))
+}
+
+fn map_name(by_name: Option<&MapByName>, root: Option<&MapRoot>) -> String {
+    if let Some(name) = by_name {
         return name.0.clone();
     }
-    (world.get::<MapRoot>(root))
-        .and_then(|map| map.0.path())
-        .map_or_else(|| "map".to_owned(), |path| path.to_string())
+    (root.and_then(|map| map.0.path())).map_or_else(|| "map".to_owned(), |path| path.to_string())
 }
 
 /// The spawned maps with the entities they know.

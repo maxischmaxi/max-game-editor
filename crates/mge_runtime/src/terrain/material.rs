@@ -103,6 +103,8 @@ pub struct TerrainLook {
     packed: Option<Vec<f32>>,
     /// Layers whose metallic was zero when the arrays were built.
     inert: Vec<bool>,
+    /// The numbers of the layers before the packed metallic is put in.
+    raw: Option<TerrainParams>,
     stale: bool,
 }
 
@@ -586,6 +588,7 @@ fn sync_look(
                 .any(|handle| loading(handle.id()));
             if !waiting {
                 look.stale = false;
+                look.raw = Some(params.clone());
                 let ids: Vec<LayerImages> = handles
                     .iter()
                     .map(|layer| layer.clone().map(|handle| handle.map(|handle| handle.id())))
@@ -686,7 +689,7 @@ fn sync_look(
                     TextureFormat::Rgba8Unorm,
                 ))
             });
-            let before = std::mem::replace(&mut look.packed, packed);
+            look.packed = packed;
             if let Some(mut material) = look
                 .material
                 .as_ref()
@@ -695,16 +698,9 @@ fn sync_look(
                 material.extension.color = Some(color);
                 material.extension.normal = Some(normal);
                 material.extension.surface = surface;
-                // the numbers go with the arrays they were made for
-                let mut params = material.extension.params.clone();
-                if let Some(metallic) = &before {
-                    for (surface, metallic) in params.surface.iter_mut().zip(metallic) {
-                        if *metallic > 0.0 {
-                            surface.y /= metallic;
-                        }
-                    }
-                    params.flags.w = 0.0;
-                }
+                // the numbers go with the arrays they were made for, from the
+                // raw ones: a packed metallic of 0 could not be divided out
+                let params = (look.raw.clone()).unwrap_or_else(|| material.extension.params.clone());
                 material.extension.params = with_packed(params, look.packed.as_ref());
             }
         }

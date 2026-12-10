@@ -182,6 +182,10 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                 {
                     let last = doc.def.emitters.len() - 1;
                     editor.vfx.hidden.clear();
+                    // the one shown stays shown when one above it goes
+                    if index < editor.vfx.emitter {
+                        editor.vfx.emitter -= 1;
+                    }
                     editor.vfx.emitter = editor.vfx.emitter.min(last);
                 }
             }

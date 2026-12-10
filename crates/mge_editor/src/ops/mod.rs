@@ -398,6 +398,14 @@ pub fn pump(world: &mut World) {
                 let Ok(request) = inner.receiver.try_recv() else {
                     return;
                 };
+                // given up on while it waited, it must not happen after all
+                if request.cancel.load(Ordering::Relaxed) {
+                    (request.answer)(Err(OpError {
+                        code: OpError::CANCELLED,
+                        message: format!("{} was cancelled", request.op),
+                    }));
+                    continue;
+                }
                 match start(&mut ctx, &request.op, request.args) {
                     Outcome::Done(result) => (request.answer)(result),
                     Outcome::Pending(poll) => {

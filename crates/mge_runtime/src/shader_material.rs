@@ -27,6 +27,20 @@ pub const TEMPLATE_SHADER: &str = include_str!("template.wesl");
 // the render world only gets the key, this maps it back to the shader
 static SHADERS: LazyLock<RwLock<HashMap<AssetId<Shader>, Handle<Shader>>>> = LazyLock::new(default);
 
+/// Lets go of the shaders only [`SHADERS`] still holds, once a material is
+/// gone.
+pub(crate) fn forget_shaders(mut events: MessageReader<AssetEvent<MgeShaderMaterial>>) {
+    let gone = (events.read()).any(|event| {
+        matches!(event, AssetEvent::Removed { .. } | AssetEvent::Unused { .. })
+    });
+    if gone && let Ok(mut shaders) = SHADERS.write() {
+        shaders.retain(|_, shader| match shader {
+            Handle::Strong(strong) => std::sync::Arc::strong_count(strong) > 1,
+            _ => true,
+        });
+    }
+}
+
 #[derive(ShaderType, Clone, Debug, Default)]
 pub struct ShaderParams {
     pub values: [Vec4; MAX_SHADER_PARAMS],
