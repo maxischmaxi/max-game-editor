@@ -955,6 +955,12 @@ struct Stroke {
 
 fn terrain_edit(ctx: &mut Ctx, args: Value) -> OpResult {
     let args: Stroke = parse(args)?;
+    // a number past f32 arrives as infinity, it would end up in the heights
+    let numbers = [args.radius, args.strength, args.hardness, args.seconds, args.height, args.scale, args.talus];
+    let points = args.points.iter().flatten().copied();
+    if !numbers.into_iter().flatten().chain(points).all(f32::is_finite) {
+        return Err(OpError::invalid("the numbers of a stroke are finite"));
+    }
     let editor = &mut *ctx.editor;
     let (doc, terrain) = with_terrain(editor, args.doc.as_deref())?;
     let default = Brush::default();

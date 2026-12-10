@@ -429,8 +429,10 @@ impl Editor {
                 Err("it is being edited, go back to the map first".into())
             }
             Doomed::Prefab(index) => {
+                let before = self.project.prefabs.len();
                 let result = self.project.remove_prefab(*index);
-                if result.is_ok()
+                // a file that could not be removed still took the prefab out
+                if self.project.prefabs.len() < before
                     && let Some(active) = &mut self.active_prefab
                     && *active > *index
                 {
@@ -551,12 +553,14 @@ impl Editor {
             .collect();
         let mut copies = self.clipboard.clone();
         let mut root = None;
+        let mut given = HashSet::new();
         for copy in &mut copies {
             copy.id = ids[&copy.id];
             match copy.parent {
                 Some(parent) => copy.parent = ids.get(&parent).copied(),
                 None => {
-                    copy.name = self.unique_name(&copy.name);
+                    copy.name = self.unique_name_besides(&copy.name, &given);
+                    given.insert(copy.name.clone());
                     root = Some(copy.id);
                 }
             }
@@ -983,17 +987,20 @@ impl Editor {
     /// Deletes the open map and shows the one before it.
     pub fn delete_map(&mut self) {
         let name = self.project.maps[self.active_map].name.clone();
-        match self.project.remove_map(self.active_map) {
-            Ok(()) => {
-                self.active_map = self.active_map.saturating_sub(1);
-                // the places of the maps behind it moved
-                self.shown_maps.clear();
-                self.selection = None;
-                self.sync = Sync::Rebuild;
-                self.status = format!("deleted map {name}");
-            }
-            Err(error) => self.status = format!("could not delete the map: {error}"),
+        let before = self.project.maps.len();
+        let result = self.project.remove_map(self.active_map);
+        // a file that could not be removed still took the map out
+        if self.project.maps.len() < before {
+            self.active_map = self.active_map.saturating_sub(1);
+            // the places of the maps behind it moved
+            self.shown_maps.clear();
+            self.selection = None;
+            self.sync = Sync::Rebuild;
         }
+        self.status = match result {
+            Ok(()) => format!("deleted map {name}"),
+            Err(error) => format!("could not delete the map: {error}"),
+        };
     }
 
     /// Edits a prefab instead of the map.
@@ -2169,13 +2176,15 @@ impl Editor {
             .zip(first..)
             .map(|(entity, id)| (entity.id, EntityId(id)))
             .collect();
+        let mut given = HashSet::new();
         let copies: Vec<EntityDef> = sources
             .iter()
             .map(|source| {
                 let mut copy = (*source).clone();
                 copy.id = new[&source.id];
                 if tops.contains(&source.id) {
-                    copy.name = self.unique_name(&source.name);
+                    copy.name = self.unique_name_besides(&source.name, &given);
+                    given.insert(copy.name.clone());
                 } else {
                     copy.parent = source.parent.map(|parent| new[&parent]);
                 }
@@ -2377,12 +2386,15 @@ impl Editor {
     }
 
     pub(crate) fn unique_name(&self, base: &str) -> String {
-        let taken: HashSet<&str> = self
-            .map()
-            .def
-            .entities
-            .iter()
+        self.unique_name_besides(base, &HashSet::new())
+    }
+
+    /// A free name that is none of `given` either: names handed out to
+    /// copies that are not in the map yet.
+    pub(crate) fn unique_name_besides(&self, base: &str, given: &HashSet<String>) -> String {
+        let taken: HashSet<&str> = (self.map().def.entities.iter())
             .map(|e| e.name.as_str())
+            .chain(given.iter().map(String::as_str))
             .collect();
         if !taken.contains(base) {
             return base.to_owned();

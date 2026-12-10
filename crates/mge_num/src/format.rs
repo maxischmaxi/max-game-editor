@@ -149,7 +149,8 @@ impl Big {
 /// behind it down to `decimals`.
 fn place(digits: &str, lead: i64, decimals: usize, trim: bool) -> String {
     let (whole, mut rest) = if lead <= 0 {
-        let zeros = "0".repeat(lead.unsigned_abs() as usize);
+        // only `decimals` of them are kept, a tiny number has endless ones
+        let zeros = "0".repeat(lead.unsigned_abs().min(decimals as u64 + 1) as usize);
         ("0".to_owned(), format!("{zeros}{digits}"))
     } else if lead as usize >= digits.len() {
         let zeros = "0".repeat(lead as usize - digits.len());
@@ -262,6 +263,12 @@ mod tests {
 
     fn short(value: f64) -> String {
         Big::from(value).short()
+    }
+
+    #[test]
+    fn a_tiny_number_is_zero_without_a_mountain_of_zeros() {
+        assert_eq!(Big::new(1.0, i64::MIN / 2).short(), "0");
+        assert_eq!(Big::from(0.5).pow(1e15).short(), "0");
     }
 
     #[test]

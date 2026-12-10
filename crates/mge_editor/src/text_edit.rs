@@ -432,18 +432,17 @@ pub fn import_csv(def: &mut TextDef, rows: &[Vec<String>]) -> Result<Imported, S
         if !valid_key(key) {
             return Err(format!("line {}: \"{key}\" is no key", line + 1));
         }
-        let at = match def.entries.iter().position(|entry| entry.key == key) {
-            Some(at) => at,
+        let (at, fresh) = match def.entries.iter().position(|entry| entry.key == key) {
+            Some(at) => (at, false),
             None => {
                 def.entries.push(TextEntry {
                     key: key.to_owned(),
                     ..Default::default()
                 });
                 done.added += 1;
-                def.entries.len() - 1
+                (def.entries.len() - 1, true)
             }
         };
-        let fresh = at + done.added == def.entries.len() && done.added > 0;
         let entry = &mut def.entries[at];
         let before = entry.clone();
         if let Some(note) = row.get(1).filter(|note| !note.is_empty()) {
@@ -658,13 +657,13 @@ mod tests {
                 entry("same", &[("en", "Same")]),
             ],
         };
-        let csv = "key,note,de,ja\nchange,,neu,\nsame,,,\nfresh,a note,frisch,新しい\n";
+        let csv = "key,note,de,ja\nchange,,neu,\nsame,,,\nfresh,a note,frisch,新しい\nnew,,neu,\nempty,,,\n";
         let rows = read_csv(csv).unwrap();
         assert_eq!(csv_languages(&rows).unwrap(), ["de", "ja"]);
         let done = import_csv(&mut def, &rows).unwrap();
-        assert_eq!((done.updated, done.added, done.unchanged), (1, 1, 1));
-        assert_eq!(done.told(), "updated 1, added 1, unchanged 1");
-        assert_eq!(def.entries.len(), 4);
+        assert_eq!((done.updated, done.added, done.unchanged), (1, 3, 1));
+        assert_eq!(done.told(), "updated 1, added 3, unchanged 1");
+        assert_eq!(def.entries.len(), 6);
         assert_eq!(def.entries[0].text("de"), Some("Behalten"));
         assert_eq!(def.entries[1].text("de"), Some("neu"));
         assert_eq!(

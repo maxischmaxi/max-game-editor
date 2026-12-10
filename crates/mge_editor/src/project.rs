@@ -1700,6 +1700,8 @@ impl Project {
         let map = self.maps.remove(index);
         self.touch();
         self.world.maps.remove(index);
+        // written below, a file that cannot be removed leaves it for the save
+        self.world_dirty = true;
         if self.world.default_map.as_deref() == Some(map.name.as_str()) {
             self.world.default_map = self.maps.first().map(|map| map.name.clone());
         }
@@ -2267,6 +2269,7 @@ impl Project {
                 entry.path = new.clone();
             }
         }
+        write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
         self.texts[index].name = name.to_owned();
         self.texts[index].path = new;
         self.touch();
@@ -2820,7 +2823,10 @@ impl Project {
     }
 
     /// Deletes the file of a removed document and updates the manifest.
+    /// The document is gone from memory already: if this fails, the world
+    /// is written with the next save.
     fn remove_file(&mut self, path: &AssetRef) -> Result<()> {
+        self.world_dirty = true;
         let file = self.root.join(path.as_str());
         if file.exists() {
             fs::remove_file(file)?;

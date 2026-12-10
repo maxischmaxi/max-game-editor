@@ -191,19 +191,34 @@ pub fn advance(anim: &SpriteAnimDef, state: &mut PlayState, dt: f32) -> Stepped 
         return stepped;
     }
     let last = order.len() - 1;
-    state.step = state.step.min(last);
-    if !state.started {
-        state.started = true;
-        stepped.entered.push(order[state.step] as u32);
-    }
-    if state.done {
-        return stepped;
-    }
     let seconds: Vec<f32> = order
         .iter()
         .map(|place| anim.frame_seconds(*place))
         .collect();
     let total: f32 = seconds.iter().sum();
+    let step_at = |time: f32| {
+        let mut end = 0.0;
+        seconds
+            .iter()
+            .position(|length| {
+                end += length;
+                time < end
+            })
+            .unwrap_or(last)
+    };
+    state.step = state.step.min(last);
+    if !state.started {
+        state.started = true;
+        // a random start begins somewhere in the run, the frames before it
+        // were never shown
+        if state.time > 0.0 && state.time < total {
+            state.step = step_at(state.time);
+        }
+        stepped.entered.push(order[state.step] as u32);
+    }
+    if state.done {
+        return stepped;
+    }
     let before = state.step;
     state.time += dt.max(0.0);
     let wrapped = state.time >= total;
@@ -220,12 +235,7 @@ pub fn advance(anim: &SpriteAnimDef, state: &mut PlayState, dt: f32) -> Stepped 
     if wrapped {
         state.time %= total;
     }
-    let mut end = 0.0;
-    let step = seconds.iter().position(|length| {
-        end += length;
-        state.time < end
-    });
-    state.step = step.unwrap_or(last);
+    state.step = step_at(state.time);
     if wrapped {
         // however long the step was, one run of frames at most
         let again = state.step.min(before);
@@ -499,6 +509,22 @@ mod tests {
             mode,
             ..default()
         }
+    }
+
+    #[test]
+    fn a_random_start_enters_only_the_frame_it_starts_on() {
+        let anim = SpriteAnimDef {
+            frames: vec![0, 1, 2, 3],
+            fps: 10.0,
+            ..default()
+        };
+        let mut state = PlayState {
+            time: 0.25,
+            ..default()
+        };
+        let stepped = advance(&anim, &mut state, 0.0);
+        assert_eq!(stepped.entered, [2]);
+        assert_eq!(state.step, 2);
     }
 
     #[test]

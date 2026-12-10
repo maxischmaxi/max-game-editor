@@ -2,7 +2,7 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::Image;
-use bevy::platform::collections::HashMap;
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureViewDescriptor, TextureViewDimension,
@@ -65,7 +65,17 @@ fn sync_tilemaps(
     mut image_events: MessageReader<AssetEvent<Image>>,
     mut layers: Query<(Entity, Ref<MgeTilemapLayer>, Option<&mut TilemapChunks>)>,
     mut tile_data: Query<&mut TilemapChunkTileData>,
+    mut removed: RemovedComponents<MgeTilemapLayer>,
 ) {
+    // a tileset no layer cuts this way anymore keeps a whole copy alive
+    let gone = removed.read().count() > 0;
+    if gone || layers.iter().any(|(_, layer, _)| layer.is_changed()) {
+        let used: HashSet<_> = (layers.iter())
+            .map(|(_, layer, _)| (layer.tileset.id(), layer.def.tile_size))
+            .collect();
+        arrays.0.retain(|key, _| used.contains(key));
+    }
+
     let mut reloaded: Vec<AssetId<Image>> = Vec::new();
     // images that just arrived, layers that waited for them try again
     let mut arrived: Vec<AssetId<Image>> = Vec::new();

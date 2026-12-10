@@ -85,8 +85,10 @@ impl CycleDef {
     /// sunset. Negative before sunrise, so a whole day adds exactly one turn.
     pub fn turns(&self, hour: f32) -> f32 {
         let hour = hour.rem_euclid(24.0);
-        let rise = self.sunrise.clamp(0.0, 23.0);
-        let set = self.sunset.clamp(rise + 0.5, 24.0);
+        // a file may say NaN, clamp would panic on it
+        let rise = if self.sunrise.is_finite() { self.sunrise.clamp(0.0, 23.0) } else { 6.0 };
+        let set = if self.sunset.is_finite() { self.sunset } else { 18.0 };
+        let set = set.clamp(rise + 0.5, 24.0);
         let day = set - rise;
         let night = 24.0 - day;
         if hour < rise {

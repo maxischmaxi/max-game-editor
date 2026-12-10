@@ -417,7 +417,11 @@ impl GraphMaterialDef {
             if node == from {
                 return true;
             }
-            if std::mem::replace(&mut seen[node as usize], true) {
+            // a link of a damaged file may lead nowhere
+            let Some(seen) = seen.get_mut(node as usize) else {
+                continue;
+            };
+            if std::mem::replace(seen, true) {
                 continue;
             }
             stack.extend((self.links.iter()).filter(|link| link.to == node).map(|link| link.from));

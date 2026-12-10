@@ -116,12 +116,13 @@ impl Spawner<'_, '_> {
         deps: &Deps,
         depth: u8,
         known: HashMap<EntityId, Entity>,
-    ) {
+    ) -> HashMap<EntityId, Entity> {
         let ids = self.reserve(entities, known, None);
         for def in entities {
             self.spawn_one(parent, def, deps, depth, &ids);
         }
-        self.commands.entity(parent).insert(MgeIndex(ids));
+        self.commands.entity(parent).insert(MgeIndex(ids.clone()));
+        ids
     }
 
     /// An entity for every one of the document, so they can refer to each other
@@ -1267,9 +1268,12 @@ const STREAM_SHARE: usize = 256;
 pub(crate) fn respawn_entities(
     mut spawner: Spawner,
     maps: Res<Assets<MgeMap>>,
-    roots: Query<(Entity, &MapRoot, &Respawn, &MgeIndex), With<MgeSpawned>>,
+    mut roots: Query<
+        (Entity, &MapRoot, &Respawn, &MgeIndex, Option<&mut MapStream>),
+        With<MgeSpawned>,
+    >,
 ) {
-    for (root, map, respawn, index) in &roots {
+    for (root, map, respawn, index, stream) in &mut roots {
         let Some(map) = maps.get(&map.0) else {
             continue;
         };
@@ -1278,9 +1282,11 @@ pub(crate) fn respawn_entities(
         }
         let ids = respawned(&map.def.entities, &respawn.0);
         let mut known = index.0.clone();
+        let mut gone = HashMap::new();
         for id in &ids {
             if let Some(old) = known.remove(id) {
                 spawner.commands.entity(old).try_despawn();
+                gone.insert(old, *id);
             }
         }
         // what the document no longer has went with its parent
@@ -1295,7 +1301,20 @@ pub(crate) fn respawn_entities(
             .filter(|def| ids.contains(&def.id) && !away(&def.id))
             .cloned()
             .collect();
-        spawner.spawn_beside(root, &entities, &map.deps, 0, known);
+        let new = spawner.spawn_beside(root, &entities, &map.deps, 0, known);
+        // streamed scenery that came again belongs to its square, which
+        // despawns it when it streams out
+        if let Some(mut stream) = stream {
+            for entities in stream.0.values_mut() {
+                for entity in entities {
+                    if let Some(id) = gone.get(entity)
+                        && let Some(again) = new.get(id)
+                    {
+                        *entity = *again;
+                    }
+                }
+            }
+        }
         spawner.commands.entity(root).remove::<Respawn>();
         spawner.commands.trigger(MapRespawned { entity: root });
     }
