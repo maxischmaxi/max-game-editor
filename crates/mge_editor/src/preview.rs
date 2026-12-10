@@ -998,6 +998,7 @@ fn mark_of(entity: &EntityDef) -> Option<(Mark, Color)> {
             Mark::Volume(volume.size, UVec3::from(volume.cells())),
             Color::srgb(1.0, 0.8, 0.45),
         )),
+        ComponentDef::FogVolume(fog) => Some((Mark::Probe(fog.size), Color::srgb(0.75, 0.8, 0.9))),
         ComponentDef::ReverbZone(zone) => {
             Some((Mark::Zone(zone.size, zone.fade), Color::srgb(0.45, 0.9, 0.6)))
         }

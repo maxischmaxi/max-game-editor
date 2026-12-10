@@ -81,9 +81,12 @@ pub(crate) struct LookOwned {
 #[derive(Component, Debug, Clone, Copy)]
 pub(crate) struct LookLight;
 
-/// The fog of the map, it stays around the camera.
-#[derive(Component, Debug, Clone, Copy)]
-pub(crate) struct LookFog;
+/// The fog of the map, it stays around the camera. Fog that thins going up
+/// has the falloff and height of its profile.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub(crate) struct LookFog {
+    profile: Option<(f32, f32)>,
+}
 
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<LookSettings>()
@@ -184,7 +187,8 @@ fn color(color: mge_format::Rgba) -> Color {
 
 fn fog_of(def: &VolumetricFogDef) -> VolumetricFog {
     VolumetricFog {
-        ambient_color: color(def.color),
+        // the color of each box of fog is taken on top
+        ambient_color: Color::WHITE,
         ambient_intensity: finite(def.ambient, 0.1).clamp(0.0, 100.0),
         step_count: def.steps.clamp(1, 256),
         ..default()
@@ -226,8 +230,13 @@ fn apply(
     settings: Res<LookSettings>,
     maps: Query<&MapInfo>,
     mut cameras: Cameras,
+    locals: Query<(), With<crate::fog::MgeFogVolume>>,
 ) {
     let look = shown(&settings, &maps);
+    // boxes of fog are drawn through the fog of the camera, of the map or
+    // one of its own
+    let fog_def = (look.volumetric_fog)
+        .or_else(|| (settings.enabled && !locals.is_empty()).then(VolumetricFogDef::default));
     for (entity, own, excluded, owned, hdr, exposure, grading, fog, layers) in &mut cameras {
         let before = owned.copied().unwrap_or_default();
         let mut after = before;
@@ -301,7 +310,7 @@ fn apply(
             }
         }
 
-        let wanted = (look.volumetric_fog)
+        let wanted = fog_def
             .filter(|_| follows && settings.volumetric_fog)
             .map(|def| fog_of(&def));
         match (wanted, fog) {
@@ -355,7 +364,8 @@ fn fog(
     maps: Query<&MapInfo>,
     cameras: Query<(&LookOwned, &GlobalTransform), With<Camera3d>>,
     lights: Lights,
-    mut volumes: Query<(Entity, &mut FogVolume, &mut Transform), With<LookFog>>,
+    mut volumes: Query<(Entity, &mut FogVolume, &mut Transform, &mut LookFog)>,
+    mut images: Option<ResMut<Assets<Image>>>,
 ) {
     let def = shown(&settings, &maps).volumetric_fog;
     let at = (cameras.iter())
@@ -366,7 +376,7 @@ fn fog(
     for (entity, light, shines, ours) in &lights {
         // only a light with shadows is scattered, and one without that asks
         // for it keeps the ones after it from being scattered at all
-        let shine = wanted.is_some() && light.shadow_maps_enabled;
+        let shine = at.is_some() && light.shadow_maps_enabled;
         if shine && !shines {
             commands
                 .entity(entity)
@@ -386,20 +396,42 @@ fn fog(
     };
     let density = finite(def.density, 0.004).clamp(0.0, 10.0);
     let reach = finite(def.reach, 200.0).clamp(1.0, 100_000.0);
-    let wanted = volume_of(color(def.color), density, reach);
+    let mut wanted = volume_of(color(def.color), density);
     let scale = Vec3::splat(reach * 2.0);
-    let Some((_, mut volume, mut transform)) = volumes.iter_mut().next() else {
+    // fog that thins going up: its profile reaches from the floor of the
+    // fog up through the box, and moves along as the camera goes up
+    let falloff = finite(def.falloff, 0.0).clamp(0.0, 10.0);
+    let floor = finite(def.floor, 0.0);
+    let span = reach * 2.0;
+    let profile = (falloff > 0.0).then_some((falloff, span));
+    if profile.is_some() {
+        wanted.density_texture_offset.y = crate::fog::profile_offset(at.y - reach, floor, span);
+    }
+    let Some((_, mut volume, mut transform, mut fog)) = volumes.iter_mut().next() else {
+        if let Some((falloff, span)) = profile {
+            wanted.density_texture = (images.as_mut())
+                .map(|images| images.add(crate::fog::profile_texture(falloff, span)));
+        }
         commands.spawn((
             Name::new("Map Fog"),
-            LookFog,
+            LookFog { profile },
             wanted,
             Transform::from_translation(at).with_scale(scale),
         ));
         return;
     };
+    wanted.density_texture = volume.density_texture.clone();
+    if fog.profile != profile {
+        fog.profile = profile;
+        wanted.density_texture = profile.and_then(|(falloff, span)| {
+            (images.as_mut()).map(|images| images.add(crate::fog::profile_texture(falloff, span)))
+        });
+    }
     if volume.fog_color != wanted.fog_color
         || volume.density_factor != wanted.density_factor
         || volume.light_intensity != wanted.light_intensity
+        || volume.density_texture != wanted.density_texture
+        || volume.density_texture_offset != wanted.density_texture_offset
     {
         *volume = wanted;
     }
@@ -409,23 +441,18 @@ fn fog(
     }
 }
 
-/// How much brighter than one scattering the fog is lit. Real fog scatters
-/// the light many times, what is drawn only once.
-const FOG_LIGHT: f32 = 4.0;
+use crate::fog::FOG_LIGHT;
 
 /// The fog around a camera. It only scatters, so a metre of it holds back
-/// `density` of the light and gives it back as haze.
-fn volume_of(fog_color: Color, density: f32, reach: f32) -> FogVolume {
-    // what is drawn dims the light by the fog of the whole box, however
-    // little of it lies between the light and the camera. For a box that
-    // follows the camera that is taken back.
-    let radius = reach * 3.0_f32.sqrt();
+/// `density` of the light and gives it back as haze. The light is dimmed by
+/// the fog between it and each point, see `volumetric_fog.wesl`.
+fn volume_of(fog_color: Color, density: f32) -> FogVolume {
     FogVolume {
         fog_color,
         density_factor: density,
         absorption: 0.0,
         scattering: 1.0,
-        light_intensity: FOG_LIGHT * (density * radius).min(60.0).exp(),
+        light_intensity: FOG_LIGHT,
         ..default()
     }
 }
@@ -510,9 +537,10 @@ mod tests {
         let mut volumes = world.query_filtered::<(&FogVolume, &Transform), With<LookFog>>();
         let (volume, at) = volumes.single(world).unwrap();
         assert_eq!(volume.density_factor, 0.05);
-        // the box is as dark as it is big, the light makes up for it
-        let dimmed = (-0.05 * 50.0 * 3.0_f32.sqrt()).exp();
-        assert!((volume.light_intensity * dimmed - FOG_LIGHT).abs() < 1e-3);
+        // the light is dimmed by the shader as far as it goes through fog
+        assert_eq!(volume.light_intensity, FOG_LIGHT);
+        // fog as thick everywhere needs no profile
+        assert!(volume.density_texture.is_none());
         assert_eq!(at.translation, place.translation);
         assert_eq!(at.scale, Vec3::splat(100.0));
 
@@ -676,5 +704,89 @@ mod tests {
             .step_count,
             1
         );
+    }
+
+    #[test]
+    fn fog_that_thins_going_up_follows_the_camera_with_its_profile() {
+        let mut app = app();
+        app.init_resource::<Assets<Image>>();
+        let mut def = full();
+        let fog = def.volumetric_fog.as_mut().unwrap();
+        fog.falloff = 0.1;
+        fog.floor = 5.0;
+        let root = map(&mut app, def);
+        let camera = (app.world_mut())
+            .spawn((Camera3d::default(), Transform::from_xyz(0.0, 30.0, 0.0)))
+            .id();
+        steps(&mut app);
+        let world = app.world_mut();
+        let mut volumes = world.query_filtered::<&FogVolume, With<LookFog>>();
+        let volume = volumes.single(world).unwrap();
+        let profile = volume.density_texture.clone().expect("a profile");
+        // the box reaches 50 metres down from the camera, 25 below the floor
+        let offset = volume.density_texture_offset.y;
+        assert!((offset - (-25.0 / 100.0)).abs() < 1e-5, "{offset}");
+
+        // the camera goes up, the profile stays and moves along
+        app.world_mut().get_mut::<Transform>(camera).unwrap().translation.y = 80.0;
+        steps(&mut app);
+        let world = app.world_mut();
+        let volume = volumes.single(world).unwrap();
+        assert_eq!(volume.density_texture.as_ref(), Some(&profile));
+        assert!((volume.density_texture_offset.y - 0.25).abs() < 1e-5);
+
+        // fog as thick everywhere again lets the profile go
+        def.volumetric_fog.as_mut().unwrap().falloff = 0.0;
+        look(&mut app, root, def);
+        steps(&mut app);
+        let world = app.world_mut();
+        assert!(volumes.single(world).unwrap().density_texture.is_none());
+    }
+
+    #[test]
+    fn a_box_of_fog_brings_fog_to_the_camera_and_light_into_it() {
+        let mut app = app();
+        crate::fog::plugin(&mut app);
+        // a map without fog of its own
+        map(&mut app, LookDef::default());
+        let camera = app.world_mut().spawn(Camera3d::default()).id();
+        let sun = (app.world_mut())
+            .spawn(DirectionalLight {
+                shadow_maps_enabled: true,
+                ..default()
+            })
+            .id();
+        let def = mge_format::FogVolumeDef::default();
+        let volume = (app.world_mut())
+            .spawn((crate::fog::MgeFogVolume::new(def), Transform::default()))
+            .id();
+        steps(&mut app);
+        let world = app.world_mut();
+        assert!(world.get::<VolumetricFog>(camera).is_some());
+        assert!(world.get::<VolumetricLight>(sun).is_some());
+        let mut parts = world.query_filtered::<(&FogVolume, &Transform, &ChildOf), With<crate::fog::FogVolumePart>>();
+        let (fog, at, parent) = parts.single(world).unwrap();
+        assert_eq!(parent.parent(), volume);
+        assert_eq!(at.scale, def.size);
+        assert_eq!(fog.density_factor, def.density);
+        // no map fog is spawned for it
+        let mut map_fog = world.query_filtered::<Entity, With<LookFog>>();
+        assert_eq!(map_fog.iter(world).count(), 0);
+
+        // a change makes it anew, taking it away takes the fog of the camera
+        let thick = mge_format::FogVolumeDef {
+            density: 1.0,
+            ..def
+        };
+        app.world_mut().get_mut::<crate::fog::MgeFogVolume>(volume).unwrap().def = thick;
+        steps(&mut app);
+        let world = app.world_mut();
+        let densities: Vec<f32> = parts.iter(world).map(|(fog, ..)| fog.density_factor).collect();
+        assert_eq!(densities, vec![1.0]);
+        app.world_mut().entity_mut(volume).despawn();
+        steps(&mut app);
+        let world = app.world_mut();
+        assert!(world.get::<VolumetricFog>(camera).is_none());
+        assert!(world.get::<VolumetricLight>(sun).is_none());
     }
 }

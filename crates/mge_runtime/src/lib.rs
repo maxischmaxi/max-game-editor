@@ -284,6 +284,7 @@ mod graphics;
 mod ik;
 pub mod launch;
 pub mod mods;
+mod fog;
 mod look;
 pub mod platform;
 mod lod;
@@ -344,6 +345,7 @@ pub use render::{RenderSettings, render_plugin};
 pub use shader_material::{BAKE_DEF, MgeShaderExt, MgeShaderMaterial, TEMPLATE_SHADER};
 pub use look::{LookSettings, LookSystems, MapLookCamera, NoMapLook};
 pub use probe::{ProbeCamera, ProbeSystems, ReflectionProbe, ReflectionProbeSettings};
+pub use fog::{FogVolumePart, MgeFogVolume, box_density, height_density};
 pub use volume::{
     AmbientCube, LightVolume, LightVolumeSettings, MgeLightBake, VolumeSystems, cell_point, light_box,
 };
@@ -380,6 +382,7 @@ pub mod prelude {
     pub use crate::look::{LookSettings, LookSystems, MapLookCamera, NoMapLook};
     pub use crate::probe::{ProbeCamera, ProbeSystems, ReflectionProbe, ReflectionProbeSettings};
     pub use crate::volume::{LightVolume, LightVolumeSettings, VolumeSystems};
+    pub use crate::fog::MgeFogVolume;
     pub use mge_format::ReflectionProbeDef;
     pub use crate::origin::{OriginHeld, OriginShifted, WorldOrigin};
     pub use crate::stream::StreamAnchor;
@@ -679,6 +682,7 @@ impl Plugin for MgePlugin {
         terrain::cover::plugin(app);
         sky::plugin(app, self.sky.clone());
         look::plugin(app);
+        fog::plugin(app);
         wind::plugin(app);
         glass::plugin(app);
         probe::plugin(app, rendered);
@@ -692,6 +696,7 @@ impl Plugin for MgePlugin {
             }
             render::plugin(app, self.render.clone());
             look::render_plugin(app);
+            fog::render_plugin(app);
             dof::plugin(app, self.depth_of_field.clone());
             terrain::material::plugin(app);
             sky::material::plugin(app);

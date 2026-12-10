@@ -127,6 +127,63 @@ impl LightVolumeDef {
     }
 }
 
+/// A box filled with fog, for a misty valley, a smoky room or a cloud
+/// near the ground. The directional lights with shadows and the lights that
+/// ask for it shine through it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FogVolumeDef {
+    /// Metres along the axes of the entity, the entity is not scaled.
+    pub size: Vec3,
+    pub color: crate::Rgba,
+    /// How much of the light a metre of fog holds back.
+    pub density: f32,
+    /// How fast the fog thins out going up from the bottom of the box, per
+    /// metre, as with the fog of the map. 0 is as thick everywhere.
+    pub falloff: f32,
+    /// How much of the box, from its sides inwards, fades out, 0 is a hard
+    /// edge, 1 fades from the middle on.
+    pub edge: f32,
+    /// How bright lights make the fog, on top of what it lets through.
+    pub glow: f32,
+}
+
+impl Default for FogVolumeDef {
+    fn default() -> Self {
+        Self {
+            size: Vec3::new(20.0, 6.0, 20.0),
+            color: crate::Rgba::WHITE,
+            density: 0.15,
+            falloff: 0.3,
+            edge: 0.3,
+            glow: 1.0,
+        }
+    }
+}
+
+impl FogVolumeDef {
+    /// The densest a volume may be.
+    pub const MAX_DENSITY: f32 = 10.0;
+
+    /// The definition with every value where it may be.
+    pub fn clamped(&self) -> Self {
+        let finite = |value: f32, or: f32| if value.is_finite() { value } else { or };
+        let default = Self::default();
+        Self {
+            size: Vec3::new(
+                finite(self.size.x, default.size.x).clamp(0.1, 10_000.0),
+                finite(self.size.y, default.size.y).clamp(0.1, 10_000.0),
+                finite(self.size.z, default.size.z).clamp(0.1, 10_000.0),
+            ),
+            color: self.color,
+            density: finite(self.density, default.density).clamp(0.0, Self::MAX_DENSITY),
+            falloff: finite(self.falloff, 0.0).clamp(0.0, 10.0),
+            edge: finite(self.edge, default.edge).clamp(0.0, 1.0),
+            glow: finite(self.glow, 1.0).clamp(0.0, 100.0),
+        }
+    }
+}
+
 /// The light a volume took in, kept in a file next to its map.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct LightBakeDef {

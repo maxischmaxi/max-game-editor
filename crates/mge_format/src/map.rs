@@ -146,6 +146,12 @@ pub struct VolumetricFogDef {
     pub reach: f32,
     /// Steps through the fog, more look smoother and cost more.
     pub steps: u32,
+    /// How fast the fog thins out going up: per metre above `floor` its
+    /// density falls to `exp(-falloff)` of what it was. 0 is as thick
+    /// everywhere.
+    pub falloff: f32,
+    /// Height up to which the fog is as thick as `density`, above it thins.
+    pub floor: f32,
 }
 
 impl Default for VolumetricFogDef {
@@ -156,6 +162,8 @@ impl Default for VolumetricFogDef {
             ambient: 0.1,
             reach: 200.0,
             steps: 64,
+            falloff: 0.0,
+            floor: 0.0,
         }
     }
 }

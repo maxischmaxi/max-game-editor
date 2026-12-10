@@ -368,6 +368,9 @@ impl Spawner<'_, '_> {
                 let probe = crate::probe::ReflectionProbe::new(def.clone());
                 self.commands.entity(entity).insert(probe);
             }
+            ComponentDef::FogVolume(def) => {
+                self.commands.entity(entity).insert(crate::fog::MgeFogVolume::new(*def));
+            }
             ComponentDef::LightVolume(def) => {
                 let stored = def.baked.as_ref().and_then(|baked| deps.lights.get(baked));
                 let volume = crate::volume::LightVolume::new(def.clone()).with_stored(stored.cloned());
@@ -786,6 +789,17 @@ pub fn patch_entity(commands: &mut EntityCommands, def: &EntityDef) {
                         Some(mut probe) => probe.def = def,
                         None => {
                             entity.insert(crate::probe::ReflectionProbe::new(def));
+                        }
+                    }
+                });
+            }
+            ComponentDef::FogVolume(def) => {
+                let def = *def;
+                commands.queue(move |mut entity: EntityWorldMut| {
+                    match entity.get_mut::<crate::fog::MgeFogVolume>() {
+                        Some(mut volume) => volume.def = def,
+                        None => {
+                            entity.insert(crate::fog::MgeFogVolume::new(def));
                         }
                     }
                 });

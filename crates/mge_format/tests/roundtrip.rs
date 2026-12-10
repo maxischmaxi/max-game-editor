@@ -609,6 +609,33 @@ fn decals_round_trip() {
 }
 
 #[test]
+fn fog_round_trips() {
+    let mut map = sample_map();
+    let mut hollow = EntityDef::new(EntityId(941), "hollow fog");
+    hollow.components.push(ComponentDef::FogVolume(mge_format::FogVolumeDef {
+        size: Vec3::new(22.0, 5.0, 20.0),
+        color: Rgba([1.0, 0.9, 0.8, 1.0]),
+        density: 0.5,
+        falloff: 0.6,
+        edge: 0.25,
+        glow: 2.0,
+    }));
+    map.entities.push(hollow);
+    map.settings.look.volumetric_fog = Some(mge_format::VolumetricFogDef {
+        falloff: 0.2,
+        floor: -3.0,
+        ..Default::default()
+    });
+    roundtrip(&map);
+
+    let read: ComponentDef = ron::from_str("FogVolume(())").unwrap();
+    assert_eq!(read, ComponentDef::FogVolume(mge_format::FogVolumeDef::default()));
+    // fog written before it could thin out going up stays as thick everywhere
+    let old: mge_format::VolumetricFogDef = ron::from_str("(density: 0.01)").unwrap();
+    assert_eq!((old.falloff, old.floor), (0.0, 0.0));
+}
+
+#[test]
 fn light_volumes_round_trip() {
     let mut map = sample_map();
     let mut room = EntityDef::new(EntityId(931), "room light");

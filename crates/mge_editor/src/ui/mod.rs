@@ -1479,7 +1479,7 @@ pub fn presets(editor: &Editor) -> Vec<(&'static str, Vec<ComponentDef>)> {
         })]
     };
     let marker = || vec![ComponentDef::Marker(mge_format::MarkerDef::default())];
-    let entries: [(&str, Vec<ComponentDef>); 22] = [
+    let entries: [(&str, Vec<ComponentDef>); 23] = [
         ("empty", vec![]),
         ("cube", mesh(MeshShape::Cuboid { size: Vec3::ONE })),
         ("sphere", mesh(MeshShape::Sphere { radius: 0.5 })),
@@ -1567,6 +1567,7 @@ pub fn presets(editor: &Editor) -> Vec<(&'static str, Vec<ComponentDef>)> {
                 mge_format::LightVolumeDef::default(),
             )],
         ),
+        ("fog volume", vec![ComponentDef::FogVolume(mge_format::FogVolumeDef::default())]),
         (
             "audio source",
             vec![ComponentDef::AudioSource(mge_format::AudioSourceDef::default())],

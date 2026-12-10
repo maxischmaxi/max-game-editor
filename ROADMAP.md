@@ -27,15 +27,14 @@ left, by how much a shooter or an open world misses it:
 
 | #   | area       | gap                                                                                                                         | where     |
 | --- | ---------- | --------------------------------------------------------------------------------------------------------------------------- | --------- |
-| 1   | rendering  | fog is one box around the camera: no height falloff, no local fog volumes                                                   | m5        |
-| 2   | rendering  | gi beyond light volumes: what moves casts no light, no realtime gi, light leaks through thin walls; sky light without clouds and stars | m5 |
-| 3   | network    | no transport for the web (WebTransport decided, not before the web is wanted)                                               | m2        |
-| 4   | 2d         | 2d physics is thin: bodies and colliders only, no casts, joints or character controller in 2d                              | m7        |
-| 5   | animation  | retargeting between two different skeletons untried                                                                         | agents    |
-| 6   | platforms  | Linux, Windows, macOS and the web; no mobile, no consoles                                                                   | m7        |
-| 7   | game       | max-incremental: workers that walk, its own Steam app and builds (the game is paused)                                      | m2, m3    |
-| 8   | acceptance | tried only through scripts and tests, never by hand at a window: the shooter testbed with keys and mouse, box select drag, key bindings, a click on a beside map | m2–m4 |
-| 9   | performance| the first frame of a window (~70 ms) and a few 20–25 ms frames while a map spawns; wind not measured with the bench suite   | m3, m5    |
+| 1   | rendering  | gi beyond light volumes: what moves casts no light, no realtime gi, light leaks through thin walls; sky light without clouds and stars | m5 |
+| 2   | network    | no transport for the web (WebTransport decided, not before the web is wanted)                                               | m2        |
+| 3   | 2d         | 2d physics is thin: bodies and colliders only, no casts, joints or character controller in 2d                              | m7        |
+| 4   | animation  | retargeting between two different skeletons untried                                                                         | agents    |
+| 5   | platforms  | Linux, Windows, macOS and the web; no mobile, no consoles                                                                   | m7        |
+| 6   | game       | max-incremental: workers that walk, its own Steam app and builds (the game is paused)                                      | m2, m3    |
+| 7   | acceptance | tried only through scripts and tests, never by hand at a window: the shooter testbed with keys and mouse, box select drag, key bindings, a click on a beside map | m2–m4 |
+| 8   | performance| the first frame of a window (~70 ms) and a few 20–25 ms frames while a map spawns; wind not measured with the bench suite   | m3, m5    |
 
 ## Milestones
 
@@ -146,7 +145,9 @@ simulated ping without visible rubberbanding.
 - [x] the look of a map: auto exposure, color grading and fog the sun shines through, set per map (`MapSettings.look`), put on the cameras by `LookSettings`, each with a switch in the graphics settings
   - auto exposure needs hdr and is off on the web and the low preset, the fog is too
   - bevy 0.20 sorts directional lights so that one without shadows keeps the others out of the fog; `scatter_past_plain_lights` in `look.rs` works around it and can go once bevy sorts them the other way
-  - the fog is one box that follows the camera, as dense everywhere; no height falloff and no local volumes
+  - the fog of the map can thin out going up (`VolumetricFogDef.falloff` above `floor`): a height profile as density texture, shifted with the camera
+  - boxes of fog of their own (`FogVolume`, `fog.rs`): size, color, density, falloff going up and a soft edge, made as a small density texture; they bring the fog to the cameras even when the map has none; in the editor with icon, gizmo and inspector, the example `fog` shows both
+  - the fog shader of bevy is replaced (`volumetric_fog.wesl`): the light reaching a point is dimmed by the fog between the point and the light, not by that of the whole box, and the ambient light of the fog follows its density; without it a box of fog made the sky behind it dark and showed its edges
 - [x] the light of the sky from all around: its colors are blurred into two small cubes on the cpu (`sky/light.rs`, `SkyLight`) and light the cameras in place of the flat ambient light, as bright as that was; a switch per sky (`lighting.sky_light`), per camera (`SkyCamera.light`) and in the graphics settings
   - stars, clouds and bodies are not in it, and nothing of the map is: a room is lit by the sky as the open is unless a light volume fills it
   - it costs a quarter of a millisecond a frame in 4k (the test map 3.24 ms with it, 2.98 without, which is what it took before m5) and is off on the low preset; the bench has `no_sky_light`, `no_auto_exposure` and `no_volumetric_fog` to measure the parts

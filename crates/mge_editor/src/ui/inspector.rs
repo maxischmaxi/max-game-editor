@@ -788,6 +788,20 @@ fn look(ui: &mut egui::Ui, look: &mut LookDef) {
             );
             row_hint(
                 ui,
+                "fog falloff",
+                "How fast the fog thins out going up, per metre. 0 is as thick everywhere.",
+                |ui| ranged(ui, &mut fog.falloff, 0.005, 0.0..=10.0),
+            );
+            if fog.falloff > 0.0 {
+                row_hint(
+                    ui,
+                    "fog floor",
+                    "The height the fog is thickest at, below it it stays as thick.",
+                    |ui| ranged(ui, &mut fog.floor, 0.1, -10_000.0..=10_000.0),
+                );
+            }
+            row_hint(
+                ui,
                 "fog reach",
                 "How far around the camera the fog reaches.",
                 |ui| ranged(ui, &mut fog.reach, 1.0, 1.0..=100_000.0),
@@ -801,6 +815,36 @@ fn look(ui: &mut egui::Ui, look: &mut LookDef) {
                 },
             );
         }
+    });
+}
+
+/// A box of fog of its own.
+fn fog_volume_ui(ui: &mut egui::Ui, fog: &mut mge_format::FogVolumeDef) {
+    let ranged = |ui: &mut egui::Ui, value: &mut f32, speed: f64, range: RangeInclusive<f32>| {
+        fill(ui, DragValue::new(value).speed(speed).range(range));
+    };
+    row_hint(ui, "size", "Metres along the axes of the entity, the box is centred on it.", |ui| {
+        vec3(ui, &mut fog.size, 0.1);
+    });
+    fog.size = fog.size.max(Vec3::splat(0.1));
+    row(ui, "color", |ui| color_opaque(ui, &mut fog.color));
+    row_hint(ui, "density", "How much of the light a metre of fog holds back.", |ui| {
+        ranged(ui, &mut fog.density, 0.005, 0.0..=mge_format::FogVolumeDef::MAX_DENSITY);
+    });
+    row_hint(
+        ui,
+        "falloff",
+        "How fast the fog thins out going up from the bottom of the box, 0 is as thick everywhere.",
+        |ui| ranged(ui, &mut fog.falloff, 0.01, 0.0..=10.0),
+    );
+    row_hint(
+        ui,
+        "edge",
+        "How much of the box fades out from its sides inwards, 0 is a hard edge.",
+        |ui| ranged(ui, &mut fog.edge, 0.01, 0.0..=1.0),
+    );
+    row_hint(ui, "glow", "How bright lights make the fog.", |ui| {
+        ranged(ui, &mut fog.glow, 0.01, 0.0..=100.0);
     });
 }
 
@@ -965,7 +1009,7 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
     ui.menu_button(
         theme::with_icon(theme::icon::PLUS, "Add Component", theme::TEXT),
         |ui| {
-            let options: [(&str, fn() -> ComponentDef); 34] = [
+            let options: [(&str, fn() -> ComponentDef); 35] = [
                 ("sprite animator", || {
                     ComponentDef::SpriteAnimator(mge_format::SpriteAnimatorDef::default())
                 }),
@@ -1073,6 +1117,7 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
                 ("light volume", || {
                     ComponentDef::LightVolume(mge_format::LightVolumeDef::default())
                 }),
+                ("fog volume", || ComponentDef::FogVolume(mge_format::FogVolumeDef::default())),
             ];
             let first_image = catalog.images.first().copied().unwrap_or_default();
             let flat = [
@@ -1199,6 +1244,7 @@ fn component_ui(ui: &mut egui::Ui, component: &mut ComponentDef, catalog: &Catal
                 catalog.wish.set(Some(Wish::FitVolume));
             }
         }
+        ComponentDef::FogVolume(fog) => fog_volume_ui(ui, fog),
         ComponentDef::SpriteAnimator(animator) => sprite_animator_ui(ui, animator, catalog),
         ComponentDef::Mesh(mesh) => mesh_ui(ui, mesh, catalog),
         ComponentDef::Model(model) => model_ui(ui, model, catalog),
@@ -2399,6 +2445,7 @@ fn component_name(component: &ComponentDef) -> &str {
         ComponentDef::Decal(_) => "decal",
         ComponentDef::ReflectionProbe(_) => "reflection probe",
         ComponentDef::LightVolume(_) => "light volume",
+        ComponentDef::FogVolume(_) => "fog volume",
         ComponentDef::SpriteAnimator(_) => "sprite animator",
     }
 }
