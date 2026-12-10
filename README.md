@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/maxischmaxi/max-game-editor/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/maxischmaxi/max-game-editor?style=flat-square&color=ff3ad8"></a>
   <a href="https://aur.archlinux.org/packages/max-game-editor-bin"><img alt="AUR" src="https://img.shields.io/aur/version/max-game-editor-bin?style=flat-square&color=21e6ff"></a>
-  <img alt="License" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-7a1cff?style=flat-square">
+  <img alt="License" src="https://img.shields.io/badge/license-GPL--3.0%20%2F%20MPL--2.0-7a1cff?style=flat-square">
   <img alt="Bevy 0.20" src="https://img.shields.io/badge/bevy-0.20-232326?style=flat-square">
 </p>
 
@@ -244,11 +244,18 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-Licensed under either of
+- **The editor** (`crates/mge_editor`) is licensed under the
+  [GNU General Public License v3.0 or later](LICENSE-GPL). A changed or
+  derived editor that is given away has to be open source under the GPL too.
+- **The engine crates** a game is built on (`mge_runtime`, `mge_save`,
+  `mge_net`, `mge_steam`, `mge_format`, `mge_num`, `mge_anim`, `mge_collider`,
+  `mge_lod`) and the example game are licensed under the
+  [Mozilla Public License 2.0](LICENSE-MPL). Changes to these files have to stay
+  open source under the MPL, but **a game made with the engine may use any
+  license**, closed source and commercial included.
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
-- MIT license ([LICENSE-MIT](LICENSE-MIT))
-
-at your option. Unless you state otherwise, any contribution you submit for
-inclusion in the work, as defined in the Apache-2.0 license, is dual licensed
-as above, without any additional terms or conditions.
+What you make with the editor (maps, prefabs, materials, your own game code)
+belongs to you and is not bound by either license. As an additional permission
+under section 7 of the GPL, the code and files the editor writes into a project
+(the game crate, the templates and their sources) may be used under any license,
+including closed source.

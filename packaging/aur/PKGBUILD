@@ -6,7 +6,7 @@ pkgrel=1
 pkgdesc="Game engine and editor on top of Bevy"
 arch=('x86_64')
 url="https://github.com/maxischmaxi/max-game-editor"
-license=('MIT' 'Apache-2.0')
+license=('GPL-3.0-or-later' 'MPL-2.0')
 depends=('alsa-lib' 'systemd-libs' 'libxkbcommon' 'wayland' 'vulkan-icd-loader' 'gcc-libs' 'glibc')
 optdepends=('rust: build and play the game crate of a project'
             'xdg-desktop-portal: file dialogs')
@@ -21,6 +21,6 @@ package() {
   ln -s mge_editor "$pkgdir/usr/bin/max-game-editor"
   install -Dm644 max-game-editor.desktop "$pkgdir/usr/share/applications/max-game-editor.desktop"
   install -Dm644 icon.png "$pkgdir/usr/share/icons/hicolor/1024x1024/apps/max-game-editor.png"
-  install -Dm644 LICENSE-MIT "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
-  install -Dm644 LICENSE-APACHE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
+  install -Dm644 LICENSE-GPL "$pkgdir/usr/share/licenses/$pkgname/LICENSE-GPL"
+  install -Dm644 LICENSE-MPL "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MPL"
 }

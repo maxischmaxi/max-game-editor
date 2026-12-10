@@ -51,6 +51,6 @@ release and publishes `max-game-editor-bin` to the AUR. A tag with a `-`
 
 ## License
 
-By contributing you agree that your contribution is dual licensed under the
-MIT license and the Apache License 2.0, like the rest of the project, without
-any additional terms or conditions.
+By contributing you agree that your contribution is licensed like the files
+it touches: changes to `crates/mge_editor` under the GNU General Public License
+v3.0 or later, everything else under the Mozilla Public License 2.0.
