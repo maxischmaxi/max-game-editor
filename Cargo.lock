@@ -5032,7 +5032,7 @@ dependencies = [
 
 [[package]]
 name = "mge_anim"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bevy_math",
  "mge_format",
@@ -5040,7 +5040,7 @@ dependencies = [
 
 [[package]]
 name = "mge_collider"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bevy_math",
  "mge_format",
@@ -5050,7 +5050,7 @@ dependencies = [
 
 [[package]]
 name = "mge_editor"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bevy",
  "bevy_egui",
@@ -5086,7 +5086,7 @@ dependencies = [
 
 [[package]]
 name = "mge_format"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bevy_math",
  "bevy_reflect",
@@ -5099,7 +5099,7 @@ dependencies = [
 
 [[package]]
 name = "mge_lod"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bevy_math",
  "meshopt",
@@ -5109,7 +5109,7 @@ dependencies = [
 
 [[package]]
 name = "mge_net"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "avian3d",
  "bevy",
@@ -5124,7 +5124,7 @@ dependencies = [
 
 [[package]]
 name = "mge_num"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bevy_reflect",
  "postcard",
@@ -5135,7 +5135,7 @@ dependencies = [
 
 [[package]]
 name = "mge_runtime"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "avian2d",
  "avian3d",
@@ -5158,7 +5158,7 @@ dependencies = [
 
 [[package]]
 name = "mge_save"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "bevy",
@@ -5174,7 +5174,7 @@ dependencies = [
 
 [[package]]
 name = "mge_steam"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bevy",
  "steamworks",
@@ -7233,7 +7233,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "shooter_testbed"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "avian3d",
  "bevy",
