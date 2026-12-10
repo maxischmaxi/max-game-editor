@@ -3,12 +3,15 @@
 //! is the same from everywhere.
 //!
 //! The colors of the sky are worked out here as its shader draws them,
-//! without stars, clouds and bodies, and blurred into two small cubes. That
-//! needs nothing of the device, so it is the same on the web.
+//! without bodies, and blurred into two small cubes. Clouds and stars come
+//! in as the share of the sky they take, not where they are, so the light
+//! does not follow every cloud drifting by. That needs nothing of the device,
+//! so it is the same on the web.
 
 use bevy::prelude::*;
 use mge_format::SkyState;
 
+use super::clouds::SkyClouds;
 use super::material::{SkyMotion, SkyUniform};
 use super::{MapSky, SkyConfig, SkyStatus};
 use crate::assets::linear_of;
@@ -75,9 +78,46 @@ fn radiance(sky: &SkyUniform, ray: Vec3) -> Vec3 {
     let night = night_horizon.lerp(sky.night_zenith.truncate(), up.powf(0.45));
     let color = night.lerp(color * brightness, day);
 
+    let color = color + stars(sky, up);
+    let color = with_clouds(sky, ray, color);
+
     let ground = (night_horizon * 0.5).lerp(sky.day_ground.truncate() * brightness, day);
     let ground = ground.lerp(ground * tint * 2.0, twilight * 0.5);
     color.lerp(ground, smoothstep(0.0, -0.12, ray.y) * 0.9)
+}
+
+/// The glow of the stars at night, all of them together.
+fn stars(sky: &SkyUniform, up: f32) -> Vec3 {
+    let night = 1.0 - sky.time.z;
+    let (density, size, brightness) = (sky.stars_a.x, sky.stars_a.y, sky.stars_a.w);
+    let glow = density.max(0.0) * size.max(0.0) * brightness.max(0.0) * 0.004;
+    Vec3::splat(glow * night * smoothstep(0.0, 0.3, up))
+}
+
+/// How much of the sky above the clouds take, as `clouds()` in `sky.wesl`
+/// covers it on the whole.
+fn cloud_share(sky: &SkyUniform) -> f32 {
+    if sky.clouds_a.w == 0.0 {
+        return 0.0;
+    }
+    let coverage = sky.clouds_a.x.clamp(0.0, 1.0);
+    // the noise rarely reaches its ends, the share runs steeper than coverage
+    smoothstep(0.05, 0.95, coverage)
+}
+
+/// The sky behind the clouds, the clouds lit as the shader lights them.
+fn with_clouds(sky: &SkyUniform, ray: Vec3, color: Vec3) -> Vec3 {
+    let share = cloud_share(sky) * smoothstep(0.0, 0.16, ray.y);
+    if share <= 0.0 {
+        return color;
+    }
+    let (day, twilight) = (sky.time.z, sky.time.w);
+    let base = (sky.night_horizon.truncate() * 1.8 + Vec3::splat(0.001))
+        .lerp(Vec3::splat(sky.styles.w), day);
+    let mut cloud = sky.clouds_b.truncate() * base * 0.8;
+    cloud = cloud.lerp(sky.sunset_tint.truncate() * 1.2, twilight * 0.5);
+    cloud *= 1.0 - sky.clouds_d.x.clamp(0.0, 1.0) * 0.85 * share;
+    color.lerp(cloud, share)
 }
 
 /// The two cubes of a sky, matte and mirrored, at a brightness of one.
@@ -96,6 +136,10 @@ fn cubes(sky: &SkyUniform) -> (Vec<Vec3>, Vec<Vec3>) {
 fn key(sky: &SkyUniform) -> Vec<f32> {
     let mut key = vec![sky.time.z, sky.time.w, sky.styles.x, sky.styles.w];
     for part in [
+        sky.clouds_a,
+        sky.clouds_b,
+        sky.clouds_d,
+        sky.stars_a,
         sky.sun,
         sky.day_zenith,
         sky.day_horizon,
@@ -109,11 +153,13 @@ fn key(sky: &SkyUniform) -> Vec<f32> {
     key
 }
 
-/// How bright the light of the sky is: as the ambient light it stands in for.
-fn intensity(state: &SkyState) -> f32 {
+/// How bright the light of the sky is: as the ambient light it stands in for,
+/// less under dark clouds.
+fn intensity(state: &SkyState, sky: &SkyUniform) -> f32 {
     let color = linear_of(state.ambient_color);
     let luminance = color.red * 0.2126 + color.green * 0.7152 + color.blue * 0.0722;
-    (state.ambient_brightness * luminance).max(0.0)
+    let dark = cloud_share(sky) * sky.clouds_d.x.clamp(0.0, 1.0) * 0.6;
+    (state.ambient_brightness * luminance * (1.0 - dark)).max(0.0)
 }
 
 /// Keeps the cubes of the sky that is shown, after its state is known.
@@ -121,6 +167,7 @@ pub(crate) fn update(
     config: Res<SkyConfig>,
     status: Res<SkyStatus>,
     skies: Query<&MapSky>,
+    clouds: Res<SkyClouds>,
     mut light: ResMut<SkyLight>,
     images: Option<ResMut<Assets<Image>>>,
 ) {
@@ -135,7 +182,8 @@ pub(crate) fn update(
         }
         return;
     };
-    let uniform = SkyUniform::new(&sky.0, &status.state, &SkyMotion::default());
+    let mut uniform = SkyUniform::new(&sky.0, &status.state, &SkyMotion::default());
+    uniform.set_clouds(clouds.current.as_ref(), &SkyMotion::default(), true);
     let now = key(&uniform);
     let moved = now.len() != light.key.len()
         || (now.iter().zip(&light.key)).any(|(now, before)| (now - before).abs() > STEP);
@@ -153,7 +201,7 @@ pub(crate) fn update(
         }
         light.key = now;
     }
-    let intensity = intensity(&status.state);
+    let intensity = intensity(&status.state, &uniform);
     if !light.active || light.intensity != intensity {
         light.active = true;
         light.intensity = intensity;
@@ -213,6 +261,32 @@ mod tests {
     #[test]
     fn night_is_darker_than_day() {
         let sky = SkyDef::default();
-        assert!(intensity(&sky.sample(0.0, 0.0)) < intensity(&sky.sample(12.0, 0.0)));
+        let flat = SkyUniform::new(&sky, &sky.sample(12.0, 0.0), &SkyMotion::default());
+        assert!(intensity(&sky.sample(0.0, 0.0), &flat) < intensity(&sky.sample(12.0, 0.0), &flat));
+    }
+
+    #[test]
+    fn clouds_grey_the_sky_and_stars_brighten_the_night() {
+        use mge_format::{CloudPreset, CloudsDef};
+        let sky = SkyDef::default();
+        let state = sky.sample(12.0, 0.0);
+        let clear = noon();
+        let mut overcast = clear.clone();
+        let storm = CloudsDef::preset(CloudPreset::Storm);
+        overcast.set_clouds(Some(&storm), &SkyMotion::default(), true);
+        // blue overhead turns grey: blue and red come closer together
+        let (open, grey) = (radiance(&clear, Vec3::Y), radiance(&overcast, Vec3::Y));
+        assert!((grey.z - grey.x).abs() < (open.z - open.x).abs(), "{open} {grey}");
+        assert!(intensity(&state, &overcast) < intensity(&state, &clear));
+        assert_ne!(key(&clear), key(&overcast));
+        // clouds the game draws itself still light the sky
+        let mut own = clear.clone();
+        own.set_clouds(Some(&storm), &SkyMotion::default(), false);
+        assert_eq!(radiance(&own, Vec3::Y), grey);
+
+        let mut night = SkyUniform::new(&sky, &sky.sample(0.0, 0.0), &SkyMotion::default());
+        let dark = radiance(&night, Vec3::Y);
+        night.stars_a.x *= 4.0;
+        assert!(radiance(&night, Vec3::Y).x > dark.x);
     }
 }

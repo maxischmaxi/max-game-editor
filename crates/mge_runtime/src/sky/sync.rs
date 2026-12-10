@@ -1,11 +1,20 @@
 //! Lights and ambient light following the sky.
 
-use bevy::prelude::*;
+use bevy::{light::DirectionalLightTexture, prelude::*};
 use mge_format::{BodyLight, EntityId, MAX_SKY_BODIES, SkyBodyKind, SkyDef, SkyState};
 
+use super::clouds::{SHADOW_CELLS, SkyClouds};
 use super::{MapSky, SkyConfig, SkyMoon, SkyStatus, SkySun, TimeOfDay};
 use crate::assets::color_of;
 use crate::components::{MgeEntity, MgeSpawned, PrefabInstance};
+
+/// Whether the platform draws the textures of directional lights, which the
+/// shadows of the clouds are. Where it does not the sun is dimmed instead.
+pub(crate) const CLOUD_SHADOWS_DRAWN: bool = cfg!(not(any(
+    target_arch = "wasm32",
+    target_os = "macos",
+    target_os = "ios"
+)));
 
 /// Marks what the sky spawned below a map root, kept when the map respawns.
 #[derive(Component, Debug, Clone, Copy)]
@@ -70,6 +79,21 @@ fn mark(commands: &mut Commands, entity: Entity, kind: SkyBodyKind, index: usize
     };
 }
 
+/// Gives a light of the sky the shadows of the clouds, or takes them away.
+fn set_cookie(commands: &mut Commands, entity: Entity, image: Option<Handle<Image>>) {
+    let Ok(mut entity) = commands.get_entity(entity) else {
+        return;
+    };
+    match image {
+        Some(image) => {
+            entity.try_insert(DirectionalLightTexture { image, tiled: true });
+        }
+        None => {
+            entity.try_remove::<DirectionalLightTexture>();
+        }
+    }
+}
+
 fn release(commands: &mut Commands, lights: &mut LightQuery, slot: &mut Slot) {
     match std::mem::take(slot) {
         Slot::None | Slot::Linked { entity: None, .. } => {}
@@ -99,11 +123,52 @@ struct Drive<'a> {
     root: Entity,
     sky: &'a SkyDef,
     state: &'a SkyState,
+    /// What the clouds do to the brightest body.
+    clouds: Option<CloudLight<'a>>,
     /// Look for linked lights and refresh names and markers.
     rescan: bool,
 }
 
+/// What the clouds do to the light of one body, the brightest.
+#[derive(Clone, Copy)]
+struct CloudLight<'a> {
+    body: usize,
+    /// The share of its light that gets through.
+    dim: f32,
+    /// The shadows of the clouds: the tile and how far it drifted.
+    shadows: Option<(&'a Handle<Image>, &'a SkyClouds)>,
+}
+
+impl CloudLight<'_> {
+    /// Where the light sits and how big it is, so that its shadow tile lies
+    /// where the clouds drifted to.
+    fn place(&self, rotation: Quat) -> Transform {
+        let Some((_, clouds)) = self.shadows else {
+            return Transform::from_rotation(rotation);
+        };
+        let size = clouds.current.map_or(1.0, |def| def.shadow_size.max(1.0));
+        let cell = f64::from(size) / f64::from(SHADOW_CELLS);
+        // the drift seen from the light, wrapped by whole tiles
+        let wrap = |v: f64| (v * cell).rem_euclid(f64::from(size)) as f32;
+        let drift = Vec3::new(wrap(clouds.drift.x), 0.0, wrap(clouds.drift.y));
+        let local = rotation.inverse() * drift;
+        let local = Vec3::new(local.x.rem_euclid(size), local.y.rem_euclid(size), 0.0);
+        Transform {
+            translation: rotation * local,
+            rotation,
+            scale: Vec3::splat(size / 2.0),
+        }
+    }
+}
+
 impl Drive<'_> {
+    /// The share of the light of a body that gets through the clouds.
+    fn dim(&self, index: usize) -> f32 {
+        self.clouds
+            .filter(|clouds| clouds.body == index)
+            .map_or(1.0, |clouds| clouds.dim)
+    }
+
     /// The one light that casts shadows, the strongest that wants to.
     ///
     /// Every directional light with shadows renders the scene once more per
@@ -194,8 +259,12 @@ impl Drive<'_> {
             match body.light {
                 BodyLight::None => release(commands, lights, slot),
                 BodyLight::Own(def) => {
-                    let illuminance = def.illuminance * at.light_factor;
+                    let illuminance = def.illuminance * at.light_factor * self.dim(index);
                     let color = color_of(def.color).mix(&sunset, at.tint * 0.6);
+                    let cookie = self
+                        .clouds
+                        .filter(|clouds| clouds.body == index)
+                        .and_then(|clouds| Some((clouds.shadows?.0.clone(), clouds.place(rotation))));
                     let shadows = caster == Some(index);
                     let visibility = if at.light_factor > 0.0 {
                         Visibility::Inherited
@@ -213,9 +282,13 @@ impl Drive<'_> {
                             light.color = color;
                             light.shadow_maps_enabled = shadows;
                         }
-                        if transform.rotation != rotation {
-                            transform.rotation = rotation;
+                        let place = cookie
+                            .as_ref()
+                            .map_or(Transform::from_rotation(rotation), |(_, place)| *place);
+                        if *transform != place {
+                            *transform = place;
                         }
+                        set_cookie(commands, entity, cookie.map(|(image, _)| image));
                         if *shown != visibility {
                             *shown = visibility;
                         }
@@ -238,11 +311,14 @@ impl Drive<'_> {
                                 shadow_maps_enabled: shadows,
                                 ..default()
                             },
-                            Transform::from_rotation(rotation),
+                            cookie
+                                .as_ref()
+                                .map_or(Transform::from_rotation(rotation), |(_, place)| *place),
                             visibility,
                             ChildOf(self.root),
                         ))
                         .id();
+                    set_cookie(commands, entity, cookie.map(|(image, _)| image));
                     mark(commands, entity, body.kind(), index);
                     *slot = Slot::Own(entity);
                 }
@@ -293,7 +369,7 @@ impl Drive<'_> {
                         base.shadows = light.shadow_maps_enabled;
                     }
                     base.applied_illuminance = if dim {
-                        base.illuminance * at.light_factor
+                        base.illuminance * at.light_factor * self.dim(index)
                     } else {
                         base.illuminance
                     };
@@ -356,12 +432,14 @@ pub(crate) fn apply(
     instances: Query<(), With<PrefabInstance>>,
     ambient: Option<Res<GlobalAmbientLight>>,
     clear: Option<Res<ClearColor>>,
+    clouds: Res<SkyClouds>,
 ) {
     let removed = removed.read().count() > 0;
     let dirty = removed
         || clock.is_changed()
         || config.is_changed()
         || status.is_changed()
+        || clouds.is_changed()
         || !lights.p1().is_empty()
         || roots.iter().any(|(_, sky, _, spawned)| {
             sky.is_some_and(|sky| sky.is_changed())
@@ -405,10 +483,20 @@ pub(crate) fn apply(
                         false
                     })
             };
+            let cookie = clouds
+                .shadow_image()
+                .filter(|_| clouds.shadows && CLOUD_SHADOWS_DRAWN);
+            let cloud_light = state.brightest(&sky.0).map(|body| CloudLight {
+                body,
+                // with shadows on the ground the sun is dimmed there instead
+                dim: if cookie.is_some() { 1.0 } else { clouds.sun_factor() },
+                shadows: cookie.map(|image| (image, &*clouds)),
+            });
             Drive {
                 root,
                 sky: &sky.0,
                 state: &state,
+                clouds: cloud_light.filter(|_| clouds.current.is_some()),
                 rescan: sky.is_changed()
                     || config.is_changed()
                     || spawned.is_some_and(|spawned| spawned.is_added()),

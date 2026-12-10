@@ -53,6 +53,8 @@ struct Sky {
     clouds_b: vec4<f32>,
     // xy drift, z phase of the changing shapes
     clouds_c: vec4<f32>,
+    // darkness, stretch, detail, 1 when the sky draws them itself
+    clouds_d: vec4<f32>,
     // rgb lower color, w intensity, 0 is off
     aurora_a: vec4<f32>,
     // rgb upper color, w height
@@ -625,14 +627,48 @@ struct Clouds {
     cover: f32,
 }
 
+// the plane of the clouds drawn out along the wind by their stretch
+fn cloud_plane(at: vec2<f32>) -> vec2<f32> {
+    let stretch = clamp(sky.clouds_d.y, 0.0, 1.0);
+    let wind = vec2(cos(sky.clouds_c.w), sin(sky.clouds_c.w));
+    let along = dot(at, wind) * (1.0 - stretch * 0.85);
+    let across = dot(at, vec2(-wind.y, wind.x)) * (1.0 + stretch * 1.5);
+    return vec2(along, across);
+}
+
+// fbm whose small octaves weigh as much as the detail wants, scaled to
+// reach what plain fbm reaches
+fn cloud_fbm(p: vec3<f32>, octaves: i32) -> f32 {
+    let gain = mix(0.3, 0.7, clamp(sky.clouds_d.z, 0.0, 1.0));
+    var sum = 0.0;
+    var total = 0.0;
+    var plain = 0.0;
+    var weight = 0.5;
+    var reference = 0.5;
+    var at = p;
+    for (var i = 0; i < octaves; i++) {
+        sum += noise3(at) * weight;
+        total += weight;
+        plain += reference;
+        at = at * 2.03 + vec3(17.1, 5.3, 11.7);
+        weight *= gain;
+        reference *= 0.5;
+    }
+    return sum / total * plain;
+}
+
 fn clouds(ray: vec3<f32>, night: f32) -> Clouds {
     if sky.clouds_a.w == 0.0 || ray.y <= 0.0 {
         return Clouds(vec3(0.0), 0.0);
     }
+    if sky.clouds_d.w == 0.0 {
+        // someone else draws the clouds
+        return Clouds(vec3(0.0), 0.0);
+    }
     let scale = max(sky.clouds_a.z, 0.05);
-    let at = ray.xz / (ray.y + 0.12) * 0.7 * scale - sky.clouds_c.xy;
+    let at = cloud_plane(ray.xz / (ray.y + 0.12) * 0.7 * scale - sky.clouds_c.xy);
     let morph = sky.clouds_c.z;
-    let shape = fbm(vec3(at, morph), 5);
+    let shape = cloud_fbm(vec3(at, morph), 5);
     let need = 1.0 - clamp(sky.clouds_a.x, 0.0, 1.0);
     let soft = max(sky.clouds_a.y, 0.01) * 0.5;
     // fbm stays around 0.5, spread the threshold over what it reaches
@@ -643,7 +679,7 @@ fn clouds(ray: vec3<f32>, night: f32) -> Clouds {
     }
     // thinner towards the light means brighter
     let sun = sky.sun.xyz;
-    let lit = fbm(vec3(at + sun.xz * 0.25, morph), 3);
+    let lit = cloud_fbm(vec3(at + sun.xz * 0.25, morph), 3);
     let shade = clamp(0.75 + (shape - lit) * -2.2, 0.35, 1.2);
     let sunward = pow(max(dot(ray, sun), 0.0), 6.0) * sky.sun.w;
     let day = sky.time.z;
@@ -655,6 +691,8 @@ fn clouds(ray: vec3<f32>, night: f32) -> Clouds {
     color = mix(color, burning, sky.time.w * 0.85);
     color += sky.sunset_tint.rgb * sunward * sky.time.w * 0.8 * (1.0 - thick * 0.7);
     color += sky.day_horizon.rgb * sunward * day * 0.3;
+    // rain and storm clouds are dark in their thick middle
+    color *= 1.0 - clamp(sky.clouds_d.x, 0.0, 1.0) * 0.85 * thick;
     let fade = smoothstep(0.0, 0.16, ray.y);
     return Clouds(color, cover * fade);
 }

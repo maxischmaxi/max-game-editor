@@ -1,6 +1,7 @@
 //! Sky and day night cycle of a map.
 
 mod camera;
+mod clouds;
 mod light;
 pub(crate) mod material;
 mod sync;
@@ -14,6 +15,7 @@ use crate::components::MapInfo;
 use crate::{MgeSettings, MgeSystems};
 
 pub use camera::{NoSkyCamera, SkyCamera, SkyCameraSettings};
+pub use clouds::{CloudWeather, SkyClouds, blend as blend_clouds, ground_cover, sky_cover};
 pub use light::SkyLight;
 pub use material::{MgeSkyMaterial, SKY_TEMPLATE_SHADER, SkyBodyUniform, SkyMotion, SkyUniform};
 pub(crate) use sync::SkyChild;
@@ -119,6 +121,7 @@ pub enum SkySystems {
 }
 
 pub(crate) fn plugin(app: &mut App, config: SkyConfig) {
+    clouds::plugin(app);
     app.insert_resource(config)
         .init_resource::<TimeOfDay>()
         .init_resource::<SkyStatus>()
@@ -134,7 +137,7 @@ pub(crate) fn plugin(app: &mut App, config: SkyConfig) {
         .add_systems(PreUpdate, advance.in_set(SkySystems::Advance))
         .add_systems(
             PostUpdate,
-            (sync::apply, light::update, camera::apply)
+            (clouds::update, sync::apply, light::update, camera::apply)
                 .chain()
                 .in_set(SkySystems::Apply),
         );

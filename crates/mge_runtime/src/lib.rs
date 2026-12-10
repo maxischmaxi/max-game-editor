@@ -350,6 +350,7 @@ pub use volume::{
     AmbientCube, LightVolume, LightVolumeSettings, MgeLightBake, VolumeSystems, cell_point, light_box,
 };
 pub use sky::{
+    CloudWeather, SkyClouds, blend_clouds, ground_cover, sky_cover,
     MapSky, MapSkyShader, MgeSkyMaterial, NoSkyCamera, SKY_TEMPLATE_SHADER, SkyBodyUniform,
     SkyCamera, SkyCameraSettings, SkyConfig, SkyLight, SkyMoon, SkyMotion, SkyStatus, SkySun,
     SkySystems,

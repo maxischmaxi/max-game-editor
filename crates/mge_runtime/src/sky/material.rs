@@ -17,7 +17,7 @@ use bevy::{
     shader::{Shader, ShaderRef},
 };
 use mge_format::{
-    BodyStyle, DayStyle, MAX_SKY_BODIES, MAX_SKY_PARAMS, NightStyle, SkyBodyKind, SkyDef, SkyState,
+    BodyStyle, CloudsDef, DayStyle, MAX_SKY_BODIES, MAX_SKY_PARAMS, NightStyle, SkyBodyKind, SkyDef, SkyState,
 };
 
 use super::sync::SkyChild;
@@ -64,6 +64,8 @@ pub struct SkyUniform {
     pub clouds_a: Vec4,
     pub clouds_b: Vec4,
     pub clouds_c: Vec4,
+    /// Darkness, stretch, detail and 1 when the sky draws the clouds.
+    pub clouds_d: Vec4,
     pub aurora_a: Vec4,
     pub aurora_b: Vec4,
     pub aurora_c: Vec4,
@@ -184,10 +186,9 @@ impl SkyUniform {
                 *slot = param.value;
             }
         }
-        let clouds = sky.clouds.unwrap_or_default();
         let aurora = sky.aurora.unwrap_or_default();
         let meteors = sky.meteors.unwrap_or_default();
-        Self {
+        let mut uniform = Self {
             time: Vec4::new(
                 motion.seconds as f32,
                 state.hour,
@@ -224,18 +225,10 @@ impl SkyUniform {
                 (sky.stars.seed % 1024) as f32,
                 0.0,
             ),
-            clouds_a: Vec4::new(
-                clouds.coverage,
-                clouds.softness,
-                clouds.scale,
-                if sky.clouds.is_some() { 1.0 } else { 0.0 },
-            ),
-            clouds_b: rgb(clouds.color, 0.0),
-            clouds_c: motion
-                .clouds
-                .as_vec2()
-                .extend(motion.clouds_morph as f32)
-                .extend(0.0),
+            clouds_a: Vec4::ZERO,
+            clouds_b: Vec4::ZERO,
+            clouds_c: Vec4::ZERO,
+            clouds_d: Vec4::ZERO,
             aurora_a: rgb(
                 aurora.color_a,
                 if sky.aurora.is_some() {
@@ -265,7 +258,35 @@ impl SkyUniform {
             celestial: Mat4::from_quat(state.stars.inverse()),
             bodies,
             params,
-        }
+        };
+        uniform.set_clouds(sky.clouds.as_ref(), motion, true);
+        uniform
+    }
+
+    /// Puts clouds into the uniform: `drawn` false leaves them out of the
+    /// sky while the numbers stay, for clouds drawn by the game itself.
+    pub fn set_clouds(&mut self, clouds: Option<&CloudsDef>, motion: &SkyMotion, drawn: bool) {
+        let on = clouds.is_some();
+        let clouds = clouds.copied().unwrap_or_default();
+        self.clouds_a = Vec4::new(
+            clouds.coverage,
+            clouds.softness,
+            clouds.scale,
+            if on { 1.0 } else { 0.0 },
+        );
+        let color = linear_of(clouds.color);
+        self.clouds_b = Vec4::new(color.red, color.green, color.blue, 0.0);
+        self.clouds_c = motion
+            .clouds
+            .as_vec2()
+            .extend(motion.clouds_morph as f32)
+            .extend(clouds.direction);
+        self.clouds_d = Vec4::new(
+            clouds.darkness.clamp(0.0, 1.0),
+            clouds.stretch.clamp(0.0, 1.0),
+            clouds.detail.clamp(0.0, 1.0),
+            if drawn { 1.0 } else { 0.0 },
+        );
     }
 }
 
@@ -430,6 +451,7 @@ fn draw(
     mut removed: RemovedComponents<MapSkyShader>,
     mut draw: ResMut<SkyDraw>,
     mut materials: ResMut<Assets<MgeSkyMaterial>>,
+    clouds: Res<super::clouds::SkyClouds>,
 ) {
     let removed = removed.read().count() > 0;
     let shown = status
@@ -446,6 +468,9 @@ fn draw(
     };
 
     draw.motion.advance(&sky.0, time.delta_secs());
+    // the clouds move with the weather, not with the map
+    draw.motion.clouds = clouds.drift;
+    draw.motion.clouds_morph = clouds.morph;
 
     let alive = draw
         .entity
@@ -478,6 +503,7 @@ fn draw(
     if !shader_changed
         && !sky.is_changed()
         && !status.is_changed()
+        && !clouds.is_changed()
         && !animated(&sky.0, &status.state)
     {
         return;
@@ -486,6 +512,9 @@ fn draw(
         return;
     };
     material.sky = SkyUniform::new(&sky.0, &status.state, &draw.motion);
+    material
+        .sky
+        .set_clouds(clouds.current.as_ref(), &draw.motion, clouds.draw_in_sky);
     if shader_changed {
         material.set_shader(shader.as_deref());
     }
@@ -527,7 +556,8 @@ mod tests {
         motion.clouds_morph = 0.5;
         let uniform = SkyUniform::new(&sky, &state, &motion);
         assert_eq!(uniform.clouds_a.w, 1.0);
-        assert_eq!(uniform.clouds_c, Vec4::new(1.0, 2.0, 0.5, 0.0));
+        assert_eq!(uniform.clouds_c, Vec4::new(1.0, 2.0, 0.5, 0.6));
+        assert_eq!(uniform.clouds_d, Vec4::new(0.0, 0.0, 0.5, 1.0));
     }
 
     #[test]

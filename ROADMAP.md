@@ -27,7 +27,7 @@ left, by how much a shooter or an open world misses it:
 
 | #   | area       | gap                                                                                                                         | where     |
 | --- | ---------- | --------------------------------------------------------------------------------------------------------------------------- | --------- |
-| 1   | rendering  | gi beyond light volumes: what moves casts no light, no realtime gi, light leaks through thin walls; sky light without clouds and stars | m5 |
+| 1   | rendering  | gi beyond light volumes: what moves casts no light, no realtime gi, light leaks through thin walls | m5 |
 | 2   | network    | no transport for the web (WebTransport decided, not before the web is wanted)                                               | m2        |
 | 3   | 2d         | 2d physics is thin: bodies and colliders only, no casts, joints or character controller in 2d                              | m7        |
 | 4   | animation  | retargeting between two different skeletons untried                                                                         | agents    |
@@ -149,7 +149,12 @@ simulated ping without visible rubberbanding.
   - boxes of fog of their own (`FogVolume`, `fog.rs`): size, color, density, falloff going up and a soft edge, made as a small density texture; they bring the fog to the cameras even when the map has none; in the editor with icon, gizmo and inspector, the example `fog` shows both
   - the fog shader of bevy is replaced (`volumetric_fog.wesl`): the light reaching a point is dimmed by the fog between the point and the light, not by that of the whole box, and the ambient light of the fog follows its density; without it a box of fog made the sky behind it dark and showed its edges
 - [x] the light of the sky from all around: its colors are blurred into two small cubes on the cpu (`sky/light.rs`, `SkyLight`) and light the cameras in place of the flat ambient light, as bright as that was; a switch per sky (`lighting.sky_light`), per camera (`SkyCamera.light`) and in the graphics settings
-  - stars, clouds and bodies are not in it, and nothing of the map is: a room is lit by the sky as the open is unless a light volume fills it
+  - clouds grey and dim it and the stars brighten the night; the bodies are not in it, and nothing of the map is: a room is lit by the sky as the open is unless a light volume fills it
+- [x] clouds as weather (`sky/clouds.rs`): presets (`CloudPreset`: fair, scattered, broken, overcast, storm, cirrus) to start from and darkness, detail, stretch, shadows, shadow size and sun dimming to tune, in the sky panel of the editor
+  - `CloudWeather` blends to other clouds or a preset over seconds and back to those of the map; `SkyClouds` holds the clouds as they are now, drift and morph included, for everything else to follow
+  - the clouds throw shadows that drift over the ground: a tiling texture on the sun (`DirectionalLightTexture`, bevy feature `pbr_light_textures`); on the web, macOS and iOS they dim the sun as it passes behind them instead
+  - a game can draw clouds of its own, real volumes say: `SkyClouds::draw_in_sky` off, then `cover_at`, `drift` and `current` say where the sky would have drawn them, and the sun cover and the shadow image can be set by the game; the example `clouds` shows it with simple puffs
+  - the shadow tile ignores the stretch and the wind direction of the clouds
   - it costs a quarter of a millisecond a frame in 4k (the test map 3.24 ms with it, 2.98 without, which is what it took before m5) and is off on the low preset; the bench has `no_sky_light`, `no_auto_exposure` and `no_volumetric_fog` to measure the parts
 - [x] reflection probes: the component `ReflectionProbe` (size, falloff, intensity, resolution) is a box in which surfaces mirror and are lit by what is seen from its middle, for rooms and for what mirrors
   - the runtime takes the picture itself with six cameras once the map is loaded, and anew when the probe, the time of day or a model near it changes (`probe.rs`); it is blurred on the cpu (`cubemap.rs`), so nothing is baked into files and a picture always fits its map

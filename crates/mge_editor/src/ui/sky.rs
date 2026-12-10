@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use bevy_egui::egui::{self, DragValue};
 use mge_format::{
-    AssetRef, AuroraDef, BodyLight, BodyLightDef, BodyStyle, CloudsDef, DayStyle, EntityId,
+    AssetRef, AuroraDef, BodyLight, BodyLightDef, BodyStyle, CloudPreset, CloudsDef, DayStyle, EntityId,
     MAX_SKY_BODIES, MAX_SKY_PARAMS, MAX_SKY_TEXTURES, MeteorsDef, NightStyle, ShaderParam,
     ShaderTexture, SkyBloomDef, SkyBodyDef, SkyBodyKind, SkyDef, SkyFogDef, SkyPreset, SkyProblem,
     SkyShaderDef, SkyTonemapping, is_directional,
@@ -239,14 +239,33 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
                 "Clouds",
                 &mut after.clouds,
                 |ui, clouds: &mut CloudsDef| {
+                    // a preset sets everything at once, the sliders fine tune it
+                    ui.horizontal_wrapped(|ui| {
+                        for preset in CloudPreset::ALL {
+                            if preset == CloudPreset::Clear {
+                                continue;
+                            }
+                            if ui.small_button(preset.name()).clicked() {
+                                *clouds = CloudsDef::preset(preset);
+                            }
+                        }
+                    });
                     grid(ui, "clouds", |ui| {
                         row(ui, "coverage", |ui| unit(ui, &mut clouds.coverage));
                         row(ui, "softness", |ui| unit(ui, &mut clouds.softness));
+                        row(ui, "darkness", |ui| unit(ui, &mut clouds.darkness));
+                        row(ui, "detail", |ui| unit(ui, &mut clouds.detail));
+                        row(ui, "stretch", |ui| unit(ui, &mut clouds.stretch));
                         row(ui, "scale", |ui| drag(ui, &mut clouds.scale, 0.01, 0.05));
                         row(ui, "speed", |ui| drag(ui, &mut clouds.speed, 0.01, 0.0));
                         row(ui, "direction", |ui| degrees(ui, &mut clouds.direction));
                         row(ui, "morph", |ui| drag(ui, &mut clouds.morph, 0.01, 0.0));
                         row(ui, "color", |ui| color_opaque(ui, &mut clouds.color));
+                        row(ui, "shadows", |ui| unit(ui, &mut clouds.shadows));
+                        row(ui, "shadow size", |ui| {
+                            drag(ui, &mut clouds.shadow_size, 1.0, 10.0)
+                        });
+                        row(ui, "sun dimming", |ui| unit(ui, &mut clouds.sun_dimming));
                     });
                 },
             );

@@ -224,9 +224,12 @@ impl Default for StarsDef {
     }
 }
 
+/// The clouds of the sky. Every number can be blended towards another set,
+/// see [`CloudsDef::lerp`] and [`CloudPreset`].
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CloudsDef {
+    /// Share of the sky the clouds cover, 0 to 1.
     pub coverage: f32,
     pub softness: f32,
     /// Drift in cloud tiles per minute.
@@ -237,6 +240,19 @@ pub struct CloudsDef {
     pub color: Rgba,
     /// How fast the clouds change their shape, 0 keeps them rigid.
     pub morph: f32,
+    /// How dark the thick middle of a cloud is, 0 to 1: rain and storm.
+    pub darkness: f32,
+    /// How far the clouds are drawn out along the wind, 0 to 1: veils and
+    /// streaks of high clouds.
+    pub stretch: f32,
+    /// How much of the small detail shows, 0 smooth to 1 torn.
+    pub detail: f32,
+    /// How dark the shadows of the clouds on the ground are, 0 to 1.
+    pub shadows: f32,
+    /// How far a cloud tile reaches on the ground, in metres.
+    pub shadow_size: f32,
+    /// How much a cloud in front of the sun takes of its light, 0 to 1.
+    pub sun_dimming: f32,
 }
 
 impl Default for CloudsDef {
@@ -249,7 +265,154 @@ impl Default for CloudsDef {
             scale: 1.0,
             color: Rgba::WHITE,
             morph: 1.0,
+            darkness: 0.0,
+            stretch: 0.0,
+            detail: 0.5,
+            shadows: 0.6,
+            shadow_size: 400.0,
+            sun_dimming: 0.8,
         }
+    }
+}
+
+impl CloudsDef {
+    /// The clouds of a preset.
+    pub fn preset(preset: CloudPreset) -> Self {
+        let base = Self::default();
+        match preset {
+            CloudPreset::Clear => Self {
+                coverage: 0.0,
+                ..base
+            },
+            CloudPreset::Fair => Self {
+                coverage: 0.3,
+                softness: 0.3,
+                scale: 1.3,
+                ..base
+            },
+            CloudPreset::Scattered => base,
+            CloudPreset::Broken => Self {
+                coverage: 0.68,
+                softness: 0.4,
+                speed: 1.3,
+                darkness: 0.25,
+                ..base
+            },
+            CloudPreset::Overcast => Self {
+                coverage: 0.9,
+                softness: 0.6,
+                speed: 1.6,
+                color: Rgba::rgb(0.8, 0.82, 0.85),
+                darkness: 0.35,
+                detail: 0.35,
+                shadows: 0.4,
+                sun_dimming: 0.9,
+                ..base
+            },
+            CloudPreset::Storm => Self {
+                coverage: 0.97,
+                softness: 0.5,
+                speed: 4.0,
+                scale: 0.8,
+                color: Rgba::rgb(0.55, 0.58, 0.62),
+                morph: 3.0,
+                darkness: 0.85,
+                detail: 0.7,
+                shadows: 0.5,
+                sun_dimming: 0.97,
+                ..base
+            },
+            CloudPreset::Cirrus => Self {
+                coverage: 0.42,
+                softness: 0.8,
+                speed: 2.5,
+                scale: 0.6,
+                stretch: 0.85,
+                detail: 0.75,
+                shadows: 0.15,
+                sun_dimming: 0.3,
+                ..base
+            },
+        }
+    }
+
+    /// Partway from `self` to `other`, `t` from 0 to 1. The heading turns
+    /// the short way round.
+    pub fn lerp(&self, other: &Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        let turn = (other.direction - self.direction + std::f32::consts::PI)
+            .rem_euclid(std::f32::consts::TAU)
+            - std::f32::consts::PI;
+        let [r0, g0, b0, a0] = self.color.0;
+        let [r1, g1, b1, a1] = other.color.0;
+        Self {
+            coverage: mix(self.coverage, other.coverage),
+            softness: mix(self.softness, other.softness),
+            speed: mix(self.speed, other.speed),
+            direction: self.direction + turn * t,
+            scale: mix(self.scale, other.scale),
+            color: Rgba([mix(r0, r1), mix(g0, g1), mix(b0, b1), mix(a0, a1)]),
+            morph: mix(self.morph, other.morph),
+            darkness: mix(self.darkness, other.darkness),
+            stretch: mix(self.stretch, other.stretch),
+            detail: mix(self.detail, other.detail),
+            shadows: mix(self.shadows, other.shadows),
+            shadow_size: mix(self.shadow_size, other.shadow_size),
+            sun_dimming: mix(self.sun_dimming, other.sun_dimming),
+        }
+    }
+
+    /// Clouds that blend in from none: as they are, only covering nothing.
+    pub fn none_like(&self) -> Self {
+        Self {
+            coverage: 0.0,
+            ..*self
+        }
+    }
+}
+
+/// Weather of the clouds to start from or to blend towards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum CloudPreset {
+    Clear,
+    Fair,
+    #[default]
+    Scattered,
+    Broken,
+    Overcast,
+    Storm,
+    Cirrus,
+}
+
+impl CloudPreset {
+    pub const ALL: [CloudPreset; 7] = [
+        CloudPreset::Clear,
+        CloudPreset::Fair,
+        CloudPreset::Scattered,
+        CloudPreset::Broken,
+        CloudPreset::Overcast,
+        CloudPreset::Storm,
+        CloudPreset::Cirrus,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            CloudPreset::Clear => "Clear",
+            CloudPreset::Fair => "Fair",
+            CloudPreset::Scattered => "Scattered",
+            CloudPreset::Broken => "Broken",
+            CloudPreset::Overcast => "Overcast",
+            CloudPreset::Storm => "Storm",
+            CloudPreset::Cirrus => "Cirrus",
+        }
+    }
+
+    /// The preset of a name, as [`CloudPreset::name`] gives it, any case.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|preset| preset.name().eq_ignore_ascii_case(name))
     }
 }
 

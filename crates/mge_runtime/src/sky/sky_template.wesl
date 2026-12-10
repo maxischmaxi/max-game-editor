@@ -54,6 +54,8 @@ struct Sky {
     clouds_b: vec4<f32>,
     // xy drift, z phase of the changing shapes
     clouds_c: vec4<f32>,
+    // darkness, stretch, detail, 1 when the sky draws them itself
+    clouds_d: vec4<f32>,
     // rgb lower color, w intensity, 0 is off
     aurora_a: vec4<f32>,
     // rgb upper color, w height

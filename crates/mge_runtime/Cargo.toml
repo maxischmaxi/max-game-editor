@@ -69,6 +69,11 @@ bevy = { workspace = true, features = [
 ] }
 
 # the browser: webgl2 draws, random numbers come from the page
+# the shadows of the clouds are a texture on the sun, where the platform
+# draws them
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "macos", target_os = "ios")))'.dependencies]
+bevy = { workspace = true, features = ["pbr_light_textures"] }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 bevy = { workspace = true, features = ["webgl2", "web"] }
 getrandom = { version = "0.4", features = ["wasm_js"] }
