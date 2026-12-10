@@ -230,6 +230,7 @@ pub fn graphics_toggles(config: &BenchConfig, settings: &mut GraphicsSettings) {
             "no_volumetric_fog" => settings.effects.volumetric_fog = false,
             "no_probes" => settings.effects.reflection_probes = false,
             "no_volumes" => settings.effects.light_volumes = false,
+            "no_cover" => settings.effects.ground_cover = 0.0,
             "ssr" => {
                 settings.effects.screen_reflections = true;
                 settings.anti_aliasing = AntiAliasing::Taa;

@@ -1,5 +1,5 @@
 (
-    version: 4,
+    version: 13,
     data: (
         kind: D2,
         settings: (
@@ -7,6 +7,26 @@
             ambient_color: (1.0, 1.0, 1.0, 1.0),
             ambient_brightness: 80.0,
             gravity: (0.0, -9.81, 0.0),
+            streaming: None,
+            origin_distance: 0.0,
+            look: (
+                auto_exposure: None,
+                grading: (
+                    exposure: 0.0,
+                    temperature: 0.0,
+                    tint: 0.0,
+                    hue: 0.0,
+                    saturation: 1.0,
+                    contrast: 1.0,
+                    gamma: 1.0,
+                ),
+                volumetric_fog: None,
+            ),
+            wind: (
+                heading: 0.0,
+                strength: 1.0,
+                gusts: 0.5,
+            ),
         ),
         entities: [
             (
@@ -373,6 +393,7 @@
                                 ],
                             ),
                         ],
+                        autotiles: [],
                     )),
                 ],
             ),
@@ -487,6 +508,10 @@
                         flip_x: false,
                         flip_y: false,
                         material: None,
+                        sheet: None,
+                        frame: "",
+                        anchor: None,
+                        draw: Normal,
                     )),
                     Collider((
                         shape: Circle(
@@ -596,5 +621,17 @@
         ],
         terrain: None,
         sky: None,
+        nav: (
+            enabled: false,
+            agent_radius: 0.4,
+            agent_height: 1.8,
+            max_slope: 45.0,
+            step_height: 0.3,
+            cell_size: 0.2,
+            mesh: None,
+            baked_from: 0,
+            areas: [],
+        ),
+        sea: None,
     ),
 )

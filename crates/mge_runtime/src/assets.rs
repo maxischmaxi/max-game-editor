@@ -276,10 +276,8 @@ impl Deps {
                 .entry(material.clone())
                 .or_insert_with(|| ctx.load_dep(resolve(root, material)));
         }
-        for source in terrain
-            .scatter
-            .iter()
-            .filter_map(|kind| kind.source.as_ref())
+        for source in (terrain.scatter.iter().filter_map(|kind| kind.source.as_ref()))
+            .chain(terrain.cover.iter().filter_map(|cover| cover.source.as_ref()))
         {
             if source.is_document() {
                 self.prefabs

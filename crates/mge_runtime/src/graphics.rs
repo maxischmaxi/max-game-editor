@@ -252,6 +252,9 @@ pub struct EffectSettings {
     pub ambient_occlusion: AmbientOcclusion,
     /// Share of the particles that is emitted, 0 to 1.
     pub particles: f32,
+    /// Share of the grass and ground cover that grows, 0 to 1, and how far
+    /// it reaches as a part of its distance.
+    pub ground_cover: f32,
     /// Whether water is coloured by its depth, with foam and soft edges.
     /// Costs a depth prepass.
     pub water_depth: bool,
@@ -285,6 +288,7 @@ impl Default for EffectSettings {
             depth_of_field: DepthOfFieldQuality::Full,
             ambient_occlusion: AmbientOcclusion::Off,
             particles: 1.0,
+            ground_cover: 1.0,
             water_depth: true,
             auto_exposure: true,
             color_grading: true,
@@ -488,6 +492,7 @@ impl GraphicsSettings {
                     bloom: false,
                     depth_of_field: DepthOfFieldQuality::Off,
                     particles: 0.5,
+                    ground_cover: 0.4,
                     water_depth: false,
                     auto_exposure: false,
                     volumetric_fog: false,
@@ -513,6 +518,7 @@ impl GraphicsSettings {
                 effects: EffectSettings {
                     depth_of_field: DepthOfFieldQuality::Fast,
                     particles: 0.75,
+                    ground_cover: 0.7,
                     ..high.effects
                 },
                 ..high
@@ -534,6 +540,7 @@ impl GraphicsSettings {
                 effects: EffectSettings {
                     depth_of_field: DepthOfFieldQuality::Off,
                     particles: 0.75,
+                    ground_cover: 0.7,
                     water_depth: false,
                     auto_exposure: false,
                     volumetric_fog: false,

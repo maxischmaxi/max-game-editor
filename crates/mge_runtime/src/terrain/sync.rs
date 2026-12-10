@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, ComputeTaskPool, Task, block_on, futures_lite::future};
 use bevy::world_serialization::{WorldAsset, WorldAssetRoot};
 use mge_format::{
-    ComponentDef, LodAssetDef, LodLevelDef, ScatterInstance, TerrainDef, TerrainTile,
+    AssetRef, ComponentDef, LodAssetDef, LodLevelDef, ScatterInstance, TerrainDef, TerrainTile,
 };
 
 use super::field::march;
@@ -51,6 +51,8 @@ pub struct MgeTerrain {
     pub scatter: Vec<ScatterSource>,
     /// Detail levels of every scatter kind, in the order of `def.scatter`.
     pub lods: Vec<Option<Handle<MgeLod>>>,
+    /// What every ground cover grows instead of blades, in the order of `def.cover`.
+    pub cover: Vec<ScatterSource>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -71,22 +73,20 @@ impl MgeTerrain {
                 deps.materials.get(material).cloned()
             })
             .collect();
-        let scatter = def
-            .scatter
-            .iter()
-            .map(|kind| {
-                let Some(source) = &kind.source else {
-                    return ScatterSource::Missing;
-                };
-                if let Some(prefab) = deps.prefabs.get(source) {
-                    ScatterSource::Prefab(prefab.clone())
-                } else if let Some(scene) = deps.scenes.get(&(source.clone(), 0)) {
-                    ScatterSource::Model(scene.clone())
-                } else {
-                    ScatterSource::Missing
-                }
-            })
-            .collect();
+        let source = |source: &Option<AssetRef>| {
+            let Some(source) = source else {
+                return ScatterSource::Missing;
+            };
+            if let Some(prefab) = deps.prefabs.get(source) {
+                ScatterSource::Prefab(prefab.clone())
+            } else if let Some(scene) = deps.scenes.get(&(source.clone(), 0)) {
+                ScatterSource::Model(scene.clone())
+            } else {
+                ScatterSource::Missing
+            }
+        };
+        let scatter = def.scatter.iter().map(|kind| source(&kind.source)).collect();
+        let cover = def.cover.iter().map(|cover| source(&cover.source)).collect();
         let lods = def
             .scatter
             .iter()
@@ -103,6 +103,7 @@ impl MgeTerrain {
             materials,
             scatter,
             lods,
+            cover,
         }
     }
 
@@ -989,7 +990,7 @@ impl GroupLod {
 }
 
 /// A mesh of a scatter source with its place below the object.
-type FlatPart = (Handle<Mesh>, Handle<StandardMaterial>, Transform);
+pub(crate) type FlatPart = (Handle<Mesh>, Handle<StandardMaterial>, Transform);
 
 /// The static meshes of one model of a scatter source.
 #[derive(Debug, Clone)]
@@ -1025,7 +1026,7 @@ fn mergeable(mut mesh: Mesh) -> Option<Mesh> {
 }
 
 #[derive(SystemParam)]
-struct FlatSources<'w> {
+pub(crate) struct FlatSources<'w> {
     server: Res<'w, AssetServer>,
     /// Missing in apps without scenes.
     models: Option<Res<'w, Assets<WorldAsset>>>,
@@ -1039,7 +1040,26 @@ struct FlatSources<'w> {
 }
 
 impl FlatSources<'_> {
-    fn changed(&self) -> bool {
+    /// The meshes a ground cover grows: those of its model, or of every model
+    /// of its prefab placed below it. Some(None) for a source that is not
+    /// only static meshes, None while it loads.
+    pub(crate) fn cover_parts(&self, source: &ScatterSource) -> Option<Option<Vec<FlatPart>>> {
+        match source {
+            ScatterSource::Missing => Some(None),
+            ScatterSource::Model(model) => self.model(model),
+            ScatterSource::Prefab(prefab) => Some(
+                self.prefab(prefab)?
+                    .map(|models| models.into_iter().flat_map(|(parts, _, _)| parts).collect()),
+            ),
+        }
+    }
+
+    /// The meshes there are, None in apps that draw nothing.
+    pub(crate) fn meshes(&mut self) -> Option<&mut Assets<Mesh>> {
+        self.meshes.as_deref_mut()
+    }
+
+    pub(crate) fn changed(&self) -> bool {
         self.prefabs.is_changed()
             || self
                 .models
@@ -1524,7 +1544,7 @@ fn flat_scene(world: &World) -> Option<Vec<FlatPart>> {
 }
 
 /// Height and normal of a tile at a position measured from its corner, holes ignored.
-fn surface(layout: TileLayout, tile: &TerrainTile, position: Vec2) -> (f32, Vec3) {
+pub(crate) fn surface(layout: TileLayout, tile: &TerrainTile, position: Vec2) -> (f32, Vec3) {
     let cells = layout.cells as i32;
     let local = position / layout.cell_size();
     let cell = local
@@ -1710,7 +1730,7 @@ fn lod_range(layout: TileLayout, lod: usize, lods: usize) -> Option<VisibilityRa
 }
 
 /// How far a point is from the square of a tile, on the ground.
-fn tile_distance(layout: TileLayout, coord: IVec2, point: Vec3) -> f32 {
+pub(crate) fn tile_distance(layout: TileLayout, coord: IVec2, point: Vec3) -> f32 {
     let center = layout.center(coord);
     let half = layout.tile_size * 0.5;
     let x = ((point.x - center.x).abs() - half).max(0.0);
@@ -1721,7 +1741,7 @@ fn tile_distance(layout: TileLayout, coord: IVec2, point: Vec3) -> f32 {
 /// Loads the tiles near a camera and lets go of the far ones.
 /// Where tiles are loaded for: the stream anchors, else the cameras, as the
 /// scenery of a map does.
-fn eyes(
+pub(crate) fn eyes(
     anchors: &Query<&GlobalTransform, With<StreamAnchor>>,
     cameras: &Query<&GlobalTransform, With<Camera3d>>,
 ) -> Vec<Vec3> {

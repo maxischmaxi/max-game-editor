@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use bevy::math::{IVec2, Vec2, Vec3};
 use mge_format::{
-    ComponentDef, EntityId, MapKind, NavSettingsDef, SeaDef, SkyDef, TerrainDef, TerrainLayerDef,
+    ComponentDef, GroundCoverDef, EntityId, MapKind, NavSettingsDef, SeaDef, SkyDef, TerrainDef, TerrainLayerDef,
 };
 use mge_runtime::terrain::{
     brush::{self, Brush, BrushEdit},
@@ -211,6 +211,42 @@ pub const OPS: &[OpSpec] = &[
         },
         false,
         done!(terrain_layer),
+    ),
+    op(
+        "terrain_cover",
+        "terrain",
+        "cover",
+        "Add, change or remove ground cover",
+        "Grass, flowers or stones that grow by themselves where a layer is painted, near the \
+         camera, nothing of it is stored. Without a model it grows as blades of grass coloured \
+         from base_color at the foot to tip_color at the tip. add appends one, update changes \
+         the one at index, remove takes it away.",
+        || {
+            object(
+                json!({
+                    "doc": doc_property(),
+                    "action": {"type": "string", "enum": ["add", "update", "remove"]},
+                    "index": {"type": "integer", "description": "Place of the cover, for update and remove."},
+                    "name": {"type": "string"},
+                    "layer": {"type": "integer", "description": "Index of the layer it grows on."},
+                    "density": {"type": "number", "description": "Blades or objects per square unit where the layer is fully painted, up to 200."},
+                    "min_weight": {"type": "number", "description": "How thickly the layer has to be painted for it to grow, 0 to 1."},
+                    "height": {"type": "number", "description": "Height of a blade."},
+                    "width": {"type": "number", "description": "Width of a blade at its foot."},
+                    "size_spread": {"type": "number", "description": "How much sizes differ, 0 to 0.9."},
+                    "base_color": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Linear RGB at the foot of a blade."},
+                    "tip_color": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Linear RGB at the tip of a blade."},
+                    "color_spread": {"type": "number", "description": "How much blades differ in color, 0 to 1."},
+                    "model": {"type": ["string", "null"], "description": "Path of a model grown instead of blades, as doc_list shows it. null for blades."},
+                    "distance": {"type": "number", "description": "How far from the camera it grows, up to 300."},
+                    "sway": {"type": "number", "description": "How much the wind moves it, 0 for not at all."},
+                    "max_slope": {"type": "number", "description": "Degrees, steeper ground stays bare."},
+                }),
+                &["action"],
+            )
+        },
+        false,
+        done!(terrain_cover),
     ),
     op(
         "terrain_edit",
@@ -591,6 +627,12 @@ fn about(editor: &Editor, doc: &str) -> Value {
         "tile_size": terrain.map(|terrain| terrain.tile_size),
         "cells": terrain.map(|terrain| terrain.cells),
         "layers": terrain.map(|terrain| terrain.layers.iter().map(|layer| layer.name.clone()).collect::<Vec<_>>()),
+        "cover": terrain.map(|terrain| terrain.cover.iter().map(|cover| json!({
+            "name": cover.name,
+            "layer": cover.layer,
+            "density": cover.density,
+            "model": cover.source.as_ref().map(|model| model.as_str()),
+        })).collect::<Vec<_>>()),
     })
 }
 
@@ -751,6 +793,139 @@ fn terrain_layer(ctx: &mut Ctx, args: Value) -> OpResult {
     Ok(Reply::said(
         format!(
             "{} layer {index} of the terrain of {doc}",
+            match args.action.as_str() {
+                "add" => "added",
+                "update" => "changed",
+                _ => "removed",
+            }
+        ),
+        answer,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cover {
+    doc: Option<String>,
+    action: String,
+    index: Option<usize>,
+    name: Option<String>,
+    layer: Option<u8>,
+    density: Option<f32>,
+    min_weight: Option<f32>,
+    height: Option<f32>,
+    width: Option<f32>,
+    size_spread: Option<f32>,
+    base_color: Option<[f32; 3]>,
+    tip_color: Option<[f32; 3]>,
+    color_spread: Option<f32>,
+    #[serde(default, deserialize_with = "given")]
+    model: Option<Value>,
+    distance: Option<f32>,
+    sway: Option<f32>,
+    max_slope: Option<f32>,
+}
+
+fn terrain_cover(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: Cover = parse(args)?;
+    let editor = &mut *ctx.editor;
+    let (doc, mut terrain) = with_terrain(editor, args.doc.as_deref())?;
+    let model = match &args.model {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(path)) => {
+            if !editor.project.kinds.models.iter().any(|model| model == path) {
+                return Err(OpError::not_found(format!("there is no model at {path}")));
+            }
+            Some(Some(mge_format::AssetRef::new(path.clone())))
+        }
+        Some(_) => return Err(OpError::invalid("model is the path of a model or null")),
+    };
+    if let Some(layer) = args.layer
+        && usize::from(layer) >= terrain.layers.len()
+    {
+        return Err(OpError::not_found(format!(
+            "the terrain has {} layers, none at {layer}",
+            terrain.layers.len()
+        )));
+    }
+    let place = |count: usize| match args.index {
+        Some(index) if index < count => Ok(index),
+        Some(index) => Err(OpError::not_found(format!(
+            "the terrain has {count} kinds of ground cover, none at {index}"
+        ))),
+        None => Err(OpError::invalid("index says which ground cover")),
+    };
+    let fill = |cover: &mut GroundCoverDef| {
+        let set = |to: &mut f32, value: Option<f32>| {
+            if let Some(value) = value {
+                *to = value;
+            }
+        };
+        if let Some(name) = &args.name {
+            cover.name = name.clone();
+        }
+        if let Some(layer) = args.layer {
+            cover.layer = layer;
+        }
+        set(&mut cover.density, args.density);
+        set(&mut cover.min_weight, args.min_weight);
+        set(&mut cover.height, args.height);
+        set(&mut cover.width, args.width);
+        set(&mut cover.size_spread, args.size_spread);
+        set(&mut cover.color_spread, args.color_spread);
+        set(&mut cover.distance, args.distance);
+        set(&mut cover.sway, args.sway);
+        set(&mut cover.max_slope, args.max_slope);
+        if let Some(color) = args.base_color {
+            cover.base_color = color;
+        }
+        if let Some(color) = args.tip_color {
+            cover.tip_color = color;
+        }
+        if let Some(model) = &model {
+            cover.source = model.clone();
+        }
+        *cover = cover.clamped();
+    };
+    let index = match args.action.as_str() {
+        "add" => {
+            if terrain.cover.len() >= mge_format::MAX_GROUND_COVER {
+                return Err(OpError::failed(format!(
+                    "a terrain has at most {} kinds of ground cover",
+                    mge_format::MAX_GROUND_COVER
+                )));
+            }
+            let mut cover = GroundCoverDef {
+                name: format!("cover_{}", terrain.cover.len() + 1),
+                ..Default::default()
+            };
+            fill(&mut cover);
+            terrain.cover.push(cover);
+            terrain.cover.len() - 1
+        }
+        "update" => {
+            let index = place(terrain.cover.len())?;
+            fill(&mut terrain.cover[index]);
+            index
+        }
+        "remove" => {
+            let index = place(terrain.cover.len())?;
+            terrain.cover.remove(index);
+            index
+        }
+        other => {
+            return Err(OpError::invalid(format!(
+                "{other:?} is no action, there is add, update and remove"
+            )));
+        }
+    };
+    editor.set_terrain(terrain, false);
+    let mut answer = about(editor, &doc);
+    answer["index"] = json!(index);
+    Ok(Reply::said(
+        format!(
+            "{} ground cover {index} of the terrain of {doc}",
             match args.action.as_str() {
                 "add" => "added",
                 "update" => "changed",
@@ -1289,6 +1464,31 @@ mod tests {
             json!({"action": "update", "index": 0, "material": "nope.mat.ron"}),
         );
         assert_eq!(missing.err().unwrap().code, OpError::NOT_FOUND);
+
+        // grass on the layer, which goes with it
+        let grass = run(
+            &mut editor,
+            "terrain_cover",
+            json!({"action": "add", "name": "grass", "layer": 0, "density": 500, "tip_color": [1, 1, 0]}),
+        )
+        .unwrap()
+        .structured;
+        assert_eq!(grass["cover"][0]["name"], "grass");
+        assert_eq!(grass["cover"][0]["density"], json!(mge_format::GroundCoverDef::MAX_DENSITY));
+        assert_eq!(editor.terrain().unwrap().cover[0].tip_color, [1.0, 1.0, 1.0 - 1.0]);
+        let nowhere = run(&mut editor, "terrain_cover", json!({"action": "add", "layer": 3}));
+        assert_eq!(nowhere.err().unwrap().code, OpError::NOT_FOUND);
+        let no_model = run(
+            &mut editor,
+            "terrain_cover",
+            json!({"action": "update", "index": 0, "model": "nope.glb"}),
+        );
+        assert_eq!(no_model.err().unwrap().code, OpError::NOT_FOUND);
+        run(&mut editor, "terrain_cover", json!({"action": "update", "index": 0, "sway": 0})).unwrap();
+        assert_eq!(editor.terrain().unwrap().cover[0].sway, 0.0);
+        run(&mut editor, "terrain_layer", json!({"action": "add", "name": "dirt"})).unwrap();
+        run(&mut editor, "terrain_layer", json!({"action": "remove", "index": 0})).unwrap();
+        assert!(editor.terrain().unwrap().cover.is_empty());
 
         // out as a picture and back in
         let out = run(&mut editor, "heightmap_export", json!({"path": "heights"}))

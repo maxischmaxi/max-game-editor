@@ -27,16 +27,15 @@ left, by how much a shooter or an open world misses it:
 
 | #   | area       | gap                                                                                                                         | where     |
 | --- | ---------- | --------------------------------------------------------------------------------------------------------------------------- | --------- |
-| 1   | rendering  | no ground cover that grows by itself on a terrain layer: grass has to be scattered by hand, kind by kind                    | m5        |
-| 2   | rendering  | fog is one box around the camera: no height falloff, no local fog volumes                                                   | m5        |
-| 3   | rendering  | gi beyond light volumes: what moves casts no light, no realtime gi, light leaks through thin walls; sky light without clouds and stars | m5 |
-| 4   | network    | no transport for the web (WebTransport decided, not before the web is wanted)                                               | m2        |
-| 5   | 2d         | 2d physics is thin: bodies and colliders only, no casts, joints or character controller in 2d                              | m7        |
-| 6   | animation  | retargeting between two different skeletons untried                                                                         | agents    |
-| 7   | platforms  | Linux, Windows, macOS and the web; no mobile, no consoles                                                                   | m7        |
-| 8   | game       | max-incremental: workers that walk, its own Steam app and builds (the game is paused)                                      | m2, m3    |
-| 9   | acceptance | tried only through scripts and tests, never by hand at a window: the shooter testbed with keys and mouse, box select drag, key bindings, a click on a beside map | m2–m4 |
-| 10  | performance| the first frame of a window (~70 ms) and a few 20–25 ms frames while a map spawns; wind not measured with the bench suite   | m3, m5    |
+| 1   | rendering  | fog is one box around the camera: no height falloff, no local fog volumes                                                   | m5        |
+| 2   | rendering  | gi beyond light volumes: what moves casts no light, no realtime gi, light leaks through thin walls; sky light without clouds and stars | m5 |
+| 3   | network    | no transport for the web (WebTransport decided, not before the web is wanted)                                               | m2        |
+| 4   | 2d         | 2d physics is thin: bodies and colliders only, no casts, joints or character controller in 2d                              | m7        |
+| 5   | animation  | retargeting between two different skeletons untried                                                                         | agents    |
+| 6   | platforms  | Linux, Windows, macOS and the web; no mobile, no consoles                                                                   | m7        |
+| 7   | game       | max-incremental: workers that walk, its own Steam app and builds (the game is paused)                                      | m2, m3    |
+| 8   | acceptance | tried only through scripts and tests, never by hand at a window: the shooter testbed with keys and mouse, box select drag, key bindings, a click on a beside map | m2–m4 |
+| 9   | performance| the first frame of a window (~70 ms) and a few 20–25 ms frames while a map spawns; wind not measured with the bench suite   | m3, m5    |
 
 ## Milestones
 
@@ -185,7 +184,14 @@ simulated ping without visible rubberbanding.
   - only up to 90 m from the camera, fading out from 54 m; nearer than that what sways is not merged into one mesh, so a windy kind costs its draw calls there
   - a kind that is spawned as a whole scene (animated, with lights) stays stiff, so do merged and impostor levels
   - seen in a window of the bench on the stress world: the trees move between two pictures, boulders and ground do not. The editor shows it only while something moves, its clock rests otherwise
-  - open: no grass that grows by itself on a layer, a kind has to be scattered; not measured with the bench suite yet
+  - not measured with the bench suite yet
+- [x] ground cover: grass, flowers or stones grow by themselves where a terrain layer is painted (`GroundCoverDef` in the terrain, `terrain/cover.rs`). Nothing is stored: chunks of 16 m grow on other threads near the camera and go again behind it, far ones thinner with wider blades, and fade out at their distance
+  - a blade is five vertices in one mesh per chunk, coloured from foot to tip and swaying with the wind of the map; a cover with a model merges that model instead (stones, flowers)
+  - follows the paint: density by the weight of the layer, nothing in holes or on slopes steeper than `max_slope`; painting grows it anew once the brush lets go
+  - editor: "Ground Cover" under the layers of the terraform panel, op `terrain_cover`; clicks, decals, paths and "Fit to Room" go through it to the ground
+  - graphics setting `effects.ground_cover` (1.0, medium and web 0.7, low 0.4) thins it and shortens its reach; `no_cover` in the bench
+  - the demo island grows grass and flowers (`examples/terrain.rs`, `--low` looks over it, `--bare` without, `--free` measures): about 0.25 ms a frame on an RTX 5070 looking over it, nothing measurable from above
+  - open: grass does not bend away from the player, casts no shadow, no impostors for far meadows
 
 Accepted when the bench suite shows no regression against the baseline and
 graphics memory drops through compression.

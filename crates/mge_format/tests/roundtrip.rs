@@ -328,6 +328,43 @@ fn depth_of_field_and_scatter_lod_roundtrip() {
 }
 
 #[test]
+fn ground_cover_round_trips() {
+    let mut map = sample_map();
+    map.terrain = Some(TerrainDef {
+        cover: vec![
+            GroundCoverDef::default(),
+            GroundCoverDef {
+                name: "stones".into(),
+                layer: 2,
+                density: 0.5,
+                source: Some("models/pebble.glb".into()),
+                ..GroundCoverDef::default()
+            },
+        ],
+        ..TerrainDef::default()
+    });
+    roundtrip(&map);
+    assert!(map.refs().contains(&"models/pebble.glb".into()));
+
+    let read: GroundCoverDef = ron::from_str("(layer: 1)").unwrap();
+    assert_eq!(read, GroundCoverDef { layer: 1, ..GroundCoverDef::default() });
+    let wild = GroundCoverDef {
+        layer: 40,
+        density: f32::INFINITY,
+        height: -1.0,
+        max_slope: f32::NAN,
+        base_color: [f32::NAN, -2.0, 9.0],
+        ..GroundCoverDef::default()
+    }
+    .clamped();
+    assert_eq!(wild.layer, 7);
+    assert_eq!(wild.density, 0.0);
+    assert_eq!(wild.height, 0.01);
+    assert_eq!(wild.max_slope, 90.0);
+    assert_eq!(wild.base_color, [0.0, 0.0, 4.0]);
+}
+
+#[test]
 fn ron_without_the_new_fields_still_loads() {
     let text = r#"(
         version: 2,

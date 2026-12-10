@@ -720,8 +720,15 @@ pub(crate) fn pick(
     mut editor: ResMut<Editor>,
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
-    // decals are picked at their mark, not where they show
-    overlay: Query<(), Or<(With<crate::nav::NavOverlay>, With<mge_runtime::decal::DecalQuad>)>>,
+    // decals are picked at their mark, not where they show, grass not at all
+    overlay: Query<
+        (),
+        Or<(
+            With<crate::nav::NavOverlay>,
+            With<mge_runtime::decal::DecalQuad>,
+            With<mge_runtime::terrain::CoverMesh>,
+        )>,
+    >,
     window: Single<&Window, With<PrimaryWindow>>,
     camera: Single<(&Camera, &GlobalTransform), With<ViewportCamera>>,
     gizmo: Res<TransformGizmoState>,

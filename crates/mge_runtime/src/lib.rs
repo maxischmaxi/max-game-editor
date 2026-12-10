@@ -676,6 +676,7 @@ impl Plugin for MgePlugin {
         lod::plugin(app, self.lod.clone());
         tilemap::plugin(app);
         terrain::sync::plugin(app);
+        terrain::cover::plugin(app);
         sky::plugin(app, self.sky.clone());
         look::plugin(app);
         wind::plugin(app);

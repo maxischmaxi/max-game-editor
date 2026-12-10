@@ -28,7 +28,11 @@ pub fn plugin(app: &mut App) {
 }
 
 /// What a ray onto the map may hit: no decal and no overlay.
-type Unreal = Or<(With<DecalQuad>, With<crate::nav::NavOverlay>)>;
+type Unreal = Or<(
+    With<DecalQuad>,
+    With<crate::nav::NavOverlay>,
+    With<mge_runtime::terrain::CoverMesh>,
+)>;
 
 /// How far the wall is on each side: +x, -x, +y, -y, +z, -z in the axes of
 /// the volume. `ray` returns the distance a ray from a point along a

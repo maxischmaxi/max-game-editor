@@ -204,6 +204,9 @@ impl References for TerrainDef {
             kind.source.iter_mut().for_each(&mut *visit);
             kind.lod.iter_mut().for_each(&mut *visit);
         }
+        for cover in &mut self.cover {
+            cover.source.iter_mut().for_each(&mut *visit);
+        }
         for tile in &mut self.tiles {
             visit(&mut tile.path);
         }

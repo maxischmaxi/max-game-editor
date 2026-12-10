@@ -21,16 +21,18 @@ struct Wind {
     // xy: where the wind blows to in x and z, z: the way of the top in a fresh
     // breeze as a part of the height, w: gusts
     blow: vec4<f32>,
-    // x: strength of the wind, y: where the swaying starts to fade, z: where it ends
+    // x: strength of the wind, y: where the swaying starts to fade, z: where
+    // it ends, w: 1 for grass, whose height and size each vertex carries in
+    // its second uv: x the height of its blade, y how high up it is on it
     reach: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> wind: Wind;
 
-// How far the wind pushes a vertex, `local` is where it is in its mesh and
-// `world` where it stands still, `tall` how tall its object is in the world.
-fn sway(local: vec3<f32>, world: vec3<f32>, tall: f32, time: f32) -> vec3<f32> {
-    let height = clamp(dot(wind.plane.xyz, local) + wind.plane.w, 0.0, 1.0);
+// How far the wind pushes a vertex, `height` is how high up its object it is
+// from 0 to 1, `world` where it stands still, `tall` how tall its object is
+// in the world.
+fn sway(height: f32, world: vec3<f32>, tall: f32, time: f32) -> vec3<f32> {
     let far = distance(view.lod_view_world_position, world);
     let near = 1.0 - smoothstep(wind.reach.y, wind.reach.z, far);
     let strength = wind.reach.x * near;
@@ -64,10 +66,17 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
     // the plane is as long as one over the height of the object in its mesh
     let up = wind.plane.xyz / max(dot(wind.plane.xyz, wind.plane.xyz), 1.0e-12);
-    let tall = length((world_from_local * vec4(up, 0.0)).xyz);
+    var tall = length((world_from_local * vec4(up, 0.0)).xyz);
+    var height = clamp(dot(wind.plane.xyz, vertex.position) + wind.plane.w, 0.0, 1.0);
+@if(VERTEX_UVS_B) {
+    if (wind.reach.w > 0.5) {
+        tall = vertex.uv_b.x;
+        height = vertex.uv_b.y;
+    }
+}
 
     let still = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
-    out.world_position = vec4(still.xyz + sway(vertex.position, still.xyz, tall, globals.time), still.w);
+    out.world_position = vec4(still.xyz + sway(height, still.xyz, tall, globals.time), still.w);
     out.position = position_world_to_clip(out.world_position.xyz);
 @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
     out.unclipped_depth = out.position.z;
@@ -102,7 +111,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
         vec4<f32>(vertex.position, 1.0)
     );
     out.previous_world_position = vec4(
-        before.xyz + sway(vertex.position, before.xyz, tall, globals.time - globals.delta_time),
+        before.xyz + sway(height, before.xyz, tall, globals.time - globals.delta_time),
         before.w
     );
 }

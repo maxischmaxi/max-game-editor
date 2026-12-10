@@ -1,5 +1,5 @@
 (
-    version: 4,
+    version: 13,
     data: Standard((
         base_color: (0.42, 0.4, 0.38, 1.0),
         base_color_texture: None,

@@ -154,6 +154,8 @@ pub struct Terraform {
     pub layer: u8,
     /// Object kind the scatter tool uses.
     pub scatter_kind: u16,
+    /// Ground cover shown in the layers panel.
+    pub cover: u16,
     /// Objects per 100 square units.
     pub density: f32,
     /// Size of the bumps of the noise tool.
@@ -178,6 +180,7 @@ impl Default for Terraform {
             brush: Brush::default(),
             layer: 0,
             scatter_kind: 0,
+            cover: 0,
             density: 4.0,
             noise_scale: 12.0,
             talus: 35.0,

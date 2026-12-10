@@ -1,5 +1,5 @@
 (
-    version: 4,
+    version: 13,
     data: Custom((
         shader: "assets/shaders/stripes.wesl",
         base: (

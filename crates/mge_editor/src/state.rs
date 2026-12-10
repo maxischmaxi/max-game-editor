@@ -1899,6 +1899,13 @@ impl Editor {
         }
         let mut after = before.clone();
         after.layers.remove(index);
+        // what grows on the layer goes with it, the layers above move down
+        after.cover.retain(|cover| usize::from(cover.layer) != index);
+        for cover in &mut after.cover {
+            if usize::from(cover.layer) > index {
+                cover.layer -= 1;
+            }
+        }
         self.terraform.layer = 0;
         let map = self.map_mut();
         map.field.begin();

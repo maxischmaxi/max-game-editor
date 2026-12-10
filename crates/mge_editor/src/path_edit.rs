@@ -239,7 +239,14 @@ fn edit(
     camera: Single<(&Camera, &GlobalTransform), With<ViewportCamera>>,
     gizmo: Res<TransformGizmoState>,
     index: Res<LiveIndex>,
-    overlay: Query<(), Or<(With<crate::nav::NavOverlay>, With<mge_runtime::decal::DecalQuad>)>>,
+    overlay: Query<
+        (),
+        Or<(
+            With<crate::nav::NavOverlay>,
+            With<mge_runtime::decal::DecalQuad>,
+            With<mge_runtime::terrain::CoverMesh>,
+        )>,
+    >,
     mut paths: Query<(&mut Path, &GlobalTransform)>,
     mut ray_cast: MeshRayCast,
     mut held: Local<Option<Held>>,

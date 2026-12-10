@@ -16,6 +16,8 @@ pub struct TerrainDef {
     pub cells: u32,
     pub layers: Vec<TerrainLayerDef>,
     pub scatter: Vec<ScatterKindDef>,
+    /// Grass and the like that grows by itself where its layer is painted.
+    pub cover: Vec<GroundCoverDef>,
     pub tiles: Vec<TerrainTileRef>,
     /// Tiles farther than this from every camera are not kept in memory, 0
     /// loads the whole terrain with the map. With a distance the map is ready
@@ -30,8 +32,95 @@ impl Default for TerrainDef {
             cells: 64,
             layers: Vec::new(),
             scatter: Vec::new(),
+            cover: Vec::new(),
             tiles: Vec::new(),
             load_distance: 0.0,
+        }
+    }
+}
+
+/// Most ground cover a terrain has.
+pub const MAX_GROUND_COVER: usize = 8;
+
+/// Grass, flowers or stones that grow by themselves on a layer of the
+/// terrain: they are not stored, the runtime places them near the camera
+/// as often as the layer is painted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GroundCoverDef {
+    pub name: String,
+    /// The layer it grows on.
+    pub layer: u8,
+    /// Blades or objects per square metre where the layer is painted fully.
+    pub density: f32,
+    /// Below this much of the layer, from 0 to 1, nothing grows.
+    pub min_weight: f32,
+    /// How tall a blade is, in metres, and how wide at its foot.
+    pub height: f32,
+    pub width: f32,
+    /// How much the size of a blade or object differs, as a part of it.
+    pub size_spread: f32,
+    /// Colour at the foot and at the tip of a blade, linear rgb.
+    pub base_color: [f32; 3],
+    pub tip_color: [f32; 3],
+    /// How much the colour of a blade differs, as a part of it.
+    pub color_spread: f32,
+    /// A model or prefab of static meshes grown instead of blades.
+    pub source: Option<AssetRef>,
+    /// Farther than this from the camera nothing grows, it fades before.
+    pub distance: f32,
+    /// How much it sways in the wind, 0 stands still.
+    pub sway: f32,
+    /// On steeper ground than this, in degrees, nothing grows.
+    pub max_slope: f32,
+}
+
+impl Default for GroundCoverDef {
+    fn default() -> Self {
+        Self {
+            name: "Grass".into(),
+            layer: 0,
+            density: 24.0,
+            min_weight: 0.3,
+            height: 0.45,
+            width: 0.06,
+            size_spread: 0.35,
+            base_color: [0.05, 0.12, 0.02],
+            tip_color: [0.3, 0.45, 0.08],
+            color_spread: 0.2,
+            source: None,
+            distance: 60.0,
+            sway: 1.0,
+            max_slope: 40.0,
+        }
+    }
+}
+
+impl GroundCoverDef {
+    /// Most grown per square metre.
+    pub const MAX_DENSITY: f32 = 200.0;
+    /// Farthest it grows.
+    pub const MAX_DISTANCE: f32 = 300.0;
+
+    /// The same cover with every value in its bounds.
+    pub fn clamped(&self) -> Self {
+        let finite = |value: f32, fallback: f32| if value.is_finite() { value } else { fallback };
+        let color = |color: [f32; 3]| color.map(|c| finite(c, 0.0).clamp(0.0, 4.0));
+        Self {
+            name: self.name.clone(),
+            layer: self.layer.min(MAX_TERRAIN_LAYERS as u8 - 1),
+            density: finite(self.density, 0.0).clamp(0.0, Self::MAX_DENSITY),
+            min_weight: finite(self.min_weight, 0.0).clamp(0.0, 1.0),
+            height: finite(self.height, 0.4).clamp(0.01, 20.0),
+            width: finite(self.width, 0.05).clamp(0.001, 5.0),
+            size_spread: finite(self.size_spread, 0.0).clamp(0.0, 0.95),
+            base_color: color(self.base_color),
+            tip_color: color(self.tip_color),
+            color_spread: finite(self.color_spread, 0.0).clamp(0.0, 1.0),
+            source: self.source.clone(),
+            distance: finite(self.distance, 0.0).clamp(0.0, Self::MAX_DISTANCE),
+            sway: finite(self.sway, 0.0).clamp(0.0, 10.0),
+            max_slope: finite(self.max_slope, 90.0).clamp(0.0, 90.0),
         }
     }
 }

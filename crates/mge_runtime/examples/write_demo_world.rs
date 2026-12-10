@@ -127,6 +127,24 @@ fn island() -> (MapDef, Vec<(AssetRef, TerrainTile)>) {
             source: Some(AssetRef::new(BOULDER)),
             ..Default::default()
         }],
+        cover: vec![
+            GroundCoverDef {
+                name: "grass".into(),
+                layer: 0,
+                ..Default::default()
+            },
+            GroundCoverDef {
+                name: "flowers".into(),
+                layer: 0,
+                density: 0.6,
+                height: 0.3,
+                width: 0.08,
+                base_color: [0.25, 0.45, 0.15],
+                tip_color: [0.95, 0.85, 0.3],
+                distance: 35.0,
+                ..Default::default()
+            },
+        ],
         ..Default::default()
     };
     let mut field = TerrainField::new(&terrain);

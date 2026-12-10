@@ -60,7 +60,11 @@ pub fn plugin(app: &mut App) {
 }
 
 /// What a ray onto the map may hit: no decal and no overlay.
-type Unreal = Or<(With<DecalQuad>, With<crate::nav::NavOverlay>)>;
+type Unreal = Or<(
+    With<DecalQuad>,
+    With<crate::nav::NavOverlay>,
+    With<mge_runtime::terrain::CoverMesh>,
+)>;
 
 /// Makes a decal of the image that was dropped onto the viewport.
 fn place(

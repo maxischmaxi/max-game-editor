@@ -102,7 +102,8 @@ impl Wind {
         params.blow.x = self.heading.x;
         params.blow.y = self.heading.y;
         params.blow.w = self.gusts;
-        params.reach = Vec4::new(self.strength, WIND_REACH * FADE_FROM, WIND_REACH, 0.0);
+        let grass = params.reach.w;
+        params.reach = Vec4::new(self.strength, WIND_REACH * FADE_FROM, WIND_REACH, grass);
     }
 }
 
@@ -161,6 +162,24 @@ impl Winds<'_> {
         });
         self.known.0.insert(key, handle.id());
         Some(handle)
+    }
+
+    /// A material for grass whose vertices carry the height of their blade
+    /// and how high up it they are in their second uv. Each call makes a new
+    /// one. None in apps that draw nothing.
+    pub fn grass(&mut self, base: StandardMaterial, sway: f32) -> Option<Handle<WindMaterial>> {
+        let materials = self.materials.as_mut()?;
+        let mut params = WindParams {
+            // the plane is not used by grass but keeps its length sane
+            plane: Vec4::new(0.0, 1.0, 0.0, 0.0),
+            blow: Vec4::new(0.0, 0.0, sway.clamp(0.0, 10.0) * WAY, 0.0),
+            reach: Vec4::W,
+        };
+        self.wind.write(&mut params);
+        Some(materials.add(WindMaterial {
+            base,
+            extension: WindExt { params },
+        }))
     }
 }
 

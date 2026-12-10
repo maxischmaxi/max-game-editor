@@ -3,7 +3,7 @@
 use bevy::math::IVec2;
 use bevy_egui::egui::{self, DragValue};
 use mge_format::{
-    AssetRef, LodAssetDef, MAX_TERRAIN_LAYERS, ScatterKindDef, TerrainDef, TerrainLayerDef,
+    AssetRef, GroundCoverDef, LodAssetDef, MAX_GROUND_COVER, MAX_TERRAIN_LAYERS, ScatterKindDef, TerrainDef, TerrainLayerDef,
 };
 use mge_runtime::terrain::Landscape;
 
@@ -434,8 +434,11 @@ pub fn layers(ui: &mut egui::Ui, editor: &mut Editor) {
         }
     });
 
+    let cover = cover_section(ui, &mut def, usize::from(editor.terraform.cover), &catalog);
+
     editor.terraform.layer = layer as u8;
     editor.terraform.scatter_kind = kind as u16;
+    editor.terraform.cover = cover as u16;
     // the file of the detail levels has to be there before the preview asks for it
     for kind in &def.scatter {
         if let (Some(lod), Some(source)) = (&kind.lod, &kind.source) {
@@ -468,6 +471,149 @@ pub fn layers(ui: &mut egui::Ui, editor: &mut Editor) {
     if let Some(index) = remove_kind {
         editor.remove_scatter_kind(index);
     }
+}
+
+/// Grass, flowers or stones that grow by themselves where a layer is
+/// painted. Gives back the cover shown.
+fn cover_section(ui: &mut egui::Ui, def: &mut TerrainDef, mut shown: usize, catalog: &Catalog) -> usize {
+    theme::section(ui, "Ground Cover");
+    if def.cover.is_empty() {
+        ui.label(
+            egui::RichText::new("Grass or flowers that grow where a layer is painted.")
+                .color(theme::TEXT_WEAK),
+        );
+    }
+    let mut remove = None;
+    for index in 0..def.cover.len() {
+        ui.push_id(("cover", index), |ui| {
+            let cover = &def.cover[index];
+            let layer = def
+                .layers
+                .get(usize::from(cover.layer))
+                .map_or("no layer", |layer| layer.name.as_str());
+            let name = format!("{}  ·  {layer}", cover.name);
+            let response = theme::list_row(ui, index == shown, 0, theme::icon::PLANT, &name);
+            if response.clicked() {
+                shown = index;
+            }
+            response.context_menu(|ui| {
+                if theme::menu_item(ui, theme::icon::TRASH, "Remove Ground Cover") {
+                    remove = Some(index);
+                }
+            });
+        });
+    }
+    let layers: Vec<String> = def.layers.iter().map(|layer| layer.name.clone()).collect();
+    if let Some(cover) = def.cover.get_mut(shown) {
+        cover_ui(ui, cover, &layers, catalog);
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add_enabled_ui(def.cover.len() < MAX_GROUND_COVER, |ui| {
+            if ui
+                .button(theme::with_icon(theme::icon::PLUS, "Add ground cover", theme::TEXT))
+                .on_disabled_hover_text("A terrain has at most 8 kinds of ground cover")
+                .clicked()
+            {
+                def.cover.push(GroundCoverDef {
+                    name: format!("grass {}", def.cover.len() + 1),
+                    ..Default::default()
+                });
+                shown = def.cover.len() - 1;
+            }
+        });
+        if shown < def.cover.len()
+            && theme::icon_button(ui, theme::icon::TRASH, "Remove the selected ground cover").clicked()
+        {
+            remove = Some(shown);
+        }
+    });
+    if let Some(index) = remove {
+        def.cover.remove(index);
+    }
+    shown.min(def.cover.len().saturating_sub(1))
+}
+
+fn cover_ui(ui: &mut egui::Ui, cover: &mut GroundCoverDef, layers: &[String], catalog: &Catalog) {
+    let rgb = |color: [f32; 3]| mge_format::Rgba([color[0], color[1], color[2], 1.0]);
+    grid(ui, "cover", |ui| {
+        row(ui, "name", |ui| {
+            ui.text_edit_singleline(&mut cover.name);
+        });
+        super::inspector::row_hint(ui, "layer", "Where this layer is painted, it grows", |ui| {
+            let current = layers
+                .get(usize::from(cover.layer))
+                .cloned()
+                .unwrap_or_else(|| format!("layer {}", cover.layer + 1));
+            egui::ComboBox::from_id_salt("cover layer")
+                .width(ui.available_width())
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    for (index, name) in layers.iter().enumerate() {
+                        ui.selectable_value(&mut cover.layer, index as u8, name);
+                    }
+                });
+        });
+        super::inspector::row_hint(ui, "density", "Blades or objects per square unit", |ui| {
+            fill(
+                ui,
+                DragValue::new(&mut cover.density)
+                    .speed(0.1)
+                    .range(0.0..=GroundCoverDef::MAX_DENSITY),
+            );
+        });
+        super::inspector::row_hint(ui, "min weight", "How thickly the layer has to be painted for it to grow", |ui| {
+            fill(ui, egui::Slider::new(&mut cover.min_weight, 0.0..=1.0));
+        });
+        super::inspector::row_hint(
+            ui,
+            "model",
+            "A model grown instead of blades of grass, like flowers or stones",
+            |ui| {
+                pick(ui, "cover model", &mut cover.source, &catalog.models);
+            },
+        );
+        if cover.source.is_none() {
+            row(ui, "height", |ui| {
+                pair(
+                    ui,
+                    DragValue::new(&mut cover.height).speed(0.01).range(0.01..=10.0),
+                    DragValue::new(&mut cover.width).speed(0.005).range(0.005..=2.0),
+                )
+                .on_hover_text("Height and width of a blade");
+            });
+            row(ui, "base", |ui| {
+                let mut color = rgb(cover.base_color);
+                super::inspector::color_opaque(ui, &mut color);
+                cover.base_color = [color.0[0], color.0[1], color.0[2]];
+            });
+            row(ui, "tip", |ui| {
+                let mut color = rgb(cover.tip_color);
+                super::inspector::color_opaque(ui, &mut color);
+                cover.tip_color = [color.0[0], color.0[1], color.0[2]];
+            });
+            super::inspector::row_hint(ui, "color spread", "How much blades differ in color", |ui| {
+                fill(ui, egui::Slider::new(&mut cover.color_spread, 0.0..=1.0));
+            });
+        }
+        super::inspector::row_hint(ui, "size spread", "How much they differ in size", |ui| {
+            fill(ui, egui::Slider::new(&mut cover.size_spread, 0.0..=0.9));
+        });
+        super::inspector::row_hint(ui, "distance", "How far from the camera it grows", |ui| {
+            fill(
+                ui,
+                DragValue::new(&mut cover.distance)
+                    .speed(0.5)
+                    .range(1.0..=GroundCoverDef::MAX_DISTANCE),
+            );
+        });
+        super::inspector::row_hint(ui, "sway", "How much the wind moves it", |ui| {
+            fill(ui, egui::Slider::new(&mut cover.sway, 0.0..=3.0));
+        });
+        super::inspector::row_hint(ui, "max slope", "Steeper ground stays bare", |ui| {
+            fill(ui, egui::Slider::new(&mut cover.max_slope, 0.0..=90.0).suffix("°"));
+        });
+    });
 }
 
 fn layer_ui(ui: &mut egui::Ui, layer: &mut TerrainLayerDef, catalog: &Catalog) {
