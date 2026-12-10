@@ -3895,4 +3895,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn gltf_uris_are_decoded_and_resolved() {
+        assert_eq!(percent_decoded("my%20t%C3%A4xture%28a%29.png"), "my täxture(a).png");
+        // a lone or broken escape stays as it is
+        assert_eq!(percent_decoded("100%"), "100%");
+        assert_eq!(percent_decoded("a%zz"), "a%zz");
+        assert_eq!(beside("models/car", "../textures/a.png").as_deref(), Some("models/textures/a.png"));
+        assert_eq!(beside("models", "./a\\b.png").as_deref(), Some("models/a/b.png"));
+        assert_eq!(beside("models", "../../a.png"), None);
+    }
 }

@@ -127,10 +127,7 @@ impl AssetLoader for MgeUiLoader {
         let mut def: UiDef = read_document(reader).await?;
         // a node id that comes twice makes a node its own child, the first
         // node with it stays
-        let mut ids = bevy::platform::collections::HashSet::new();
-        let before = def.nodes.len();
-        def.nodes.retain(|node| ids.insert(node.id));
-        if def.nodes.len() < before {
+        if keep_first_ids(&mut def) {
             warn!("{}: node ids that come twice, only the first is shown", ctx.path());
         }
         let root = world_root(ctx.path());
@@ -1159,9 +1156,30 @@ pub(crate) fn reload(
     }
 }
 
+/// Drops nodes whose id came before, answers whether there were any.
+fn keep_first_ids(def: &mut UiDef) -> bool {
+    let mut ids = bevy::platform::collections::HashSet::new();
+    let before = def.nodes.len();
+    def.nodes.retain(|node| ids.insert(node.id));
+    def.nodes.len() < before
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_node_id_that_comes_twice_is_kept_once() {
+        let mut def = UiDef::default();
+        let first = 1;
+        let node = mge_format::UiNodeDef { id: first, ..Default::default() };
+        def.nodes.push(node.clone());
+        def.nodes.push(node);
+        assert!(keep_first_ids(&mut def));
+        assert_eq!(def.nodes.len(), 1);
+        assert_eq!(def.nodes[0].id, first);
+        assert!(!keep_first_ids(&mut def));
+    }
 
     #[test]
     fn a_node_without_children_places_itself() {

@@ -736,4 +736,15 @@ mod tests {
             Some((_, PropertyValue::Float(_)))
         ));
     }
+
+    #[test]
+    fn what_changes_nothing_takes_no_undo_step() {
+        let mut doc = doc();
+        // node 3 is already the last child of 1
+        move_node(&mut doc, 3, Some(1), None).unwrap();
+        delete_style(&mut doc, "missing");
+        // the next undo takes back the last real step, the third node
+        doc.undo();
+        assert_eq!(below(&doc, Some(1)), [2]);
+    }
 }

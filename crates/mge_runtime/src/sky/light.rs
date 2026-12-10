@@ -189,8 +189,7 @@ pub(crate) fn update(
         || (now.iter().zip(&light.key)).any(|(now, before)| (now - before).abs() > STEP);
     // the handles start as the default one, an image every texture slot
     // without its own falls back to: writing a cube there breaks them all
-    let own = |handle: &Handle<Image>| *handle != Handle::default() && images.contains(handle);
-    let lost = !own(&light.diffuse) || !own(&light.specular);
+    let lost = !own(&images, &light.diffuse) || !own(&images, &light.specular);
     if moved || lost {
         let (diffuse, specular) = cubes(&uniform);
         let diffuse = image(DIFFUSE, 1, &diffuse);
@@ -209,6 +208,12 @@ pub(crate) fn update(
         light.active = true;
         light.intensity = intensity;
     }
+}
+
+/// Whether the handle is an image of its own, not the default one every
+/// texture slot without an image falls back to.
+fn own(images: &Assets<Image>, handle: &Handle<Image>) -> bool {
+    *handle != Handle::default() && images.contains(handle)
 }
 
 #[cfg(test)]
@@ -291,5 +296,14 @@ mod tests {
         let dark = radiance(&night, Vec3::Y);
         night.stars_a.x *= 4.0;
         assert!(radiance(&night, Vec3::Y).x > dark.x);
+    }
+
+    #[test]
+    fn the_default_image_is_never_the_sky_light() {
+        let mut images = Assets::<Image>::default();
+        let _ = images.insert(&Handle::default(), Image::default());
+        assert!(!own(&images, &Handle::default()));
+        let mine = images.add(Image::default());
+        assert!(own(&images, &mine));
     }
 }

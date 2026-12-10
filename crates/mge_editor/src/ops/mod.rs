@@ -685,4 +685,63 @@ pub mod tests {
         );
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn a_request_given_up_on_while_queued_never_runs() {
+        let (editor, root) = editor("queued_cancel");
+        let mut world = World::new();
+        world.insert_resource(editor);
+        let (sender, queue) = channel(Mode::Headless, || {});
+        world.insert_resource(queue);
+        let (answer, cancel) = sender.call("map_create", json!({"name": "never"}));
+        cancel.store(true, Ordering::Relaxed);
+        pump(&mut world);
+        // Reply has no Debug, so the error is taken out by hand
+        let Err(error) = answer.try_recv().unwrap() else {
+            panic!("a cancelled request ran");
+        };
+        assert_eq!(error.code, OpError::CANCELLED);
+        assert!(!root.join("maps/never.map.ron").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_job_is_stopped_while_something_waits_for_it() {
+        let (editor, root) = editor("cancel_beside");
+        let mut world = World::new();
+        world.insert_resource(editor);
+        let (sender, queue) = channel(Mode::Headless, || {});
+        world.insert_resource(queue);
+        let job = crate::jobs::Job::start("Waiting on a cancel", |context| {
+            while !context.cancel().load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Ok(())
+        })
+        .stoppable();
+        let id = crate::jobs::running()
+            .into_iter()
+            .find(|job| job.label == "Waiting on a cancel")
+            .unwrap()
+            .id;
+        let (waited, _) = sender.call("job_wait", json!({"id": id, "seconds": 20}));
+        pump(&mut world);
+        // the wait goes on, the cancel does not queue up behind it
+        let (stopped, _) = sender.call("job_cancel", json!({"id": id}));
+        pump(&mut world);
+        assert!(matches!(stopped.try_recv(), Ok(Ok(_))));
+        assert!(job.wait().is_ok());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let answer = loop {
+            pump(&mut world);
+            if let Ok(answer) = waited.try_recv() {
+                break answer;
+            }
+            assert!(std::time::Instant::now() < deadline, "the wait never ended");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+        let Ok(reply) = answer else { panic!("the wait failed") };
+        assert_eq!(reply.structured["finished"], true);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

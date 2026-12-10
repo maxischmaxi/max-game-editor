@@ -804,4 +804,15 @@ mod tests {
         assert_eq!(number(1e20), "1e20");
         assert_eq!(number(f32::NAN), "0.0");
     }
+
+    #[test]
+    fn a_data_texture_is_marked_as_such() {
+        let mut graph = tinted();
+        if let MaterialNodeKind::Texture { data, .. } = &mut graph.nodes[1].kind {
+            *data = true;
+        }
+        let compiled = graph.compile().unwrap();
+        assert_eq!(compiled.data, vec![true]);
+        assert_eq!(tinted().compile().unwrap().data, vec![false]);
+    }
 }

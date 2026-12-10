@@ -1546,4 +1546,15 @@ mod tests {
         assert_eq!(output.lines.len(), Output::CAP);
         assert_eq!(output.lines[0].text, "2");
     }
+
+    #[test]
+    fn lines_past_the_cap_count_as_dropped() {
+        let mut output = Output::default();
+        for at in 0..Output::CAP + 3 {
+            output.push(Line { text: at.to_string(), error: false });
+        }
+        assert_eq!(output.lines.len(), Output::CAP);
+        assert_eq!(output.dropped, 3);
+        assert_eq!(output.lines[0].text, "3");
+    }
 }

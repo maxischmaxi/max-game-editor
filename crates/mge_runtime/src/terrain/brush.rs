@@ -662,4 +662,11 @@ mod tests {
         let middle = field.height_at(Vec2::new(7.0, 8.0)).unwrap();
         assert!((middle - 2.5).abs() < 0.05, "{middle}");
     }
+
+    #[test]
+    fn removing_a_layer_leaves_tiles_without_it_alone() {
+        let mut field = field();
+        remove_layer(&mut field, 1);
+        assert!(field.take_changed().is_empty());
+    }
 }
