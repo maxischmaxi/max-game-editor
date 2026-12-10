@@ -290,6 +290,7 @@ pub mod mipmaps;
 pub mod paths;
 pub mod spline;
 pub mod water;
+pub mod glass;
 pub mod wind;
 #[cfg(feature = "avian2d")]
 mod physics2d;
@@ -611,6 +612,7 @@ impl Plugin for MgePlugin {
         bevy::asset::embedded_asset!(app, "surface.wesl");
         bevy::asset::embedded_asset!(app, "terrain.wesl");
         bevy::asset::embedded_asset!(app, "water.wesl");
+        bevy::asset::embedded_asset!(app, "screen_reflection.wesl");
         bevy::asset::embedded_asset!(app, "sky/sky.wesl");
         bevy::asset::embedded_asset!(app, "particles/particles.wesl");
         bevy::asset::embedded_asset!(app, "particles/buffer.wesl");
@@ -671,6 +673,7 @@ impl Plugin for MgePlugin {
         sky::plugin(app, self.sky.clone());
         look::plugin(app);
         wind::plugin(app);
+        glass::plugin(app);
         probe::plugin(app, rendered);
         graphics::plugin(app, self.graphics.clone(), self.graphics_config.clone());
         if rendered {

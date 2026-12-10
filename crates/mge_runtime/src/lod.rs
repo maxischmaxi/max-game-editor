@@ -814,6 +814,7 @@ type Primitive<'a> = (
     &'a Transform,
     Option<&'a ChildOf>,
     Option<&'a MeshMaterial3d<StandardMaterial>>,
+    Option<&'a crate::glass::Glassed>,
     Option<&'a MeshMaterial3d<MgeShaderMaterial>>,
     Option<&'a SkinnedMesh>,
     Option<&'a MeshMorphWeights>,
@@ -1064,6 +1065,7 @@ fn copy(
         transform,
         parent,
         standard,
+        glassed,
         shader,
         skin,
         morph,
@@ -1092,6 +1094,10 @@ fn copy(
     ));
     if let Some(material) = standard {
         copy.insert(material.clone());
+    }
+    // drawn as glass for now, the copy becomes glass by itself
+    if let Some(glassed) = glassed {
+        copy.insert(MeshMaterial3d(glassed.original.clone()));
     }
     if let Some(material) = shader {
         copy.insert(material.clone());

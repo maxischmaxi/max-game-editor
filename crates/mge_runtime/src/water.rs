@@ -19,7 +19,7 @@ use bevy::{
     render::render_resource::{
         AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
     },
-    shader::{ShaderDefVal, ShaderRef},
+    shader::ShaderRef,
 };
 use mge_format::{SeaDef, WaterDef, WaterLook, WaterShape};
 
@@ -176,15 +176,7 @@ impl MaterialExtension for WaterExt {
         _layout: &MeshVertexBufferLayoutRef,
         _key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        // the transmission only routes the water into its pass, the blur of
-        // what lies behind would cost without showing
-        if let Some(fragment) = descriptor.fragment.as_mut() {
-            fragment.shader_defs.retain(|def| {
-                !matches!(def, ShaderDefVal::Bool(name, _)
-                    if name.starts_with("STANDARD_MATERIAL_SPECULAR_TRANSMISSION")
-                        || name == "STANDARD_MATERIAL_DIFFUSE_OR_SPECULAR_TRANSMISSION")
-            });
-        }
+        crate::glass::strip_transmission(descriptor);
         Ok(())
     }
 }
@@ -202,7 +194,7 @@ pub fn material(look: &WaterLook, normal_map: Option<Handle<Image>>, depth: bool
             // brings the water into the transmissive pass of cameras with
             // screen reflections, there it sees the lit scene it mirrors;
             // so little lets nothing visible through
-            specular_transmission: 0.0001,
+            specular_transmission: crate::glass::ROUTING_TRANSMISSION,
             ..default()
         },
         extension: WaterExt {

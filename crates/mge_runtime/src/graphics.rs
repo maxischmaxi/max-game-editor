@@ -1106,7 +1106,7 @@ fn cameras(
 
 /// Whether the scene is drawn deferred, for screen reflections. That holds
 /// for the whole app, a material is prepared for one way of drawing.
-fn wants_deferred(settings: &GraphicsSettings, config: &GraphicsConfig) -> bool {
+pub(crate) fn wants_deferred(settings: &GraphicsSettings, config: &GraphicsConfig) -> bool {
     config.cameras && settings.clone().clamped().effects.screen_reflections
 }
 

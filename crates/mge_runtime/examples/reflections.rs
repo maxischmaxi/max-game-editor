@@ -72,6 +72,17 @@ fn setup(
         })),
         Transform::from_xyz(-1.5, 0.8, 2.0),
     ));
+    // a pane of glass, blended like the water, mirrors as glass of the engine
+    commands.spawn((
+        Mesh3d(meshes.add(Cuboid::new(3.0, 2.0, 0.05))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: Color::srgba(0.7, 0.85, 0.9, 0.2),
+            perceptual_roughness: 0.05,
+            alpha_mode: AlphaMode::Blend,
+            ..default()
+        })),
+        Transform::from_xyz(1.6, 1.0, 2.4).with_rotation(Quat::from_rotation_y(-1.25)),
+    ));
     commands.spawn((
         Camera3d::default(),
         mge_runtime::water::WantsDepthPrepass,

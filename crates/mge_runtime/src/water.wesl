@@ -16,15 +16,14 @@ import bevy_pbr::render::{
     mesh_functions,
     mesh_view_bindings::globals,
     forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
-    view_transformations::{position_world_to_clip, depth_ndc_to_view_z, position_world_to_view},
-    utils::interleaved_gradient_noise,
+    view_transformations::{position_world_to_clip, depth_ndc_to_view_z},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 @if(DEPTH_PREPASS)
 import bevy_pbr::prepass::utils::prepass_depth;
 @if(DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE)
-import bevy_pbr::render::mesh_view_bindings::{view, view_transmission_texture, view_transmission_sampler};
+import mge_runtime::screen_reflection::{trace, mirrored};
 
 struct Params {
     shallow: vec4<f32>,
@@ -102,60 +101,6 @@ fn slope(place: vec2<f32>, pixel: f32) -> vec2<f32> {
     return sum;
 }
 
-// steps of the ray through the screen, and how far it reaches at most
-const REFLECTION_STEPS: u32 = 40u;
-const REFLECTION_REACH: f32 = 200.0;
-
-// colour of what the reflection meets and how surely it met it, from the
-// lit scene behind the water
-@if(DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE)
-fn screen_reflection(world: vec3<f32>, normal: vec3<f32>, frag_coord: vec4<f32>) -> vec4<f32> {
-    let eye = normalize(world - view.world_position);
-    let ray = reflect(eye, normal);
-    // the ray stays in front of the camera
-    let start_z = position_world_to_view(world).z;
-    let ray_z = (view.view_from_world * vec4<f32>(ray, 0.0)).z;
-    var reach = REFLECTION_REACH;
-    if ray_z > 0.0 {
-        reach = min(reach, (-start_z * 0.95) / ray_z);
-    }
-    if reach < 0.01 {
-        return vec4<f32>(0.0);
-    }
-    let start = view.clip_from_world * vec4<f32>(world, 1.0);
-    let end = view.clip_from_world * vec4<f32>(world + ray * reach, 1.0);
-    let size = view.viewport.zw;
-    let jitter = interleaved_gradient_noise(frag_coord.xy, globals.frame_count);
-
-    var before = 0.0;
-    for (var step = 1u; step <= REFLECTION_STEPS; step += 1u) {
-        // steps grow with the distance, close by the ray needs to be finer
-        let share = (f32(step) - jitter) / f32(REFLECTION_STEPS);
-        let along = share * share;
-        let clip = mix(start, end, along);
-        let ndc = clip.xyz / clip.w;
-        let uv = ndc.xy * vec2<f32>(0.5, -0.5) + 0.5;
-        if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) {
-            break;
-        }
-        let pixel = uv * size;
-        let scene = depth_ndc_to_view_z(prepass_depth(vec4<f32>(pixel, 0.0, 0.0), 0u));
-        let here = depth_ndc_to_view_z(ndc.z);
-        // the ray went behind what the camera sees
-        let gap = scene - here;
-        let thickness = 0.3 + abs(here) * 0.03 + (along - before) * reach;
-        if gap > 0.0 && gap < thickness {
-            // fades where the screen ends and the ray runs out
-            let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
-            let sure = saturate(edge * 12.0) * (1.0 - share * share);
-            let color = textureSampleLevel(view_transmission_texture, view_transmission_sampler, uv, 0.0).rgb;
-            return vec4<f32>(color, sure);
-        }
-        before = along;
-    }
-    return vec4<f32>(0.0);
-}
-
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
@@ -193,16 +138,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
 
 @if(DEPTH_PREPASS && VIEW_TRANSMISSION_TEXTURE) {
-    let found = screen_reflection(in.world_position.xyz, normal, in.position);
-    // smooth water mirrors, rough water scatters the reflection
-    let calm = 1.0 - smoothstep(0.3, 0.7, pbr_input.material.perceptual_roughness);
-    let facing = saturate(dot(normal, pbr_input.V));
-    let fresnel = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
-    let mirror = saturate(fresnel * found.a * calm);
-    // blended over what lies behind: the reflection covers it where it shows
-    let alpha = mirror + out.color.a * (1.0 - mirror);
-    let lit = found.rgb * mirror + out.color.rgb * out.color.a * (1.0 - mirror);
-    out.color = vec4<f32>(lit / max(alpha, 0.0001), alpha);
+    let found = trace(in.world_position.xyz, normal, in.position);
+    out.color = mirrored(out.color, found, normal, pbr_input.V, pbr_input.material.perceptual_roughness, 0.02);
 }
     return out;
 }

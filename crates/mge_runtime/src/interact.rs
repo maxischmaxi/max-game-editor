@@ -425,7 +425,10 @@ mod active {
         event: On<Add<Hovered3d>>,
         interactables: Query<&Interactable>,
         children: Query<&Children>,
-        meshes: Query<&MeshMaterial3d<StandardMaterial>, Without<Highlighted>>,
+        meshes: Query<
+            (Option<&MeshMaterial3d<StandardMaterial>>, Option<&crate::glass::Glassed>),
+            Without<Highlighted>,
+        >,
         mut sprites: Query<&mut Sprite, Without<TintedSprite>>,
         materials: Option<ResMut<Assets<StandardMaterial>>>,
         mut commands: Commands,
@@ -437,13 +440,18 @@ mod active {
         let tint = tint.to_linear();
         let mut materials = materials;
         for part in std::iter::once(owner).chain(children.iter_descendants(owner)) {
-            if let Ok(shown) = meshes.get(part)
+            // glass is lit through the material it was made of, it turns into
+            // glass again by itself
+            let shown = meshes.get(part).ok().and_then(|(standard, glassed)| {
+                standard.map(|standard| &standard.0).or(glassed.map(|glassed| &glassed.original))
+            });
+            if let Some(shown) = shown
                 && let Some(materials) = &mut materials
-                && let Some(mut lit) = materials.get(&shown.0).cloned()
+                && let Some(mut lit) = materials.get(shown).cloned()
             {
                 let alpha = lit.emissive.alpha;
                 lit.emissive = (lit.emissive + tint).with_alpha(alpha);
-                let original = shown.0.clone();
+                let original = shown.clone();
                 commands
                     .entity(part)
                     .insert((MeshMaterial3d(materials.add(lit)), Highlighted { original }));
