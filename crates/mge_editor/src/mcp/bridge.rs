@@ -13,7 +13,10 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::{discovery::Instance, handler::unbase64};
+use super::{
+    discovery::Instance,
+    handler::{Toolset, unbase64},
+};
 use crate::{
     cli,
     ops::{OpError, OpResult, Png, Reply},
@@ -66,8 +69,8 @@ fn greeted(reader: &mut BufReader<TcpStream>) -> Result<(), String> {
 
 /// Carries stdin to the instance and its answers to stdout until one side ends, and
 /// answers with the exit code.
-pub fn relay(instance: &Instance) -> i32 {
-    let mut reader = match open(instance, json!({"role": "mcp"})) {
+pub fn relay(instance: &Instance, tools: &Toolset) -> i32 {
+    let mut reader = match open(instance, json!({"role": "mcp", "tools": tools.text()})) {
         Ok(reader) => reader,
         Err(error) => {
             eprintln!("error: could not reach the editor: {error}");

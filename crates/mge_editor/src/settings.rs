@@ -59,6 +59,8 @@ pub struct Settings {
     pub mcp_enabled: bool,
     /// Port the server answers http on, zero takes any free one.
     pub mcp_port: u16,
+    /// Folders of coding agents that are not found by themselves.
+    pub agent_dirs: Vec<std::path::PathBuf>,
     /// Colors last set in color fields, newest first.
     pub recent_colors: Vec<mge_format::Rgba>,
     /// Colors saved by the user in the color picker.
@@ -98,6 +100,7 @@ impl Default for Settings {
             assets_descending: false,
             mcp_enabled: false,
             mcp_port: 0,
+            agent_dirs: Vec::new(),
             recent_colors: Vec::new(),
             color_palette: Vec::new(),
             keys: default(),

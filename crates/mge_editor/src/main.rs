@@ -4,6 +4,7 @@
 //! The start window loads a project by starting the editor again with
 //! `--handoff`, which opens its window once everything is loaded.
 
+mod agents;
 mod anim;
 mod anim_graph;
 mod behavior_graph;
@@ -16,6 +17,7 @@ mod camera;
 mod cli;
 mod collider;
 mod decal_edit;
+mod doc_schema;
 mod docs_site;
 mod export;
 mod fbx;
@@ -413,6 +415,7 @@ fn main() {
     app.add_plugins(decal_edit::plugin);
     app.add_plugins(volume_fit::plugin);
     app.add_plugins(beside::plugin);
+    app.add_plugins(agents::ui::plugin);
     match bench {
         Some(config) => bench::plugin(&mut app, config),
         None => pace::plugin(&mut app),

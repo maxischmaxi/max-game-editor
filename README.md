@@ -136,6 +136,11 @@ window work too (screenshot, camera, selection, generating colliders and
 detail levels). Otherwise the project is opened without a window. The server
 of the editor listens on this computer only and wants a token.
 
+`mge_editor agents install` gives the coding agents on this computer (Claude
+Code, Codex, Gemini CLI, opencode, Copilot CLI, Cursor, Windsurf) a skill that
+teaches them the editor, and the server entry; Settings › Agents does the same
+with a switch per agent. More in [docs/agents.md](docs/agents.md).
+
 ## Crates
 
 | crate          | what it is                                                                                  |

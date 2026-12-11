@@ -70,13 +70,19 @@ pub const OPS: &[OpSpec] = &[
         "screenshot",
         "Take a picture of the editor",
         "A picture of what the editor shows: the viewport alone, the whole window with its panels, \
-         or a window of its own like the profiler. Use it to check how a scene looks.",
+         or a window of its own like the profiler. Use it to check how a scene looks. With `view` \
+         the camera looks from above, the front, the side or at an angle for the picture and \
+         goes back afterwards; `ids` frames these entities, `focus` and `distance` place it.",
         || {
             object(
                 json!({
                     "target": {"type": "string", "enum": ["viewport", "window"], "description": "Default viewport."},
                     "max_size": {"type": "integer", "description": "Longest side in pixels, default 1280."},
                     "panel": {"type": "string", "enum": PANELS, "description": "Takes this window of its own instead, it has to be shown."},
+                    "view": {"type": "string", "enum": ["top", "front", "side", "iso"], "description": "Looks from there, default the camera as it is."},
+                    "ids": {"type": "array", "items": {"type": "integer"}, "description": "Entities of the open document the picture frames."},
+                    "focus": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                    "distance": {"type": "number", "exclusiveMinimum": 0},
                 }),
                 &[],
             )
@@ -195,15 +201,29 @@ pub const OPS: &[OpSpec] = &[
         "overlay_set",
         "view",
         "overlay",
-        "Set what the viewport shows on top",
-        "The stream cells of the open map with the distances it streams at (`cells`), and the \
-         other maps that are shown beside the open one (`beside`, by name, replaces the list). \
-         Maps beside are only looked at, they cannot be selected. Answers with both.",
+        "Set what the viewport shows",
+        "What the viewport draws besides the scene: stream `cells`, `colliders`, detail levels \
+         tinted (`lod`), playing `effects`, moving `paths`, the depth of field of the selected \
+         camera (`dof`), fog and bloom of the sky (`sky_effects`) and the other maps `beside` \
+         the open one (by name, replaces the list, only looked at). `hide` and `lock` keep \
+         entities out of view or from being picked, `show` and `unlock` undo it, none of it is \
+         saved. `hour`, `day` and `clock` set the time the sky shows at. Answers with all of it.",
         || {
+            let ids = json!({"type": "array", "items": {"type": "integer"}});
             object(
                 json!({
                     "cells": {"type": "boolean"},
+                    "colliders": {"type": "boolean"},
+                    "lod": {"type": "boolean"},
+                    "effects": {"type": "boolean"},
+                    "paths": {"type": "boolean"},
+                    "dof": {"type": "boolean"},
+                    "sky_effects": {"type": "boolean"},
                     "beside": {"type": "array", "items": {"type": "string"}},
+                    "hide": ids, "show": ids, "lock": ids, "unlock": ids,
+                    "hour": {"type": "number", "minimum": 0, "maximum": 24, "description": "Hour of the day the sky shows."},
+                    "day": {"type": "integer", "minimum": 0, "description": "Day of the year, moves the moons."},
+                    "clock": {"type": "boolean", "description": "Lets the time of the sky run."},
                 }),
                 &[],
             )
@@ -222,6 +242,7 @@ pub const OPS: &[OpSpec] = &[
                 json!({
                     "panel": {"type": "string", "enum": PANELS},
                     "shown": {"type": "boolean", "description": "Default true."},
+                    "search": {"type": "string", "description": "Settings only: shows the settings this finds, like the search field."},
                 }),
                 &["panel"],
             )
@@ -322,6 +343,75 @@ struct Shot {
     target: Option<String>,
     max_size: Option<u32>,
     panel: Option<String>,
+    view: Option<String>,
+    #[serde(default)]
+    ids: Vec<u64>,
+    focus: Option<[f32; 3]>,
+    distance: Option<f32>,
+}
+
+/// Frames a picture is put off by after the camera moved for it.
+const SETTLE: u8 = 3;
+
+/// Where the camera looks for a picture, from the arguments of a screenshot.
+fn pose(ctx: &mut Ctx, args: &Shot) -> Result<Option<OrbitCamera>, OpError> {
+    if args.view.is_none() && args.ids.is_empty() && args.focus.is_none() && args.distance.is_none()
+    {
+        return Ok(None);
+    }
+    if args.panel.is_some() || args.target.as_deref() == Some("window") && args.view.is_some() {
+        return Err(OpError::invalid(
+            "view, ids, focus and distance are for the viewport",
+        ));
+    }
+    let mut orbit = orbit(ctx, |orbit| orbit.clone())?;
+    if let Some(view) = &args.view {
+        if orbit.flat {
+            return Err(OpError::invalid("a map in 2d is only seen from the front"));
+        }
+        let (yaw, pitch) = match view.as_str() {
+            "top" => (0.0, -89.9),
+            "front" => (0.0, -5.0),
+            "side" => (90.0, -5.0),
+            "iso" => (45.0, -35.0),
+            other => {
+                return Err(OpError::invalid(format!(
+                    "no view {other:?}, there is top, front, side and iso"
+                )));
+            }
+        };
+        (orbit.yaw, orbit.pitch) = (f32::to_radians(yaw), f32::to_radians(pitch));
+    }
+    if !args.ids.is_empty() {
+        let ids = known(ctx.editor, &args.ids)?;
+        let index = (ctx.world)
+            .get_resource::<crate::preview::LiveIndex>()
+            .map(|index| index.0.clone())
+            .unwrap_or_default();
+        let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+        for id in ids {
+            let drawn =
+                (index.get(&id).copied()).and_then(|live| super::entity::mesh_box(ctx.world, live));
+            let (from, to) = drawn.unwrap_or_else(|| {
+                let at: Vec3 = super::entity::world_of(ctx.editor.map(), id)
+                    .unwrap_or_default()
+                    .translation
+                    .into();
+                (at - Vec3::ONE, at + Vec3::ONE)
+            });
+            (low, high) = (low.min(from), high.max(to));
+        }
+        orbit.focus = (low + high) / 2.0;
+        let reach = (high - low).length().max(1.0);
+        orbit.distance = if orbit.flat { reach * 1.1 } else { reach * 1.2 };
+    }
+    if let Some(focus) = args.focus {
+        orbit.focus = Vec3::from_array(focus);
+    }
+    if let Some(distance) = args.distance {
+        orbit.distance = distance;
+    }
+    Ok(Some(orbit))
 }
 
 /// The window of its own a panel of [`PANELS`] is shown in.
@@ -353,6 +443,7 @@ fn screenshot(ctx: &mut Ctx, args: Value) -> Outcome {
     let start = (|| {
         let args: Shot = parse(args)?;
         let side = args.max_size.unwrap_or(SIDE).clamp(16, 8192);
+        let posed = pose(ctx, &args)?;
         if let Some(panel) = &args.panel {
             let kind = panel_kind(panel).ok_or_else(|| {
                 OpError::invalid(format!(
@@ -360,7 +451,7 @@ fn screenshot(ctx: &mut Ctx, args: Value) -> Outcome {
                     PANELS.join(", ")
                 ))
             })?;
-            return Ok((Some(kind), true, side));
+            return Ok((Some(kind), true, side, posed));
         }
         let whole = match args.target.as_deref() {
             None | Some("viewport") => false,
@@ -376,14 +467,18 @@ fn screenshot(ctx: &mut Ctx, args: Value) -> Outcome {
                 "this workspace has no viewport, the target window shows it",
             ));
         }
-        Ok((None, whole, side))
+        Ok((None, whole, side, posed))
     })();
-    begun(start, |(panel, whole, side)| {
+    begun(start, |(panel, whole, side, posed)| {
         let taken: Arc<Mutex<Option<image::DynamicImage>>> = Arc::default();
         let failed = Arc::new(Mutex::new(false));
         let since = Instant::now();
         let mut asked = false;
-        Outcome::Pending(Box::new(move |ctx| {
+        // the camera as it was, while it looks elsewhere for the picture
+        let mut before: Option<OrbitCamera> = None;
+        let mut settle = 0;
+        let mut posed = posed;
+        let mut shoot = move |ctx: &mut Ctx| {
             if !asked {
                 // an editor that just started swaps its window for the one of the project
                 let window = match panel {
@@ -457,6 +552,26 @@ fn screenshot(ctx: &mut Ctx, args: Value) -> Outcome {
                 text,
                 images: vec![Png(bytes)],
             }))
+        };
+        Outcome::Pending(Box::new(move |ctx| {
+            if let Some(wanted) = posed.take() {
+                match orbit(ctx, |orbit| std::mem::replace(orbit, wanted)) {
+                    Ok(old) => before = Some(old),
+                    Err(error) => return Some(Err(error)),
+                }
+                settle = SETTLE;
+            }
+            if settle > 0 {
+                settle -= 1;
+                return None;
+            }
+            let result = shoot(ctx);
+            if result.is_some()
+                && let Some(old) = before.take()
+            {
+                let _ = orbit(ctx, |orbit| *orbit = old);
+            }
+            result
         }))
     })
 }
@@ -640,37 +755,98 @@ fn workspace_set(ctx: &mut Ctx, args: Value) -> OpResult {
 #[serde(deny_unknown_fields)]
 struct OverlaySet {
     cells: Option<bool>,
+    colliders: Option<bool>,
+    lod: Option<bool>,
+    effects: Option<bool>,
+    paths: Option<bool>,
+    dof: Option<bool>,
+    sky_effects: Option<bool>,
     beside: Option<Vec<String>>,
+    #[serde(default)]
+    hide: Vec<u64>,
+    #[serde(default)]
+    show: Vec<u64>,
+    #[serde(default)]
+    lock: Vec<u64>,
+    #[serde(default)]
+    unlock: Vec<u64>,
+    hour: Option<f32>,
+    day: Option<u32>,
+    clock: Option<bool>,
 }
 
 fn overlay_set(ctx: &mut Ctx, args: Value) -> OpResult {
     let args: OverlaySet = parse(args)?;
+    let editor = &mut *ctx.editor;
     if let Some(names) = args.beside {
         let mut shown = std::collections::BTreeSet::new();
         for name in &names {
-            let maps = &ctx.editor.project.maps;
+            let maps = &editor.project.maps;
             let Some(index) = maps.iter().position(|map| &map.name == name) else {
                 return Err(OpError::invalid(format!("no map {name:?}")));
             };
-            if !ctx.editor.fits_beside(index) {
+            if !editor.fits_beside(index) {
                 return Err(OpError::invalid(format!(
                     "{name:?} is the open map or of another kind"
                 )));
             }
             shown.insert(index);
         }
-        ctx.editor.shown_maps = shown;
+        editor.shown_maps = shown;
     }
-    if let Some(cells) = args.cells {
-        ctx.editor.show_cells = cells;
+    let (hide, show) = (known(editor, &args.hide)?, known(editor, &args.show)?);
+    let (lock, unlock) = (known(editor, &args.lock)?, known(editor, &args.unlock)?);
+    editor.set_hidden(&hide, true);
+    editor.set_hidden(&show, false);
+    editor.set_locked(&lock, true);
+    editor.set_locked(&unlock, false);
+    for (wanted, flag) in [
+        (args.cells, &mut editor.show_cells),
+        (args.colliders, &mut editor.show_colliders),
+        (args.lod, &mut editor.show_lod),
+        (args.effects, &mut editor.show_effects),
+        (args.paths, &mut editor.animate_paths),
+        (args.dof, &mut editor.preview_dof),
+        (args.sky_effects, &mut editor.sky_effects),
+    ] {
+        if let Some(wanted) = wanted {
+            *flag = wanted;
+        }
     }
-    let maps = &ctx.editor.project.maps;
-    let beside: Vec<&str> = (ctx.editor.maps_beside().into_iter())
+    if let Some(hour) = args.hour {
+        editor.sky_hour = hour.rem_euclid(24.0);
+        editor.sky_playing = false;
+    }
+    if let Some(day) = args.day {
+        editor.sky_day = day;
+    }
+    if let Some(clock) = args.clock {
+        editor.sky_playing = clock;
+    }
+    let maps = &editor.project.maps;
+    let beside: Vec<&str> = (editor.maps_beside().into_iter())
         .map(|index| maps[index].name.as_str())
         .collect();
-    Ok(Reply::data(
-        json!({"cells": ctx.editor.show_cells, "beside": beside}),
-    ))
+    let sorted = |set: &std::collections::HashSet<EntityId>| {
+        let mut ids: Vec<u64> = set.iter().map(|id| id.0).collect();
+        ids.sort_unstable();
+        ids
+    };
+    Ok(Reply::data(json!({
+        "cells": editor.show_cells,
+        "colliders": editor.show_colliders,
+        "lod": editor.show_lod,
+        "effects": editor.show_effects,
+        "paths": editor.animate_paths,
+        "dof": editor.preview_dof,
+        "sky_effects": editor.sky_effects,
+        "beside": beside,
+        "hidden": sorted(&editor.outline.hidden),
+        "locked": sorted(&editor.outline.locked),
+        "hour": editor.sky_hour,
+        "day": editor.sky_day,
+        "clock": editor.sky_playing,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -725,6 +901,7 @@ fn gizmo_set(ctx: &mut Ctx, args: Value) -> OpResult {
 struct PanelShow {
     panel: String,
     shown: Option<bool>,
+    search: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -776,6 +953,10 @@ fn panel_show(ctx: &mut Ctx, args: Value) -> OpResult {
         }
     };
     *flag = shown;
+    if let Some(search) = args.search {
+        editor.settings_view.query = search;
+        editor.settings_view.category = None;
+    }
     Ok(Reply::data(json!({"panel": args.panel, "shown": shown})))
 }
 

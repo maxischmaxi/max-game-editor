@@ -222,9 +222,11 @@ graphics memory drops through compression.
 
 ## Beside the milestones: commands and agents
 
-- [x] every action of the editor as a named operation (`crates/mge_editor/src/ops`), 90 of them
+- [x] every action of the editor as a named operation (`crates/mge_editor/src/ops`), 116 of them
 - [x] `mge_editor <group> <command>` runs one on a project without a window
 - [x] `mge_editor mcp` serves them as tools of the model context protocol, with resources and prompts
+- [x] `mcp --tools core` lists only some of the tools, `ops_list`, `ops_describe` and `ops_call` reach the others; `doc_schema` shows how a kind of document is built, `project_check` gathers every warning of the project
+- [x] a skill `mge-editor` made from the operations, and `mge_editor agents` / Settings › Agents that find the coding agents (every setup of Claude Code too) and put the skill and the server into them
 - [x] an open editor takes commands and agents in when Settings > Agents allows it
 - [x] the tools that need a window were run in one: screenshot, camera, selection, gizmo, panels, sound, colliders, detail levels, impostors
 - [x] retargeting made a clip for a second model in a window; both had the same skeleton, two different ones are still untried

@@ -242,6 +242,51 @@ pub fn file_stem(name: &str) -> String {
     }
 }
 
+/// What a model holds for animation: scenes, meshes with their morph targets,
+/// skins with their bones and the animations with how long they play.
+pub fn about(file: &Path) -> Result<serde_json::Value> {
+    let document = gltf::Gltf::open(file)?.document;
+    let meshes: Vec<serde_json::Value> = (document.meshes())
+        .map(|mesh| {
+            serde_json::json!({
+                "name": mesh.name().unwrap_or_default(),
+                "targets": target_names(&mesh),
+            })
+        })
+        .collect();
+    let skins: Vec<serde_json::Value> = (document.skins())
+        .map(|skin| {
+            let bones: Vec<String> = skin.joints().map(|node| bone_name(&node)).collect();
+            serde_json::json!({"name": skin.name().unwrap_or_default(), "bones": bones})
+        })
+        .collect();
+    let animations: Vec<serde_json::Value> = (document.animations())
+        .map(|animation| {
+            let seconds = (animation.channels())
+                .filter_map(|channel| channel.sampler().input().max())
+                .filter_map(|max| max.get(0).and_then(serde_json::Value::as_f64))
+                .fold(0.0, f64::max);
+            serde_json::json!({
+                "name": animation.name().unwrap_or_default(),
+                "seconds": (seconds * 1000.0).round() / 1000.0,
+                "channels": animation.channels().count(),
+            })
+        })
+        .collect();
+    let scenes: Vec<&str> = document
+        .scenes()
+        .map(|scene| scene.name().unwrap_or_default())
+        .collect();
+    Ok(serde_json::json!({
+        "scenes": scenes,
+        "nodes": document.nodes().count(),
+        "meshes": meshes,
+        "materials": document.materials().count(),
+        "skins": skins,
+        "animations": animations,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

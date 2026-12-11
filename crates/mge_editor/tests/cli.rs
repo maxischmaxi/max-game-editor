@@ -131,6 +131,9 @@ fn the_exit_code_says_what_went_wrong() {
         Some(1)
     );
     assert_eq!(code(&["entity", "nope"]), Some(2));
+    // the other way round it is not a project to open
+    assert_eq!(code(&["editor", "state"]), Some(2));
+    assert!(!std::env::temp_dir().join("editor").exists());
     assert_eq!(
         code(&["entity", "get", "--nope", "1", "--project", path]),
         Some(2)

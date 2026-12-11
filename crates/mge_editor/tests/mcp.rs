@@ -253,3 +253,44 @@ fn a_server_without_a_project_makes_and_opens_one() {
     assert_eq!(client.finish(), Some(0));
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn a_server_lists_some_tools_and_calls_the_others_by_name() {
+    let root = project("toolset");
+    let mut client = Client::start(&["--project", root.to_str().unwrap(), "--tools", "core"]);
+    let listed = client.request("tools/list", json!({}));
+    let names: Vec<&str> = listed["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(names.contains(&"entity_create"), "{names:?}");
+    assert!(names.contains(&"ops_call"), "{names:?}");
+    assert!(!names.contains(&"terrain_edit"), "{names:?}");
+
+    let found = client.call("ops_list", json!({"group": "terrain"}));
+    assert_eq!(found["isError"], false, "{found}");
+    let made = client.call(
+        "ops_call",
+        json!({"name": "map_create", "arguments": {"name": "second"}}),
+    );
+    assert_eq!(made["isError"], false, "{made}");
+    // a tool that is not listed answers when it is named
+    let maps = client.call("doc_list", json!({"kind": "map"}));
+    assert!(maps.to_string().contains("second"), "{maps}");
+    assert_eq!(client.finish(), Some(0));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_server_without_a_project_explains_its_operations() {
+    let mut client = Client::start(&[]);
+    let described = client.call("ops_describe", json!({"name": "terrain_edit"}));
+    assert_eq!(described["isError"], false, "{described}");
+    assert_eq!(
+        described["structuredContent"]["input_schema"]["type"],
+        "object"
+    );
+    assert_eq!(client.finish(), Some(0));
+}

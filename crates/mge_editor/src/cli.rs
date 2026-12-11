@@ -67,7 +67,26 @@ pub fn try_run(args: &[String]) -> Option<i32> {
     if first == "mcp" {
         return Some(crate::mcp::run(&args[2..]));
     }
+    if first == "agents" {
+        return Some(crate::agents::cli::agents(&args[2..]));
+    }
+    if first == "skill" {
+        return Some(crate::agents::cli::skill(&args[2..]));
+    }
     if !ops::groups().contains(&first) {
+        // `editor state` would open a new project named editor
+        let swapped = (args.get(2)).and_then(|group| {
+            ops::all().find(|spec| spec.group == group.as_str() && spec.verb == first)
+        });
+        if let Some(spec) = swapped
+            && !Path::new(first).exists()
+        {
+            eprintln!(
+                "the group comes first: mge_editor {} {}",
+                spec.group, spec.verb
+            );
+            return Some(USAGE);
+        }
         return None;
     }
     Some(match command(first, &args[2..]) {
@@ -128,6 +147,15 @@ fn command(group: &str, rest: &[String]) -> Result<(), Failure> {
         return Ok(());
     }
     let (args, options) = arguments(spec, rest)?;
+    // a call by name is the operation it names
+    let (name, args) =
+        ops::meta::unwrap(spec.name, args).map_err(|error| failure(USAGE, &error, &options))?;
+    let spec = ops::find(&name).unwrap_or(spec);
+    if ops::meta::standalone(spec.name) {
+        let reply = ops::meta::answer(spec.name, ops::Mode::Headless, args)
+            .map_err(|error| failure(FAILED, &error, &options))?;
+        return show(&reply, &options);
+    }
     if spec.name == ops::project::CREATE {
         let reply =
             ops::project::create(args).map_err(|error| failure(FAILED, &error, &options))?;
@@ -328,8 +356,11 @@ fn arguments(spec: &OpSpec, words: &[String]) -> Result<(Value, Options), Failur
                 };
                 let kinds = kinds_of(property);
                 let typed = if kinds == ["boolean"] {
-                    // a switch stands alone, or says =false
-                    match inline.take() {
+                    // a switch stands alone, or says =false or false after it
+                    let after = (inline.is_none())
+                        .then(|| words.next_if(|word| matches!(*word, "true" | "false")))
+                        .flatten();
+                    match inline.take().or(after) {
                         None => Value::Bool(true),
                         Some("true") => Value::Bool(true),
                         Some("false") => Value::Bool(false),
@@ -427,6 +458,8 @@ fn overview() -> String {
          mge_editor <project>                the editor on a project\n\
          mge_editor <group> <command> […]    one operation on a project, without a window\n\
          mge_editor mcp                      the operations as tools for an agent, see mcp --help\n\
+         mge_editor agents                   the coding agents found, see agents --help\n\
+         mge_editor skill write <folder>     writes the skill for agents into a folder\n\
          mge_editor docs-site <folder>       writes the documentation site\n\n\
          groups:\n",
     );
@@ -538,6 +571,14 @@ mod tests {
         assert_eq!(
             args,
             json!({"id": 2, "component": {"Light": {"color": [1, 1, 1]}}, "merge": true})
+        );
+        let spec = ops::find("overlay_set").unwrap();
+        let (args, _) = arguments(spec, &words("--cells false --lod --colliders=true"))
+            .ok()
+            .unwrap();
+        assert_eq!(
+            args,
+            json!({"cells": false, "lod": true, "colliders": true})
         );
 
         let spec = ops::find("entity_create").unwrap();

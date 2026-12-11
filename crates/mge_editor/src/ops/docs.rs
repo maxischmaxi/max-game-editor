@@ -26,7 +26,28 @@ pub const KINDS: &[&str] = &[
     "rig",
 ];
 
+pub const SCHEMA: &str = "doc_schema";
+
 pub const OPS: &[OpSpec] = &[
+    OpSpec {
+        name: SCHEMA,
+        group: "doc",
+        verb: "schema",
+        title: "Shape of a kind of document",
+        description: "The json schema of a kind of document: what doc_get shows and doc_update \
+                      and doc_create take. Fields with a default may be left out. For materials \
+                      also the nodes of a graph with their inputs and outputs.",
+        input_schema: || {
+            object(
+                json!({"kind": {"type": "string", "enum": KINDS}}),
+                &["kind"],
+            )
+        },
+        live_only: false,
+        read_only: true,
+        destructive: false,
+        run: |_, args| super::Outcome::Done(schema(args)),
+    },
     OpSpec {
         name: "doc_list",
         group: "doc",
@@ -77,14 +98,17 @@ pub const OPS: &[OpSpec] = &[
         verb: "open",
         title: "Open a document",
         description: "Makes a map or a prefab the open document, the one edits without `doc` \
-                      go to and the window shows. An animator or a behavior tree, named by its \
-                      path, is shown in its workspace, an effect in the vfx workspace, a cue in \
-                      the inspector.",
+                      go to and the window shows. An animator, a behavior tree or a clip, named \
+                      by its path, is shown in its workspace, an effect in the vfx workspace \
+                      (from its start), an interface in the ui workspace, a sheet in the sprites \
+                      workspace, a cue in the inspector. `time` moves a clip to that second. \
+                      Take a screenshot afterwards to see it.",
         input_schema: || {
             object(
                 json!({
-                    "kind": {"type": "string", "enum": ["map", "prefab", "animator", "behavior", "effect", "cue"]},
+                    "kind": {"type": "string", "enum": ["map", "prefab", "animator", "behavior", "clip", "effect", "interface", "sheet", "cue"]},
                     "name": {"type": "string"},
+                    "time": {"type": "number", "minimum": 0, "description": "Clip only: the second it shows."},
                 }),
                 &["kind", "name"],
             )
@@ -297,6 +321,25 @@ pub fn read(project: &Project, kind: &str, name: &str) -> Result<Value, OpError>
     }
 }
 
+/// Needs no project.
+pub fn schema(args: Value) -> OpResult {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Args {
+        kind: String,
+    }
+    let Args { kind } = parse(args)?;
+    let schema = crate::doc_schema::of(&kind)
+        .ok_or_else(|| unknown_kind(&kind))?
+        .map_err(OpError::failed)?;
+    let mut data = json!({"kind": kind, "schema": schema});
+    if let Some(vocabulary) = crate::doc_schema::vocabulary(&kind) {
+        data["vocabulary"] = vocabulary;
+    }
+    // compact, a schema is long
+    Ok(Reply::said(data.to_string(), data))
+}
+
 pub fn unknown_kind(kind: &str) -> OpError {
     OpError::invalid(format!(
         "{kind:?} is no kind of document, there are: {}",
@@ -361,6 +404,7 @@ fn get(ctx: &mut Ctx, args: Value) -> OpResult {
 struct Open {
     kind: String,
     name: String,
+    time: Option<f32>,
 }
 
 fn open(ctx: &mut Ctx, args: Value) -> OpResult {
@@ -392,6 +436,57 @@ fn open(ctx: &mut Ctx, args: Value) -> OpResult {
             json!({"doc": format!("{}:{}", args.kind, args.name)}),
         ));
     }
+    if args.time.is_some() && args.kind != "clip" {
+        return Err(OpError::invalid("time is for a clip"));
+    }
+    if args.kind == "clip" {
+        let path = mge_format::AssetRef::new(args.name.as_str());
+        let index = (ctx.editor.project.clip(&path)).map_err(|error| {
+            OpError::not_found(format!(
+                "there is no clip {} that can be read: {error}",
+                args.name
+            ))
+        })?;
+        ctx.editor.open_clip(&path);
+        if let Some(time) = args.time {
+            ctx.editor.seek_clip(time);
+        }
+        let clip = &ctx.editor.project.clips[index].def;
+        return Ok(Reply::said(
+            format!(
+                "{} is open at {:.2} s of {:.2} s",
+                args.name, ctx.editor.anim.time, clip.duration
+            ),
+            json!({
+                "doc": format!("clip:{}", args.name),
+                "time": ctx.editor.anim.time,
+                "duration": clip.duration,
+                "model": clip.model.as_ref().map(|model| model.as_str()),
+            }),
+        ));
+    }
+    if args.kind == "interface" || args.kind == "sheet" {
+        load(&mut ctx.editor.project, &args.kind, &args.name);
+        let project = &ctx.editor.project;
+        let index = match args.kind.as_str() {
+            "interface" => project
+                .interfaces
+                .iter()
+                .position(|doc| doc.name == args.name),
+            _ => project.sheets.iter().position(|doc| doc.name == args.name),
+        };
+        let index = index.ok_or_else(|| {
+            OpError::not_found(format!("there is no {} {}", args.kind, args.name))
+        })?;
+        match args.kind.as_str() {
+            "interface" => ctx.editor.open_interface(index),
+            _ => ctx.editor.open_sheet(index),
+        }
+        return Ok(Reply::said(
+            format!("{} is open", args.name),
+            json!({"doc": format!("{}:{}", args.kind, args.name)}),
+        ));
+    }
     if args.kind == "effect" {
         load(&mut ctx.editor.project, &args.kind, &args.name);
         let index = (ctx.editor.project.effects.iter())
@@ -417,7 +512,8 @@ fn open(ctx: &mut Ctx, args: Value) -> OpResult {
     }
     if args.kind != "map" && args.kind != "prefab" {
         return Err(OpError::invalid(
-            "only a map, a prefab, an animator, a behavior tree, an effect or a cue can be opened",
+            "only a map, a prefab, an animator, a behavior tree, a clip, an effect, an interface, \
+             a sheet or a cue can be opened",
         ));
     }
     let doc = format!("{}:{}", args.kind, args.name);

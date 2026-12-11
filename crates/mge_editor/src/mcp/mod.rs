@@ -20,7 +20,7 @@ use serde_json::json;
 
 use self::{
     discovery::Instance,
-    handler::{Control, Handler},
+    handler::{Control, Handler, Toolset},
 };
 use crate::{
     cli,
@@ -30,7 +30,7 @@ use crate::{
 };
 
 const HELP: &str = "\
-mge_editor mcp [--project <folder>] [--headless] [--instance <pid>]
+mge_editor mcp [--project <folder>] [--headless] [--instance <pid>] [--tools <groups>]
 
 Serves the operations of the editor as tools of the model context protocol on stdin and
 stdout. The project is the one named, or the one the current folder is in. When an editor
@@ -40,7 +40,9 @@ project_create and project_switch still work.
 
   --project <folder>   the project to open
   --headless           open the project here even when an editor has it open
-  --instance <pid>     the editor to use when several have the project open";
+  --instance <pid>     the editor to use when several have the project open
+  --tools <groups>     the tools to list: all (default), core, or groups like core,terrain;
+                       the others are still there through ops_list and ops_call";
 
 /// How long a save may take when the project is closed.
 const SAVE: Duration = Duration::from_secs(120);
@@ -50,6 +52,7 @@ struct Options {
     project: Option<PathBuf>,
     headless: bool,
     instance: Option<u32>,
+    tools: Toolset,
 }
 
 fn options(words: &[String]) -> Result<Option<Options>, String> {
@@ -78,6 +81,12 @@ fn options(words: &[String]) -> Result<Option<Options>, String> {
                 options.instance = Some(pid);
             }
             "--headless" => options.headless = true,
+            "--tools" => {
+                let groups = inline
+                    .or_else(|| words.next())
+                    .ok_or("--tools needs groups, e.g. core")?;
+                options.tools = Toolset::parse(groups)?;
+            }
             _ => return Err(format!("mcp has no {word:?}\n\n{HELP}")),
         }
     }
@@ -149,7 +158,7 @@ pub fn run(words: &[String]) -> i32 {
     let root = options.project.or_else(cli::nearest_project);
     if let (Some(root), false) = (&root, options.headless) {
         match dock(root, options.instance) {
-            Some(Docked::To(instance)) => return bridge::relay(&instance),
+            Some(Docked::To(instance)) => return bridge::relay(&instance, &options.tools),
             Some(Docked::Closed(why)) => {
                 eprintln!("error: {why}");
                 return cli::NO_PROJECT;
@@ -182,9 +191,10 @@ pub fn run(words: &[String]) -> i32 {
             .map(|session| session.editor().project.root.clone())
     };
     announce(open(&session).as_deref(), running.as_ref());
+    let listed = handler.with_tools(options.tools);
     server::runtime().spawn(async move {
         use rmcp::ServiceExt;
-        match handler.serve(rmcp::transport::stdio()).await {
+        match listed.serve(rmcp::transport::stdio()).await {
             Ok(service) => {
                 let _ = service.waiting().await;
             }

@@ -32,7 +32,11 @@ Start with editor_state and hierarchy. Entities are named by their id, and by th
 they are in (\"map:<name>\" or \"prefab:<name>\") when that is not the open one. \
 entity_update takes a json merge patch of what entity_get shows. Every change is a step of \
 undo, batch makes several one step and takes all of them back when one fails. Changes are \
-in memory until save.";
+in memory until save.
+
+doc_schema shows how a kind of document is built before doc_create or doc_update, \
+project_check lists what is wrong after a change of many steps. When only some tools are \
+listed, ops_list shows all of them and ops_call runs one that is not.";
 
 /// What a server asks of the thread that owns the project.
 pub enum Control {
@@ -44,6 +48,55 @@ pub enum Control {
     Quit,
 }
 
+/// The groups of operations a server lists as tools, the others stay callable.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Toolset(Option<Vec<String>>);
+
+impl Toolset {
+    /// Reads `all`, `core` or a list of groups like `core,terrain`.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut groups = Vec::new();
+        for word in text
+            .split(',')
+            .map(str::trim)
+            .filter(|word| !word.is_empty())
+        {
+            match word {
+                "all" => return Ok(Self(None)),
+                "core" => groups.extend(ops::meta::CORE.iter().map(|group| (*group).to_owned())),
+                group if ops::groups().contains(&group) => groups.push(group.to_owned()),
+                _ => {
+                    return Err(format!(
+                        "there is no group of tools {word:?}, there are all, core, {}",
+                        ops::groups().join(", ")
+                    ));
+                }
+            }
+        }
+        if groups.is_empty() {
+            return Err("name some groups of tools, or all".to_owned());
+        }
+        Ok(Self(Some(groups)))
+    }
+
+    fn allows(&self, spec: &OpSpec) -> bool {
+        // the way to the others is always there
+        spec.group == ops::meta::GROUP
+            || self
+                .0
+                .as_ref()
+                .is_none_or(|groups| groups.iter().any(|group| group == spec.group))
+    }
+
+    /// What `parse` reads back to this.
+    pub fn text(&self) -> String {
+        match &self.0 {
+            None => "all".to_owned(),
+            Some(groups) => groups.join(","),
+        }
+    }
+}
+
 /// One server, clones share what it talks to.
 #[derive(Clone)]
 pub struct Handler {
@@ -52,6 +105,7 @@ pub struct Handler {
     /// Set when the server itself opens projects, without a window.
     control: Option<mpsc::Sender<Control>>,
     mode: Mode,
+    tools: Toolset,
 }
 
 impl Handler {
@@ -64,6 +118,7 @@ impl Handler {
             sender,
             control: Some(control),
             mode: Mode::Headless,
+            tools: Toolset::default(),
         }
     }
 
@@ -73,7 +128,14 @@ impl Handler {
             sender: Arc::new(RwLock::new(Some(sender))),
             control: None,
             mode: Mode::Live,
+            tools: Toolset::default(),
         }
+    }
+
+    /// The same server, listing only these tools.
+    pub fn with_tools(mut self, tools: Toolset) -> Self {
+        self.tools = tools;
+        self
     }
 
     /// The way to the thread that owns the project, when the server opens projects itself.
@@ -89,7 +151,7 @@ impl Handler {
     }
 
     fn offers(&self, spec: &OpSpec) -> bool {
-        !spec.live_only || self.mode == Mode::Live
+        (!spec.live_only || self.mode == Mode::Live) && self.tools.allows(spec)
     }
 
     fn sender(&self) -> Option<ops::Sender> {
@@ -106,6 +168,11 @@ impl Handler {
         args: Value,
         cancelled: impl Future<Output = ()>,
     ) -> OpResult {
+        let (name, args) = ops::meta::unwrap(name, args)?;
+        let name = name.as_str();
+        if ops::meta::standalone(name) {
+            return ops::meta::answer(name, self.mode, args);
+        }
         if name == ops::project::CREATE {
             // touches no open project
             let made = tokio::task::spawn_blocking(move || ops::project::create(args)).await;
@@ -274,7 +341,10 @@ impl ServerHandler for Handler {
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        ops::find(name).filter(|spec| self.offers(spec)).map(tool)
+        // tools that are not listed still answer when called by name
+        ops::find(name)
+            .filter(|spec| !spec.live_only || self.mode == Mode::Live)
+            .map(tool)
     }
 
     async fn call_tool(

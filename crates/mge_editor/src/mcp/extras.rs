@@ -152,7 +152,7 @@ pub fn prompt(
              2. doc_list for map, prefab, material, table, text and interface: what is there.\n\
              3. hierarchy of the open map, entity_get for what looks important.\n\
              4. schema_components: what the code of the game adds, game_config_get: where the game is.\n\
-             5. messages: does the editor report errors.\n\n\
+             5. messages and project_check: does the editor report errors, what does it warn about.\n\n\
              Then say in a few sentences what kind of game this is, how the maps are built, and what \
              looks unfinished or broken."
                 .to_owned(),
@@ -170,25 +170,30 @@ pub fn prompt(
                      schema_components for what the game adds.\n\
                      - Use what the project has before plain shapes. entity_create with a preset gives the \
                      entries of the add menu, prefab_place puts a prefab into the map.\n\
+                     - asset_place puts a model or material where it belongs, entity_scatter and terrain_scatter \
+                     spread many over an area or along a path, entity_drop sets them onto the ground. \
+                     terrain_sample and entity_bounds tell heights and sizes, entity_find with near finds \
+                     what is around a point.\n\
                      - Group what belongs together under an empty entity with a telling name.\n\
                      - Make every part that stands for itself one batch, so that it is one step of undo.\n\
                      - With a window, screenshot shows the result: look at it and fix what is off. \
                      Without one, read the hierarchy again.\n\
-                     - Leave what is there alone unless the description asks for a change, and save at the end."
+                     - Leave what is there alone unless the description asks for a change.\n\
+                     - project_check at the end shows what is broken, then save."
                 ),
             )
         }
         "fix_messages" => (
             "Fix what the editor reports",
             "The max game editor reports problems. Find out what is behind them.\n\n\
-             1. messages lists what the editor said, the errors matter. game_output has what the last \
-             command of the game wrote.\n\
+             1. messages lists what the editor said, the errors matter. project_check lists what is wrong \
+             with the documents. game_output has what the last command of the game wrote.\n\
              2. For every error find the document, entity or file it is about: doc_get, entity_get, \
              asset_info. texts_check knows what is wrong with the texts.\n\
              3. Fix what is clearly a mistake in the data, as small as possible, and say what you changed. \
              A broken build of the game is fixed in its code, not here: name the file and the line.\n\
              4. Ask before deleting something, and before a change whose intent you can only guess.\n\
-             5. Read messages again at the end and report what is left."
+             5. Read messages and project_check again at the end and report what is left."
                 .to_owned(),
         ),
         _ => return Ok(None),

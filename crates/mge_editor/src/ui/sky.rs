@@ -783,7 +783,8 @@ fn degrees(ui: &mut egui::Ui, radians: &mut f32) {
     }
 }
 
-fn problem_text(problem: &SkyProblem, sky: &SkyDef) -> String {
+/// A problem of a sky in words.
+pub fn problem_text(problem: &SkyProblem, sky: &SkyDef) -> String {
     let name = |index: usize| {
         sky.bodies
             .get(index)

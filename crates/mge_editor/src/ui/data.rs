@@ -1060,25 +1060,7 @@ pub fn row(ui: &mut egui::Ui, editor: &mut Editor) {
         });
     });
     for problem in found.get(index).into_iter().flatten() {
-        let name = |column: usize| def.columns.get(column).map_or("?", |column| &*column.name);
-        let text = match problem {
-            TableProblem::EmptyId { row } => format!("row {} has no id", row + 1),
-            TableProblem::DuplicateId { row } => {
-                let id = def.rows.get(*row).map_or("?", |row| &*row.id);
-                format!("the id {id} is used twice")
-            }
-            TableProblem::DuplicateColumn { column } => {
-                format!("the column {} exists twice", name(*column))
-            }
-            TableProblem::MissingRow { row, column } => {
-                let id = def.rows.get(*row).map_or("?", |row| &*row.id);
-                format!("{id}: {} points at a row that is gone", name(*column))
-            }
-            TableProblem::EmptyStat { row, column } => {
-                let id = def.rows.get(*row).map_or("?", |row| &*row.id);
-                format!("{id}: a modifier in {} names no stat", name(*column))
-            }
-        };
+        let text = problem_text(def, problem);
         ui.label(egui::RichText::new(text).color(theme::WARN));
     }
 
@@ -1295,5 +1277,32 @@ fn plot(ui: &mut egui::Ui, points: &[[f64; 2]], linear: bool, across: &str) {
             font.clone(),
             theme::TEXT,
         );
+    }
+}
+
+/// A problem of a table in words.
+pub fn problem_text(def: &mge_format::TableDef, problem: &TableProblem) -> String {
+    let name = |column: usize| def.columns.get(column).map_or("?", |column| &*column.name);
+    let id = |row: usize| def.rows.get(row).map_or("?", |row| &*row.id);
+    match problem {
+        TableProblem::EmptyId { row } => format!("row {} has no id", row + 1),
+        TableProblem::DuplicateId { row } => format!("the id {} is used twice", id(*row)),
+        TableProblem::DuplicateColumn { column } => {
+            format!("the column {} exists twice", name(*column))
+        }
+        TableProblem::MissingRow { row, column } => {
+            format!(
+                "{}: {} points at a row that is gone",
+                id(*row),
+                name(*column)
+            )
+        }
+        TableProblem::EmptyStat { row, column } => {
+            format!(
+                "{}: a modifier in {} names no stat",
+                id(*row),
+                name(*column)
+            )
+        }
     }
 }

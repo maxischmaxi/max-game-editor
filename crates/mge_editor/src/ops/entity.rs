@@ -2,6 +2,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use bevy::{
+    camera::primitives::Aabb,
+    math::{Affine3A, Vec3, Vec3A},
+    prelude::{Children, Entity, GlobalTransform, World},
+};
 use mge_format::{ComponentDef, EntityDef, EntityId, PropertyValue, TransformDef};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -69,7 +74,8 @@ pub const OPS: &[OpSpec] = &[
         verb: "find",
         title: "Find entities",
         description: "The entities that match everything given: part of the name, a tag, a \
-                      kind of component like \"Light\", the name of a property.",
+                      kind of component like \"Light\", the name of a property, a place in the \
+                      world. With `near` the nearest come first and say how far they are.",
         input_schema: || {
             object(
                 json!({
@@ -78,6 +84,9 @@ pub const OPS: &[OpSpec] = &[
                     "tag": {"type": "string"},
                     "component": {"type": "string", "description": "Kind of a component, like \"Model\"."},
                     "property": {"type": "string", "description": "Name of a property the entity has."},
+                    "near": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "A point [x, y, z] in the world, nearest first."},
+                    "radius": {"type": "number", "description": "With near: only those this close."},
+                    "box": {"type": "array", "items": {"type": "number"}, "minItems": 6, "maxItems": 6, "description": "Only those inside [min x, min y, min z, max x, max y, max z]."},
                     "limit": {"type": "integer", "minimum": 1},
                 }),
                 &[],
@@ -87,6 +96,28 @@ pub const OPS: &[OpSpec] = &[
         read_only: true,
         destructive: false,
         run: done!(find),
+    },
+    OpSpec {
+        name: "entity_bounds",
+        group: "entity",
+        verb: "bounds",
+        title: "Where entities are in the world",
+        description: "Position, rotation and scale of entities in the world, through their \
+                      parents, and the box their children span. With an editor window on the \
+                      document it also has `mesh`, the box of what is drawn.",
+        input_schema: || {
+            object(
+                json!({
+                    "doc": doc_property(),
+                    "ids": {"type": "array", "items": {"type": "integer"}, "minItems": 1},
+                }),
+                &["ids"],
+            )
+        },
+        live_only: false,
+        read_only: true,
+        destructive: false,
+        run: done!(bounds),
     },
     OpSpec {
         name: "entity_create",
@@ -494,17 +525,148 @@ fn get(ctx: &mut Ctx, args: Value) -> OpResult {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Bounds {
+    doc: Option<String>,
+    ids: Vec<u64>,
+}
+
+fn bounds(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: Bounds = parse(args)?;
+    let editor = &*ctx.editor;
+    let addr = resolve(editor, args.doc.as_deref())?;
+    let doc = doc_at(editor, addr);
+    let shown = resolve(editor, None).ok() == Some(addr);
+    let index = (ctx.world)
+        .get_resource::<crate::preview::LiveIndex>()
+        .filter(|_| shown)
+        .map(|index| index.0.clone());
+    let children = children_of(doc);
+    let mut rows = Vec::new();
+    let mut lines = Vec::new();
+    for &id in &args.ids {
+        let entity = entity(doc, id)?;
+        let world = world_of(doc, entity.id).unwrap_or_default();
+        let (scale, rotation, position) = world.to_scale_rotation_translation();
+        // the origins of it and everything below it
+        let (mut low, mut high) = (position, position);
+        let mut below = vec![entity.id];
+        while let Some(parent) = below.pop() {
+            for child in children.get(&Some(parent)).into_iter().flatten() {
+                let at: Vec3 = world_of(doc, child.id)
+                    .unwrap_or_default()
+                    .translation
+                    .into();
+                (low, high) = (low.min(at), high.max(at));
+                below.push(child.id);
+            }
+        }
+        let mesh = (index.as_ref())
+            .and_then(|index| index.get(&entity.id).copied())
+            .and_then(|live| mesh_box(ctx.world, live));
+        let (yaw, pitch, roll) = rotation.to_euler(bevy::math::EulerRot::YXZ);
+        lines.push(match mesh {
+            Some((low, high)) => format!(
+                "{id} {} at {position}, drawn from {low} to {high}",
+                entity.name
+            ),
+            None => format!("{id} {} at {position}", entity.name),
+        });
+        rows.push(json!({
+            "id": id,
+            "name": entity.name,
+            "position": position.to_array(),
+            "rotation": rotation.to_array(),
+            "degrees": [pitch.to_degrees(), yaw.to_degrees(), roll.to_degrees()],
+            "scale": scale.to_array(),
+            "origins": {"min": low.to_array(), "max": high.to_array()},
+            "mesh": mesh.map(|(low, high)| json!({
+                "min": low.to_array(),
+                "max": high.to_array(),
+                "size": (high - low).to_array(),
+            })),
+        }));
+    }
+    Ok(Reply::said(
+        lines.join("\n"),
+        json!({"doc": label(editor, addr), "entities": rows}),
+    ))
+}
+
+/// The box of all that is drawn of an entity and below it, in the world.
+pub(super) fn mesh_box(world: &World, root: Entity) -> Option<(Vec3, Vec3)> {
+    let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    let mut next = vec![root];
+    while let Some(at) = next.pop() {
+        if let (Some(global), Some(aabb)) =
+            (world.get::<GlobalTransform>(at), world.get::<Aabb>(at))
+        {
+            let affine = global.affine();
+            for corner in 0..8 {
+                let sign = Vec3A::new(
+                    if corner & 1 == 0 { -1.0 } else { 1.0 },
+                    if corner & 2 == 0 { -1.0 } else { 1.0 },
+                    if corner & 4 == 0 { -1.0 } else { 1.0 },
+                );
+                let point: Vec3 = affine
+                    .transform_point3a(aabb.center + aabb.half_extents * sign)
+                    .into();
+                (low, high) = (low.min(point), high.max(point));
+            }
+        }
+        if let Some(children) = world.get::<Children>(at) {
+            next.extend(children.iter());
+        }
+    }
+    low.cmple(high).all().then_some((low, high))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Find {
     doc: Option<String>,
     name: Option<String>,
     tag: Option<String>,
     component: Option<String>,
     property: Option<String>,
+    near: Option<[f32; 3]>,
+    radius: Option<f32>,
+    #[serde(rename = "box")]
+    area: Option<[f32; 6]>,
     limit: Option<usize>,
+}
+
+/// Where an entity is in the world of its document, through its parents.
+pub fn world_of(doc: &MapDoc, id: EntityId) -> Option<Affine3A> {
+    let mut at = doc.entity(id)?;
+    let mut world = affine(&at.transform);
+    // a loop of parents ends at the size of the document
+    for _ in 0..doc.def.entities.len() {
+        let Some(parent) = at.parent.and_then(|parent| doc.entity(parent)) else {
+            break;
+        };
+        world = affine(&parent.transform) * world;
+        at = parent;
+    }
+    Some(world)
+}
+
+fn affine(transform: &TransformDef) -> Affine3A {
+    Affine3A::from_scale_rotation_translation(
+        transform.scale,
+        transform.rotation,
+        transform.translation,
+    )
 }
 
 fn find(ctx: &mut Ctx, args: Value) -> OpResult {
     let args: Find = parse(args)?;
+    let numbers = args.near.iter().flatten().chain(args.area.iter().flatten());
+    if !numbers.chain(&args.radius).all(|number| number.is_finite()) {
+        return Err(OpError::invalid("the numbers are finite"));
+    }
+    if args.radius.is_some() && args.near.is_none() {
+        return Err(OpError::invalid("radius goes with near"));
+    }
     let editor = &*ctx.editor;
     let addr = resolve(editor, args.doc.as_deref())?;
     let doc = doc_at(editor, addr);
@@ -529,15 +691,40 @@ fn find(ctx: &mut Ctx, args: Value) -> OpResult {
                     .any(|component| kind_of(component).eq_ignore_ascii_case(kind))
             })
     };
-    let found: Vec<&EntityDef> = doc.def.entities.iter().filter(matches).collect();
+    let spatial = args.near.is_some() || args.area.is_some();
+    let place = |entity: &EntityDef| {
+        world_of(doc, entity.id).map_or(Vec3::ZERO, |world| world.translation.into())
+    };
+    let mut found: Vec<(&EntityDef, Vec3)> = (doc.def.entities.iter())
+        .filter(matches)
+        .map(|entity| (entity, if spatial { place(entity) } else { Vec3::ZERO }))
+        .filter(|(_, at)| {
+            args.area.is_none_or(|[x0, y0, z0, x1, y1, z1]| {
+                let (low, high) = (Vec3::new(x0, y0, z0), Vec3::new(x1, y1, z1));
+                at.cmpge(low.min(high)).all() && at.cmple(low.max(high)).all()
+            })
+        })
+        .collect();
+    if let Some(near) = args.near.map(Vec3::from) {
+        found.retain(|(_, at)| args.radius.is_none_or(|radius| at.distance(near) <= radius));
+        found.sort_by(|(_, a), (_, b)| a.distance(near).total_cmp(&b.distance(near)));
+    }
     let rows: Vec<Value> = found
         .iter()
         .take(limit)
-        .map(|entity| {
+        .map(|(entity, at)| {
             let below = children.get(&Some(entity.id)).map_or(0, Vec::len);
-            Value::Object(row(entity, below))
+            let mut row = row(entity, below);
+            if spatial {
+                row.insert("position".into(), json!(at.to_array()));
+            }
+            if let Some(near) = args.near {
+                row.insert("distance".into(), json!(at.distance(near.into())));
+            }
+            Value::Object(row)
         })
         .collect();
+    let found: Vec<&EntityDef> = found.into_iter().map(|(entity, _)| entity).collect();
     let mut lines: Vec<String> = found
         .iter()
         .take(limit)
@@ -1090,6 +1277,55 @@ mod tests {
             json!({"id": id, "kind": "Camera"}),
         );
         assert_eq!(gone.err().unwrap().code, OpError::NOT_FOUND);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn entities_are_found_where_they_are_in_the_world() {
+        let (mut editor, root) = editor("world_place");
+        let moved = |x: f32, y: f32| json!({"translation": [x, y, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [2.0, 2.0, 2.0]});
+        let house = created(
+            &mut editor,
+            json!({"name": "house", "transform": moved(10.0, 0.0)}),
+        );
+        let door = created(
+            &mut editor,
+            json!({"name": "door", "parent": house, "transform": moved(0.0, 5.0)}),
+        );
+        created(
+            &mut editor,
+            json!({"name": "far", "transform": moved(500.0, 0.0)}),
+        );
+
+        let bounds = run(&mut editor, "entity_bounds", json!({"ids": [door, house]}))
+            .unwrap()
+            .structured;
+        assert_eq!(bounds["entities"][0]["position"], json!([10.0, 10.0, 0.0]));
+        assert_eq!(bounds["entities"][0]["scale"], json!([4.0, 4.0, 4.0]));
+        assert_eq!(
+            bounds["entities"][1]["origins"]["max"],
+            json!([10.0, 10.0, 0.0])
+        );
+
+        let near = run(
+            &mut editor,
+            "entity_find",
+            json!({"near": [10, 9, 0], "radius": 12}),
+        )
+        .unwrap()
+        .structured;
+        assert_eq!(near["total"], 2);
+        assert_eq!(near["entities"][0]["id"], door);
+        assert_eq!(near["entities"][0]["distance"], 1.0);
+        let inside = run(
+            &mut editor,
+            "entity_find",
+            json!({"box": [400, -1, -1, 600, 1, 1]}),
+        )
+        .unwrap()
+        .structured;
+        assert_eq!(inside["entities"][0]["name"], "far");
+        assert_eq!(inside["total"], 1);
         let _ = std::fs::remove_dir_all(root);
     }
 

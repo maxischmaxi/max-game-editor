@@ -133,6 +133,56 @@ pub const OPS: &[OpSpec] = &[
         run: nav_bake,
     },
     OpSpec {
+        name: "terrain_generate",
+        group: "terrain",
+        verb: "generate",
+        title: "Generate a landscape",
+        description: "Fills the terrain of a map with a generated landscape, as the generator of the \
+                      terrain panel does: hills, mountains, an island or flat land over tiles x tiles \
+                      around the origin, optionally carved by water. Replaces the heights there, \
+                      paint and objects stay. One step of undo. Works in the background, job_wait \
+                      waits for it.",
+        input_schema: || {
+            object(
+                json!({
+                    "doc": doc_property(),
+                    "landscape": {"type": "string", "enum": ["hills", "mountains", "island", "flat"], "description": "Default hills."},
+                    "seed": {"type": "integer", "minimum": 0},
+                    "height": {"type": "number", "description": "Of the highest peaks, default 24."},
+                    "feature_size": {"type": "number", "description": "Size of the largest features, default 96."},
+                    "tiles": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 64}, "minItems": 2, "maxItems": 2, "description": "Tiles along x and z, default [4, 4]."},
+                    "erosion": {"type": "integer", "minimum": 0, "description": "Water droplets per tile that carve it, 0 for none, a few thousand look real."},
+                }),
+                &[],
+            )
+        },
+        live_only: false,
+        read_only: false,
+        destructive: false,
+        run: terrain_generate,
+    },
+    OpSpec {
+        name: "nav_path",
+        group: "map",
+        verb: "nav-path",
+        title: "Find a way on the navigation",
+        description: "The way a walker takes from one point to another on the baked navigation mesh of a \
+                      map: its corners and length, or that there is none. Both points may be a little off \
+                      the mesh. Says when the world changed since the bake, nav_bake bakes anew.",
+        input_schema: || {
+            let point =
+                json!({"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3});
+            object(
+                json!({"doc": doc_property(), "from": point, "to": point}),
+                &["from", "to"],
+            )
+        },
+        live_only: false,
+        read_only: true,
+        destructive: false,
+        run: done!(nav_path),
+    },
+    OpSpec {
         name: "light_rebake",
         group: "map",
         verb: "retake-light",
@@ -470,6 +520,175 @@ struct OneDoc {
     doc: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Landscape {
+    doc: Option<String>,
+    landscape: Option<String>,
+    seed: Option<u32>,
+    height: Option<f32>,
+    feature_size: Option<f32>,
+    tiles: Option<[i32; 2]>,
+    erosion: Option<u32>,
+}
+
+fn terrain_generate(ctx: &mut Ctx, args: Value) -> Outcome {
+    use mge_runtime::terrain::generate::{self, GenerateSettings, Landscape as Kind};
+
+    let begun = (|| {
+        let args: Landscape = parse(args)?;
+        let editor = &mut *ctx.editor;
+        let (doc, terrain) = super::map::with_terrain(editor, args.doc.as_deref())?;
+        let default = GenerateSettings::default();
+        let landscape = match args.landscape.as_deref() {
+            None | Some("hills") => Kind::Hills,
+            Some("mountains") => Kind::Mountains,
+            Some("island") => Kind::Island,
+            Some("flat") => Kind::Flat,
+            Some(other) => return Err(OpError::invalid(format!("there is no landscape {other}"))),
+        };
+        let settings = GenerateSettings {
+            landscape,
+            seed: args.seed.unwrap_or(default.seed),
+            height: args.height.unwrap_or(default.height),
+            feature_size: args.feature_size.unwrap_or(default.feature_size),
+            tiles: args
+                .tiles
+                .map_or(default.tiles, |[x, z]| bevy::math::IVec2::new(x, z)),
+            erosion: args.erosion.unwrap_or(0),
+        };
+        if !(settings.height.is_finite() && settings.feature_size > 0.0)
+            || settings.tiles.min_element() < 1
+            || settings.tiles.max_element() > 64
+        {
+            return Err(OpError::invalid(
+                "feature_size is more than 0 and tiles between 1 and 64",
+            ));
+        }
+        let cells = terrain.cells;
+        let cell = terrain.tile_size / cells.max(1) as f32;
+        let job = Job::pooled("Generating the terrain", Priority::Soon, move |context| {
+            let progress = |share: f32| context.progress().set(share);
+            Ok(generate::heights(
+                &settings,
+                cells,
+                cell,
+                &progress,
+                context.cancel(),
+            ))
+        })
+        .stoppable();
+        Ok((doc, settings, job, editor.map().path.clone()))
+    })();
+    let (doc, settings, job, map) = match begun {
+        Ok(begun) => begun,
+        Err(error) => return Outcome::Done(Err(error)),
+    };
+    Outcome::Pending(Box::new(move |ctx| {
+        let heights = match job.poll()? {
+            Ok(Some(heights)) => heights,
+            Ok(None) => {
+                return Some(Err(OpError {
+                    code: OpError::CANCELLED,
+                    message: "stopped, the terrain was not generated".to_owned(),
+                }));
+            }
+            Err(error) => return Some(Err(OpError::failed(error))),
+        };
+        let editor = &mut *ctx.editor;
+        if editor.map().path != map {
+            super::open_for_edit(editor, Some(&doc)).ok()?;
+        }
+        if editor.terrain().is_none() {
+            return Some(Err(OpError::failed(
+                "the terrain is gone, nothing was generated",
+            )));
+        }
+        let mut fits = false;
+        editor.edit_terrain(|field| fits = generate::apply(field, &settings, &heights));
+        if !fits {
+            return Some(Err(OpError::failed(
+                "the terrain changed its size, nothing was generated",
+            )));
+        }
+        editor.seal_history();
+        let field = editor.field();
+        let tiles = field.coords().len();
+        Some(Ok(Reply::said(
+            format!("generated the terrain of {doc}, {tiles} tiles"),
+            json!({"doc": doc, "tiles": tiles}),
+        )))
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NavWay {
+    doc: Option<String>,
+    from: [f32; 3],
+    to: [f32; 3],
+}
+
+fn nav_path(ctx: &mut Ctx, args: Value) -> OpResult {
+    use bevy::math::Vec3;
+    use mge_format::{Document, NavMeshDef};
+    use mge_runtime::nav::NavMesh;
+
+    let args: NavWay = parse(args)?;
+    let editor = &*ctx.editor;
+    let addr = super::resolve(editor, args.doc.as_deref())?;
+    let super::DocAddr::Map(_) = addr else {
+        return Err(OpError::invalid("a prefab has no navigation, name a map"));
+    };
+    let map = super::doc_at(editor, addr);
+    let Some(file) = map.def.nav.mesh.as_ref().map(|file| file.as_str()) else {
+        return Err(OpError::failed(format!(
+            "map {} has no navigation yet, nav_bake bakes it",
+            map.name
+        )));
+    };
+    let bytes = std::fs::read(editor.project.root.join(file))
+        .map_err(|error| OpError::failed(format!("{file} cannot be read: {error}")))?;
+    let def = NavMeshDef::decode(&bytes)
+        .map_err(|error| OpError::failed(format!("{file} cannot be read: {error}")))?;
+    if let Some(problem) = def.problem() {
+        return Err(OpError::failed(format!("{file}: {problem}")));
+    }
+    let stale = crate::nav_bake::hash(&crate::nav_bake::collect(&editor.project, map))
+        != map.def.nav.baked_from;
+    let mesh = NavMesh::new(def);
+    let round = |v: Vec3| [v.x, v.y, v.z].map(|n| (n * 1000.0).round() / 1000.0);
+    let (from, to) = (Vec3::from_array(args.from), Vec3::from_array(args.to));
+    let Some(way) = mesh.path(from, to) else {
+        let off = [("from", from), ("to", to)]
+            .into_iter()
+            .filter(|(_, point)| mesh.snap(*point, mge_runtime::nav::SNAP).is_none())
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>();
+        let text = match off.is_empty() {
+            true => "there is no way between the two".to_owned(),
+            false => format!("{} is off the navigation mesh", off.join(" and ")),
+        };
+        return Ok(Reply::said(
+            text,
+            json!({"found": false, "off_mesh": off, "stale": stale}),
+        ));
+    };
+    let mut text = format!("{:.1} m, {} corners", way.length, way.points.len());
+    if stale {
+        text.push_str(", the world changed since the bake");
+    }
+    Ok(Reply::said(
+        text,
+        json!({
+            "found": true,
+            "length": way.length,
+            "points": way.points.iter().map(|point| round(*point)).collect::<Vec<_>>(),
+            "stale": stale,
+        }),
+    ))
+}
+
 fn nav_bake(ctx: &mut Ctx, args: Value) -> Outcome {
     let begun = (|| {
         let args: OneDoc = parse(args)?;
@@ -604,7 +823,7 @@ struct SettingsSet {
 fn settings_set(ctx: &mut Ctx, args: Value) -> OpResult {
     let args: SettingsSet = parse(args)?;
     // who may work in the editor is the user's to decide
-    for locked in ["mcp_enabled", "mcp_port"] {
+    for locked in ["mcp_enabled", "mcp_port", "agent_dirs"] {
         if args.settings.get(locked).is_some() {
             return Err(OpError::invalid(format!(
                 "{locked} is only changed in the settings window"
@@ -771,6 +990,69 @@ mod tests {
         ctx.editor.light_baking = 0;
         let reply = poll(&mut ctx).unwrap().unwrap();
         assert_eq!(reply.text, "the light was taken in anew");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_landscape_is_generated() {
+        let (mut editor, root) = editor("work_generate");
+        assert!(run(&mut editor, "terrain_generate", json!({})).is_err());
+        run(&mut editor, "terrain_create", json!({"cells": 16})).unwrap();
+        let made = run(
+            &mut editor,
+            "terrain_generate",
+            json!({"landscape": "mountains", "tiles": [2, 2], "height": 40, "seed": 7}),
+        )
+        .unwrap()
+        .structured;
+        assert_eq!(made["tiles"], 4);
+        let field = editor.field();
+        let heights: Vec<f32> = (-10..10)
+            .filter_map(|x| field.height_at(bevy::math::Vec2::new(x as f32, 3.0)))
+            .collect();
+        assert!(
+            heights.iter().any(|height| height.abs() > 0.5),
+            "{heights:?}"
+        );
+        run(&mut editor, "undo", json!({})).unwrap();
+        assert_eq!(
+            editor.field().height_at(bevy::math::Vec2::new(1.0, 3.0)),
+            Some(0.0)
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_way_is_found_on_the_navigation() {
+        let (mut editor, root) = editor("work_nav_path");
+        assert!(
+            run(
+                &mut editor,
+                "nav_path",
+                json!({"from": [0, 0, 0], "to": [1, 0, 1]})
+            )
+            .is_err()
+        );
+        run(&mut editor, "terrain_create", json!({"cells": 16})).unwrap();
+        run(&mut editor, "nav_bake", json!({})).unwrap();
+        let way = run(
+            &mut editor,
+            "nav_path",
+            json!({"from": [2, 0, 2], "to": [12, 0, 12]}),
+        )
+        .unwrap()
+        .structured;
+        assert_eq!(way["found"], true, "{way}");
+        assert_eq!(way["stale"], false);
+        assert!(way["length"].as_f64().unwrap() > 14.0);
+        let off = run(
+            &mut editor,
+            "nav_path",
+            json!({"from": [2, 0, 2], "to": [80, 0, 80]}),
+        )
+        .unwrap()
+        .structured;
+        assert_eq!(off["off_mesh"], json!(["to"]));
         let _ = std::fs::remove_dir_all(root);
     }
 

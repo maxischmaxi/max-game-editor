@@ -1048,6 +1048,22 @@ const ENTRIES: &[Entry] = &[
         same: |_, _| true,
         reset: |_, _| {},
     },
+    Entry {
+        category: Category::Agents,
+        group: crate::agents::ui::GROUP,
+        label: "Skill and server",
+        help: "Gives the coding agents on this computer the skill that teaches them the \
+               editor, and the server that lets them work in it. Agents not found by \
+               themselves are added by their folder: settings of Claude Code, or a folder \
+               named skills.",
+        keywords: "agents skills claude codex gemini opencode copilot cursor windsurf install \
+                   mcp server config folder",
+        reload: false,
+        blocked: |_| None,
+        show: crate::agents::ui::buttons,
+        same: |a, b| a.agent_dirs == b.agent_dirs,
+        reset: |s, d| s.agent_dirs.clone_from(&d.agent_dirs),
+    },
 ];
 
 /// What a client is told, and where the server answers.
@@ -1065,7 +1081,7 @@ fn connection(ui: &mut egui::Ui, _: &mut Settings) {
         )
         .clicked()
     {
-        let config = serde_json::json!({"mcpServers": {"mge_editor": {
+        let config = serde_json::json!({"mcpServers": {crate::agents::SERVER: {
             "type": "http",
             "url": url,
             "headers": {"Authorization": format!("Bearer {}", mcp::discovery::token())},
@@ -1081,7 +1097,7 @@ fn connection(ui: &mut egui::Ui, _: &mut Settings) {
     .clicked()
     {
         let program = std::env::current_exe().unwrap_or_else(|_| "mge_editor".into());
-        let config = serde_json::json!({"mcpServers": {"mge_editor": {
+        let config = serde_json::json!({"mcpServers": {crate::agents::SERVER: {
             "command": program,
             "args": ["mcp", "--project", status.project],
         }}});
@@ -1524,6 +1540,9 @@ fn page(
                                     settings,
                                     &defaults,
                                 );
+                            }
+                            if group == crate::agents::ui::GROUP {
+                                crate::agents::ui::list(ui, settings);
                             }
                         });
                         at = end;

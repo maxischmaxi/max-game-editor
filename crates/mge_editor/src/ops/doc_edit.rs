@@ -33,7 +33,8 @@ pub const OPS: &[OpSpec] = &[
                       sheet, interface, animator, behavior or clip. Without `name` it gets a free one. \
                       `value` is a merge patch on what a new one starts as, in the form doc_get \
                       shows. Animators and clips are named by their path, `model` is the model \
-                      they are for. Answers with the name to use from then on.",
+                      they are for. An effect can start from a `starter`. Answers with the name \
+                      to use from then on.",
         input_schema: || {
             object(
                 json!({
@@ -42,6 +43,7 @@ pub const OPS: &[OpSpec] = &[
                     "value": {"type": "object", "description": "Merge patch on the new document."},
                     "map_kind": {"type": "string", "enum": ["D3", "D2"], "description": "For a map, default D3."},
                     "model": {"type": "string", "description": "For an animator or clip: path of the model."},
+                    "starter": {"type": "string", "enum": crate::vfx_edit::STARTERS, "description": "For an effect: what it starts as."},
                 }),
                 &["kind"],
             )
@@ -152,7 +154,12 @@ fn same<T: Serialize>(one: &T, other: &T) -> bool {
 }
 
 /// Makes `value` the content of a document. Answers whether it changed.
-fn put(editor: &mut Editor, kind: &str, name: &str, value: Value) -> Result<bool, OpError> {
+pub(super) fn put(
+    editor: &mut Editor,
+    kind: &str,
+    name: &str,
+    value: Value,
+) -> Result<bool, OpError> {
     // documents with a step list of their own and a counter of changes
     macro_rules! stepped {
         ($list:ident, $key:ident, $want:expr) => {{
@@ -200,6 +207,12 @@ fn put(editor: &mut Editor, kind: &str, name: &str, value: Value) -> Result<bool
                 .position(|doc| doc.name == name);
             let at = at.ok_or_else(|| missing(kind, name))?;
             let after: MaterialDef = of(value, kind)?;
+            // a graph that cannot make a shader is not taken
+            if let MaterialDef::Graph(graph) = &after {
+                graph
+                    .compile()
+                    .map_err(|error| OpError::invalid(error.to_string()))?;
+            }
             if editor.project.materials[at].def == after {
                 return Ok(false);
             }
@@ -271,6 +284,7 @@ struct Create {
     value: Option<Value>,
     map_kind: Option<MapKind>,
     model: Option<String>,
+    starter: Option<String>,
 }
 
 pub(super) fn create(ctx: &mut Ctx, args: Value) -> OpResult {
@@ -346,7 +360,11 @@ pub(super) fn create(ctx: &mut Ctx, args: Value) -> OpResult {
         }
         "effect" => {
             let name = wished.map_or_else(|| project.free_effect_name("effect"), str::to_owned);
-            let def = Default::default();
+            let def = match args.starter.as_deref() {
+                Some(starter) => crate::vfx_edit::starter(starter)
+                    .ok_or_else(|| OpError::invalid(format!("there is no starter {starter:?}")))?,
+                None => Default::default(),
+            };
             project.add_effect(&name, def).map_err(&made)?;
             name
         }
@@ -869,6 +887,34 @@ mod tests {
             json!({"kind": "map", "name": "cellar"}),
         );
         assert_eq!(last.err().unwrap().code, OpError::FAILED);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_graph_without_an_output_is_refused() {
+        let (mut editor, root) = editor("doc_edit_graph");
+        // a merge patch swaps the variant by clearing the old one
+        let value = json!({"Standard": null, "Graph": {"nodes": [], "links": []}});
+        let made = run(
+            &mut editor,
+            "doc_create",
+            json!({"kind": "material", "name": "glow"}),
+        );
+        made.unwrap();
+        let refused = run(
+            &mut editor,
+            "doc_update",
+            json!({"kind": "material", "name": "glow", "patch": value}),
+        );
+        let error = refused.err().unwrap();
+        assert!(error.message.contains("output"), "{}", error.message);
+        let fine = json!({"Standard": null, "Graph": {}});
+        run(
+            &mut editor,
+            "doc_update",
+            json!({"kind": "material", "name": "glow", "patch": fine}),
+        )
+        .unwrap();
         let _ = std::fs::remove_dir_all(root);
     }
 }

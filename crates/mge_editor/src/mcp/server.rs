@@ -32,7 +32,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     discovery,
-    handler::{Control, Handler},
+    handler::{Control, Handler, Toolset},
 };
 use crate::ops::{OpError, Reply};
 
@@ -213,6 +213,9 @@ struct Hello {
     op: String,
     #[serde(default)]
     args: Value,
+    /// The tools an mcp client is shown.
+    #[serde(default)]
+    tools: Option<String>,
 }
 
 #[derive(Default, Deserialize, PartialEq)]
@@ -277,9 +280,17 @@ async fn pipe(stream: TcpStream, handler: Handler, token: &str, cancel: Cancella
     let say = |answer: Value| format!("{answer}\n").into_bytes();
     match hello.role {
         Role::Mcp => {
+            let tools = match hello.tools.as_deref().map(Toolset::parse).transpose() {
+                Ok(tools) => tools.unwrap_or_default(),
+                Err(why) => {
+                    let _ = writer.write_all(&say(json!({"error": why}))).await;
+                    return;
+                }
+            };
             if writer.write_all(&say(json!({"ok": true}))).await.is_err() {
                 return;
             }
+            let handler = handler.with_tools(tools);
             if let Ok(service) = handler.serve_with_ct((reader, writer), cancel).await {
                 let _ = service.waiting().await;
             }

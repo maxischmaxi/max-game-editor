@@ -1,17 +1,28 @@
 //! The operations of the editor by name. An agent, the command line and the
 //! interface call the same table, and all of them run on the main thread.
 
+pub mod animator;
 pub mod assets;
+pub mod behavior;
+pub mod check;
 pub mod doc_edit;
 pub mod docs;
+pub mod effect;
 pub mod entity;
 pub mod game;
 pub mod history;
+pub mod interface;
 pub mod live;
 pub mod map;
+pub mod material;
+pub mod meta;
+pub mod place;
 pub mod project;
 pub mod read;
+pub mod scene;
 pub mod special;
+pub mod table;
+pub mod text;
 pub mod work;
 
 use std::{
@@ -197,6 +208,15 @@ pub fn all() -> impl Iterator<Item = &'static OpSpec> {
         doc_edit::OPS,
         assets::OPS,
         entity::OPS,
+        place::OPS,
+        scene::OPS,
+        table::OPS,
+        interface::OPS,
+        material::OPS,
+        behavior::OPS,
+        animator::OPS,
+        effect::OPS,
+        text::OPS,
         history::OPS,
         map::OPS,
         project::OPS,
@@ -204,6 +224,8 @@ pub fn all() -> impl Iterator<Item = &'static OpSpec> {
         work::OPS,
         live::OPS,
         special::OPS,
+        check::OPS,
+        meta::OPS,
     ]
     .into_iter()
     .flatten()

@@ -174,36 +174,55 @@ fn operation(text: &mut String, spec: &OpSpec) {
         marks.join(" "),
         spec.description
     );
-    let schema = (spec.input_schema)();
-    let none = Map::new();
-    let properties = schema["properties"].as_object().unwrap_or(&none);
-    if properties.is_empty() {
+    let arguments = arguments(spec);
+    if arguments.is_empty() {
         return;
     }
-    let required: Vec<&str> = (schema["required"].as_array())
-        .map(|names| names.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
     text.push_str("| argument | type | what it is |\n| --- | --- | --- |\n");
-    for (name, property) in properties {
-        let kinds = crate::cli::kinds_of(property);
-        let kind = kinds
-            .iter()
-            .filter(|kind| **kind != "null")
-            .copied()
-            .collect::<Vec<_>>()
-            .join(" or ");
-        let mut about = cell(property["description"].as_str().unwrap_or_default());
-        if required.contains(&name.as_str()) {
+    for argument in arguments {
+        let mut about = cell(&argument.about);
+        if argument.required {
             about = format!("**required** {about}");
         }
         let _ = writeln!(
             text,
-            "| `--{}` | {} | {about} |",
-            name.replace('_', "-"),
-            if kind.is_empty() { "json" } else { &kind }
+            "| `{}` | {} | {about} |",
+            argument.flag, argument.kind
         );
     }
     text.push('\n');
+}
+
+/// One argument of an operation, as a flag of its command.
+pub struct Argument {
+    pub flag: String,
+    pub kind: String,
+    pub required: bool,
+    pub about: String,
+}
+
+pub fn arguments(spec: &OpSpec) -> Vec<Argument> {
+    let schema = (spec.input_schema)();
+    let none = Map::new();
+    let properties = schema["properties"].as_object().unwrap_or(&none);
+    let required: Vec<&str> = (schema["required"].as_array())
+        .map(|names| names.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    (properties.iter())
+        .map(|(name, property)| {
+            let kind = (crate::cli::kinds_of(property).iter())
+                .filter(|kind| **kind != "null")
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" or ");
+            Argument {
+                flag: format!("--{}", name.replace('_', "-")),
+                kind: if kind.is_empty() { "json".into() } else { kind },
+                required: required.contains(&name.as_str()),
+                about: property["description"].as_str().unwrap_or_default().into(),
+            }
+        })
+        .collect()
 }
 
 /// Text that fits into one cell of a table.

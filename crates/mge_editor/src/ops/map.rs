@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use bevy::math::{IVec2, Vec2, Vec3};
 use mge_format::{
-    ComponentDef, EntityId, GroundCoverDef, MapKind, NavSettingsDef, SeaDef, SkyDef, TerrainDef,
-    TerrainLayerDef,
+    BodyLight, CloudPreset, CloudsDef, ComponentDef, EntityId, GroundCoverDef, MapKind,
+    NavSettingsDef, SeaDef, SkyDef, SkyPreset, TerrainDef, TerrainLayerDef,
 };
 use mge_runtime::terrain::{
     brush::{self, Brush, BrushEdit},
@@ -145,7 +145,8 @@ pub const OPS: &[OpSpec] = &[
         "Changes the settings, the sea, the navigation settings or the sky of a map. Each \
          argument is a json merge patch on what doc_get shows under that name, so only what \
          it names changes. null for sea or sky takes them away, a patch on a missing sea or \
-         sky starts from the default one. One step of undo.",
+         sky starts from the default one. sky_preset and clouds_preset start the sky or its \
+         clouds from a ready made one, the sky patch then changes that. One step of undo.",
         || {
             object(
                 json!({
@@ -154,6 +155,8 @@ pub const OPS: &[OpSpec] = &[
                     "sea": {"type": ["object", "null"], "description": "The sea, null removes it."},
                     "nav": {"type": "object", "description": "How the navigation mesh is baked."},
                     "sky": {"type": ["object", "null"], "description": "The sky, null removes it. Maps in 3d only."},
+                    "sky_preset": {"type": "string", "enum": sky_presets(), "description": "A ready made sky to start from, placed lights stay linked."},
+                    "clouds_preset": {"type": "string", "enum": cloud_presets(), "description": "Ready made clouds, clear takes them away."},
                 }),
                 &[],
             )
@@ -214,6 +217,35 @@ pub const OPS: &[OpSpec] = &[
         done!(terrain_layer),
     ),
     op(
+        "terrain_scatter",
+        "terrain",
+        "scatter",
+        "Add, change or remove an object kind",
+        "The objects terrain_edit with the scatter tool strews over the terrain, rocks, trees \
+         and bushes, each a prefab or a model. They are part of the terrain and light to draw; \
+         entity_scatter places entities instead. add appends a kind, update changes the one at \
+         index, remove takes it away with all objects of it.",
+        || {
+            object(
+                json!({
+                    "doc": doc_property(),
+                    "action": {"type": "string", "enum": ["add", "update", "remove"]},
+                    "index": {"type": "integer", "description": "Place of the kind, for update and remove."},
+                    "name": {"type": "string"},
+                    "source": {"type": "string", "description": "Path of a prefab or model."},
+                    "scale": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "Smallest and largest scale."},
+                    "random_yaw": {"type": "boolean"},
+                    "align": {"type": "number", "description": "0 keeps them upright, 1 tilts them onto the slope."},
+                    "cull_distance": {"type": "number", "description": "Not drawn further away, 0 draws them always."},
+                    "sway": {"type": "number", "description": "How much the wind moves them, 0 leaves them stiff."},
+                }),
+                &["action"],
+            )
+        },
+        false,
+        done!(terrain_scatter),
+    ),
+    op(
         "terrain_cover",
         "terrain",
         "cover",
@@ -259,7 +291,8 @@ pub const OPS: &[OpSpec] = &[
          30 units in the middle of the brush, flatten pulls it to height, smooth, noise and \
          erode shape it, paint and erase work on a material layer, hole cuts cells out and \
          fill closes them, ramp blends a straight slope from the first point to the second \
-         (points as x,y,z there). Raising, flattening, noise and ramps grow the terrain \
+         (points as x,y,z there), scatter places objects of a kind of terrain_scatter about \
+         the points, density many per 100 square units, unscatter takes them away again. Raising, flattening, noise and ramps grow the terrain \
          where there is none yet.",
         || {
             object(
@@ -267,7 +300,7 @@ pub const OPS: &[OpSpec] = &[
                     "doc": doc_property(),
                     "tool": {
                         "type": "string",
-                        "enum": ["raise", "lower", "smooth", "flatten", "noise", "erode", "paint", "erase", "hole", "fill", "ramp"],
+                        "enum": ["raise", "lower", "smooth", "flatten", "noise", "erode", "paint", "erase", "hole", "fill", "ramp", "scatter", "unscatter"],
                     },
                     "points": {
                         "type": "array",
@@ -284,6 +317,8 @@ pub const OPS: &[OpSpec] = &[
                     "scale": {"type": "number", "description": "For noise: size of its features, default 16."},
                     "seed": {"type": "integer", "description": "For noise."},
                     "talus": {"type": "number", "description": "For erode: slopes steeper than this slide, in radians, default 0.6."},
+                    "kind": {"type": "integer", "description": "For scatter and unscatter: place of the object kind, unscatter without it takes all."},
+                    "density": {"type": "number", "description": "For scatter: objects per 100 square units, default 4."},
                 }),
                 &["tool", "points"],
             )
@@ -333,6 +368,43 @@ pub const OPS: &[OpSpec] = &[
             },
             false,
             done!(heightmap_export),
+        )
+    },
+    OpSpec {
+        read_only: true,
+        ..op(
+            "terrain_sample",
+            "terrain",
+            "sample",
+            "Heights and layers at points",
+            "Height, normal, slope in degrees, whether it is a hole and how much each layer \
+             is painted, at points [x, z] of the terrain. With `ray` [ox, oy, oz, dx, dy, dz] \
+             it answers where that ray hits the ground instead. Use it to put things on the \
+             ground: y of a point is its height.",
+            || {
+                object(
+                    json!({
+                        "doc": doc_property(),
+                        "points": {
+                            "type": "array",
+                            "maxItems": 10000,
+                            "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                            "description": "Each as [x, z].",
+                        },
+                        "ray": {
+                            "type": "array",
+                            "items": {"type": "number"},
+                            "minItems": 6,
+                            "maxItems": 6,
+                            "description": "Origin and direction: [ox, oy, oz, dx, dy, dz].",
+                        },
+                        "distance": {"type": "number", "description": "How far the ray looks, default 10000."},
+                    }),
+                    &[],
+                )
+            },
+            false,
+            done!(terrain_sample),
         )
     },
     op(
@@ -506,6 +578,30 @@ struct MapSet {
     nav: Option<Value>,
     #[serde(default, deserialize_with = "given")]
     sky: Option<Value>,
+    sky_preset: Option<String>,
+    clouds_preset: Option<String>,
+}
+
+/// A name in snake case, as presets are given.
+fn snake(name: &str) -> String {
+    name.split_whitespace()
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+fn sky_presets() -> Vec<String> {
+    SkyPreset::ALL
+        .iter()
+        .map(|preset| snake(preset.name()))
+        .collect()
+}
+
+fn cloud_presets() -> Vec<String> {
+    CloudPreset::ALL
+        .iter()
+        .map(|preset| snake(preset.name()))
+        .collect()
 }
 
 /// Keeps a null that was written apart from a field that was left out.
@@ -517,7 +613,8 @@ fn map_settings_set(ctx: &mut Ctx, args: Value) -> OpResult {
     let args: MapSet = parse(args)?;
     let editor = &mut *ctx.editor;
     let doc = open_for_edit(editor, args.doc.as_deref())?;
-    if args.settings.is_none() && args.sea.is_none() && args.nav.is_none() && args.sky.is_none() {
+    let skyward = args.sky.is_some() || args.sky_preset.is_some() || args.clouds_preset.is_some();
+    if args.settings.is_none() && args.sea.is_none() && args.nav.is_none() && !skyward {
         return Err(OpError::invalid("name settings, sea, nav or sky"));
     }
     // everything is checked before anything changes
@@ -538,16 +635,59 @@ fn map_settings_set(ctx: &mut Ctx, args: Value) -> OpResult {
         Some(patch) => Some(patched(&def.nav, patch, "the navigation settings")?),
         None => None,
     };
+    let sky_preset = match &args.sky_preset {
+        Some(name) => Some(
+            (SkyPreset::ALL
+                .into_iter()
+                .find(|preset| snake(preset.name()) == *name))
+            .ok_or_else(|| OpError::invalid(format!("there is no sky preset {name}")))?,
+        ),
+        None => None,
+    };
+    let clouds_preset = match &args.clouds_preset {
+        Some(name) => Some(
+            (CloudPreset::ALL
+                .into_iter()
+                .find(|preset| snake(preset.name()) == *name))
+            .ok_or_else(|| OpError::invalid(format!("there are no clouds {name}")))?,
+        ),
+        None => None,
+    };
     let sky: Option<Option<SkyDef>> = match &args.sky {
+        Some(Value::Null) if sky_preset.is_some() || clouds_preset.is_some() => {
+            return Err(OpError::invalid("a sky of null takes no preset"));
+        }
         Some(Value::Null) => Some(None),
-        Some(patch) => {
+        patch if skyward => {
             if !editor.sky_allowed() {
                 return Err(OpError::invalid("only a map in 3d has a sky"));
             }
-            let base = editor.sky().cloned().unwrap_or_default();
-            Some(Some(patched(&base, patch, "the sky")?))
+            let before = editor.sky().cloned();
+            let mut base = match sky_preset {
+                Some(preset) => {
+                    let mut sky = SkyDef::preset(preset);
+                    // placed lights stay with the bodies they belonged to
+                    let old = before.iter().flat_map(|before| &before.bodies);
+                    for (body, old) in sky.bodies.iter_mut().zip(old) {
+                        if body.kind() == old.kind()
+                            && matches!(old.light, BodyLight::Linked { .. })
+                        {
+                            body.light = old.light;
+                        }
+                    }
+                    sky
+                }
+                None => before.unwrap_or_default(),
+            };
+            if let Some(preset) = clouds_preset {
+                base.clouds = (preset != CloudPreset::Clear).then(|| CloudsDef::preset(preset));
+            }
+            Some(Some(match patch {
+                Some(patch) => patched(&base, patch, "the sky")?,
+                None => base,
+            }))
         }
-        None => None,
+        _ => None,
     };
     let mut changed = Vec::new();
     ctx.grouped(|editor| {
@@ -609,7 +749,10 @@ fn terrain_map(editor: &mut Editor, doc: Option<&str>) -> Result<String, OpError
 }
 
 /// The open map has to have a terrain.
-fn with_terrain(editor: &mut Editor, doc: Option<&str>) -> Result<(String, TerrainDef), OpError> {
+pub(super) fn with_terrain(
+    editor: &mut Editor,
+    doc: Option<&str>,
+) -> Result<(String, TerrainDef), OpError> {
     let doc = terrain_map(editor, doc)?;
     match editor.terrain().cloned() {
         Some(terrain) => Ok((doc, terrain)),
@@ -628,6 +771,11 @@ fn about(editor: &Editor, doc: &str) -> Value {
         "tile_size": terrain.map(|terrain| terrain.tile_size),
         "cells": terrain.map(|terrain| terrain.cells),
         "layers": terrain.map(|terrain| terrain.layers.iter().map(|layer| layer.name.clone()).collect::<Vec<_>>()),
+        "scatter": terrain.map(|terrain| terrain.scatter.iter().map(|kind| json!({
+            "name": kind.name,
+            "source": kind.source.as_ref().map(|source| source.as_str()),
+        })).collect::<Vec<_>>()),
+        "scattered": field.tiles().map(|(_, tile)| tile.instances.len()).sum::<usize>(),
         "cover": terrain.map(|terrain| terrain.cover.iter().map(|cover| json!({
             "name": cover.name,
             "layer": cover.layer,
@@ -702,6 +850,127 @@ struct Layer {
     #[serde(default, deserialize_with = "given")]
     material: Option<Value>,
     size: Option<f32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScatterKind {
+    doc: Option<String>,
+    action: String,
+    index: Option<usize>,
+    name: Option<String>,
+    source: Option<String>,
+    scale: Option<[f32; 2]>,
+    random_yaw: Option<bool>,
+    align: Option<f32>,
+    cull_distance: Option<f32>,
+    sway: Option<f32>,
+}
+
+fn terrain_scatter(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: ScatterKind = parse(args)?;
+    let editor = &mut *ctx.editor;
+    let (doc, mut terrain) = with_terrain(editor, args.doc.as_deref())?;
+    if let Some(source) = &args.source {
+        let project = &editor.project;
+        let known = project
+            .prefabs
+            .iter()
+            .any(|prefab| prefab.path.as_str() == source)
+            || (crate::project::is_model(source)
+                && project.assets.iter().any(|file| file == source));
+        if !known {
+            return Err(OpError::not_found(format!(
+                "there is no prefab or model at {source}"
+            )));
+        }
+    }
+    if let Some([low, high]) = args.scale
+        && !(low > 0.0 && high >= low)
+    {
+        return Err(OpError::invalid(
+            "scale is [smallest, largest], both more than 0",
+        ));
+    }
+    let place = |count: usize| match args.index {
+        Some(index) if index < count => Ok(index),
+        Some(index) => Err(OpError::not_found(format!(
+            "the terrain has {count} object kinds, none at {index}"
+        ))),
+        None => Err(OpError::invalid("index says which kind")),
+    };
+    let fill = |kind: &mut mge_format::ScatterKindDef| {
+        if let Some(name) = &args.name {
+            kind.name = name.clone();
+        }
+        if let Some(source) = &args.source {
+            kind.source = Some(mge_format::AssetRef::new(source.clone()));
+        }
+        if let Some([low, high]) = args.scale {
+            (kind.scale_min, kind.scale_max) = (low, high);
+        }
+        if let Some(random_yaw) = args.random_yaw {
+            kind.random_yaw = random_yaw;
+        }
+        if let Some(align) = args.align {
+            kind.align_to_normal = align.clamp(0.0, 1.0);
+        }
+        if let Some(cull) = args.cull_distance {
+            kind.cull_distance = cull.max(0.0);
+        }
+        if let Some(sway) = args.sway {
+            kind.sway = sway.max(0.0);
+        }
+    };
+    let index = match args.action.as_str() {
+        "add" => {
+            if args.source.is_none() {
+                return Err(OpError::invalid("source says what is scattered"));
+            }
+            if terrain.scatter.len() >= usize::from(u16::MAX) {
+                return Err(OpError::failed("the terrain has as many kinds as it can"));
+            }
+            let mut kind = mge_format::ScatterKindDef {
+                name: format!("objects_{}", terrain.scatter.len() + 1),
+                ..Default::default()
+            };
+            fill(&mut kind);
+            terrain.scatter.push(kind);
+            editor.set_terrain(terrain, false);
+            editor
+                .terrain()
+                .map_or(0, |terrain| terrain.scatter.len() - 1)
+        }
+        "update" => {
+            let index = place(terrain.scatter.len())?;
+            fill(&mut terrain.scatter[index]);
+            editor.set_terrain(terrain, false);
+            index
+        }
+        "remove" => {
+            let index = place(terrain.scatter.len())?;
+            editor.remove_scatter_kind(index);
+            index
+        }
+        other => {
+            return Err(OpError::invalid(format!(
+                "{other:?} is no action, there is add, update and remove"
+            )));
+        }
+    };
+    let mut answer = about(editor, &doc);
+    answer["index"] = json!(index);
+    Ok(Reply::said(
+        format!(
+            "{} object kind {index} of the terrain of {doc}",
+            match args.action.as_str() {
+                "add" => "added",
+                "update" => "changed",
+                _ => "removed",
+            }
+        ),
+        answer,
+    ))
 }
 
 fn terrain_layer(ctx: &mut Ctx, args: Value) -> OpResult {
@@ -958,6 +1227,8 @@ struct Stroke {
     scale: Option<f32>,
     seed: Option<u32>,
     talus: Option<f32>,
+    kind: Option<u16>,
+    density: Option<f32>,
 }
 
 fn terrain_edit(ctx: &mut Ctx, args: Value) -> OpResult {
@@ -971,6 +1242,7 @@ fn terrain_edit(ctx: &mut Ctx, args: Value) -> OpResult {
         args.height,
         args.scale,
         args.talus,
+        args.density,
     ];
     let points = args.points.iter().flatten().copied();
     if !numbers
@@ -1073,6 +1345,32 @@ fn terrain_edit(ctx: &mut Ctx, args: Value) -> OpResult {
         ),
         "hole" => (BrushEdit::Hole { open: true }, false),
         "fill" => (BrushEdit::Hole { open: false }, false),
+        "scatter" => {
+            let count = terrain.scatter.len();
+            let kind = match args.kind {
+                Some(kind) if usize::from(kind) < count => &terrain.scatter[usize::from(kind)],
+                Some(kind) => {
+                    return Err(OpError::not_found(format!(
+                        "the terrain has {count} object kinds, none at {kind}, terrain_scatter adds one"
+                    )));
+                }
+                None => return Err(OpError::invalid("kind says which objects")),
+            };
+            let density = args.density.unwrap_or(4.0);
+            if !(0.0..=1000.0).contains(&density) {
+                return Err(OpError::invalid("density is between 0 and 1000"));
+            }
+            (
+                BrushEdit::Scatter {
+                    kind: args.kind.unwrap_or_default(),
+                    density,
+                    scale: (kind.scale_min, kind.scale_max),
+                    random_yaw: kind.random_yaw,
+                },
+                false,
+            )
+        }
+        "unscatter" => (BrushEdit::Unscatter { kind: args.kind }, false),
         other => {
             return Err(OpError::invalid(format!(
                 "{other:?} is no tool of the terrain"
@@ -1154,6 +1452,88 @@ fn heightmap_import(ctx: &mut Ctx, args: Value) -> OpResult {
         format!("read the heights of {doc} from {}", path.display()),
         json!({"doc": doc, "low": low, "high": high}),
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sample {
+    doc: Option<String>,
+    #[serde(default)]
+    points: Vec<[f32; 2]>,
+    ray: Option<[f32; 6]>,
+    distance: Option<f32>,
+}
+
+fn terrain_sample(ctx: &mut Ctx, args: Value) -> OpResult {
+    let args: Sample = parse(args)?;
+    let numbers = args
+        .points
+        .iter()
+        .flatten()
+        .chain(args.ray.iter().flatten());
+    if !numbers
+        .chain(&args.distance)
+        .all(|number| number.is_finite())
+    {
+        return Err(OpError::invalid("the numbers are finite"));
+    }
+    if args.points.is_empty() == args.ray.is_none() {
+        return Err(OpError::invalid("give points or a ray"));
+    }
+    let editor = &mut *ctx.editor;
+    let (doc, terrain) = with_terrain(editor, args.doc.as_deref())?;
+    let field = editor.field();
+    if let Some([ox, oy, oz, dx, dy, dz]) = args.ray {
+        let distance = args.distance.unwrap_or(10_000.0).clamp(0.0, 1_000_000.0);
+        let hit = field.raycast(Vec3::new(ox, oy, oz), Vec3::new(dx, dy, dz), distance);
+        let normal = hit.and_then(|hit| field.normal_at(hit.xz()));
+        let text = match hit {
+            Some(hit) => format!("the ray hits the ground at {hit}"),
+            None => "the ray hits no ground".to_owned(),
+        };
+        return Ok(Reply::said(
+            text,
+            json!({"doc": doc, "hit": hit.map(|hit| hit.to_array()), "normal": normal.map(|normal| normal.to_array())}),
+        ));
+    }
+    let cell = field.cell_size();
+    let points: Vec<Value> = (args.points.iter())
+        .map(|&[x, z]| {
+            let at = Vec2::new(x, z);
+            let Some(height) = field.height_at(at) else {
+                return json!({"at": [x, z], "height": null});
+            };
+            let normal = field.normal_at(at).unwrap_or(Vec3::Y);
+            let slope = normal.angle_between(Vec3::Y).to_degrees();
+            let weights = field.weights((at / cell).round().as_ivec2());
+            let layers: serde_json::Map<String, Value> = (terrain.layers.iter().enumerate())
+                .filter_map(|(index, layer)| {
+                    let weight = weights?[index];
+                    (weight > 0).then(|| (layer.name.clone(), json!(f32::from(weight) / 255.0)))
+                })
+                .collect();
+            json!({
+                "at": [x, z],
+                "height": height,
+                "normal": normal.to_array(),
+                "slope": slope,
+                "hole": field.is_hole_at(at),
+                "layers": layers,
+            })
+        })
+        .collect();
+    let off = points
+        .iter()
+        .filter(|point| point["height"].is_null())
+        .count();
+    let text = match off {
+        0 => format!("{} points on the terrain of {doc}", points.len()),
+        off => format!(
+            "{} points, {off} of them off the terrain of {doc}",
+            points.len()
+        ),
+    };
+    Ok(Reply::said(text, json!({"doc": doc, "points": points})))
 }
 
 #[derive(Deserialize)]
@@ -1427,6 +1807,31 @@ mod tests {
                 .code,
             OpError::INVALID
         );
+
+        // a ready made sky, its clouds changed and one value on top
+        let set = json!({"sky_preset": "golden_hour", "clouds_preset": "overcast", "sky": {"cycle": {"start_hour": 7.5}}});
+        run(&mut editor, "map_settings_set", set).unwrap();
+        let sky = editor.sky().unwrap();
+        assert_eq!(sky.cycle.start_hour, 7.5);
+        assert_eq!(
+            sky.clouds,
+            Some(mge_format::CloudsDef::preset(
+                mge_format::CloudPreset::Overcast
+            ))
+        );
+        run(
+            &mut editor,
+            "map_settings_set",
+            json!({"clouds_preset": "clear"}),
+        )
+        .unwrap();
+        assert!(editor.sky().unwrap().clouds.is_none());
+        let wrong = run(
+            &mut editor,
+            "map_settings_set",
+            json!({"sky_preset": "mars"}),
+        );
+        assert_eq!(wrong.err().unwrap().code, OpError::INVALID);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1476,6 +1881,26 @@ mod tests {
                 .abs()
                 < 0.5
         );
+
+        let sampled = run(
+            &mut editor,
+            "terrain_sample",
+            json!({"points": [[4, 4], [5000, 0]]}),
+        )
+        .unwrap()
+        .structured;
+        let height = sampled["points"][0]["height"].as_f64().unwrap();
+        assert!((height - 15.0).abs() < 0.5, "{height}");
+        assert!(sampled["points"][1]["height"].is_null());
+        let hit = run(
+            &mut editor,
+            "terrain_sample",
+            json!({"ray": [4, 100, 4, 0, -1, 0]}),
+        )
+        .unwrap()
+        .structured;
+        let y = hit["hit"][1].as_f64().unwrap();
+        assert!((y - height).abs() < 0.5, "{y}");
 
         // layers
         let painted = run(
@@ -1597,6 +2022,69 @@ mod tests {
         assert!(editor.terrain().is_none());
         run(&mut editor, "undo", json!({})).unwrap();
         assert!(editor.terrain().is_some());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn objects_are_strewn_over_the_terrain() {
+        let (mut editor, root) = editor("map_terrain_scatter");
+        run(&mut editor, "terrain_create", json!({"cells": 16})).unwrap();
+        let tree = run(&mut editor, "entity_create", json!({"name": "tree"}))
+            .unwrap()
+            .structured["id"]
+            .clone();
+        let made = run(&mut editor, "prefab_make", json!({"id": tree}))
+            .unwrap()
+            .structured;
+        let path = made["path"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| editor.project.prefabs[0].path.as_str().to_owned());
+        let wrong = run(
+            &mut editor,
+            "terrain_scatter",
+            json!({"action": "add", "source": "nothing.glb"}),
+        );
+        assert_eq!(wrong.err().unwrap().code, OpError::NOT_FOUND);
+        let added = run(
+            &mut editor,
+            "terrain_scatter",
+            json!({"action": "add", "source": path, "name": "trees", "scale": [0.5, 2]}),
+        )
+        .unwrap()
+        .structured;
+        assert_eq!(added["scatter"][0]["name"], "trees");
+        let strewn = run(
+            &mut editor,
+            "terrain_edit",
+            json!({"tool": "scatter", "kind": 0, "points": [[0, 0]], "radius": 10, "density": 8}),
+        )
+        .unwrap()
+        .structured;
+        let count = strewn["scattered"].as_u64().unwrap();
+        assert!(count > 10, "{count}");
+        run(
+            &mut editor,
+            "terrain_edit",
+            json!({"tool": "unscatter", "points": [[0, 0]], "radius": 30}),
+        )
+        .unwrap();
+        run(
+            &mut editor,
+            "terrain_scatter",
+            json!({"action": "update", "index": 0, "sway": 0.3}),
+        )
+        .unwrap();
+        assert_eq!(editor.terrain().unwrap().scatter[0].sway, 0.3);
+        let removed = run(
+            &mut editor,
+            "terrain_scatter",
+            json!({"action": "remove", "index": 0}),
+        )
+        .unwrap()
+        .structured;
+        assert_eq!(removed["scattered"], 0);
+        assert_eq!(removed["scatter"], json!([]));
         let _ = std::fs::remove_dir_all(root);
     }
 

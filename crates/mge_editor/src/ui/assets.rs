@@ -1,7 +1,7 @@
 //! Asset browser: everything in the project in one searchable place.
 
 use bevy_egui::egui::{self, Color32, Rect, Sense, pos2, vec2};
-use mge_format::{AssetRef, ComponentDef, MaterialDef, ModelDef};
+use mge_format::{AssetRef, ComponentDef, MaterialDef};
 
 use crate::{
     browse::{self, Item, Kind, Sort},
@@ -1256,66 +1256,17 @@ fn run(editor: &mut Editor, action: Action) {
                     editor.place_prefab(item.index);
                     editor.selected_material = None;
                 }
-                Kind::Model => {
-                    let name = std::path::Path::new(&path)
-                        .file_stem()
-                        .and_then(|stem| stem.to_str())
-                        .unwrap_or("model")
-                        .to_owned();
-                    let model = ModelDef {
-                        source: AssetRef::new(path),
-                        scene: 0,
-                    };
-                    editor.add_entity(&name, None, vec![ComponentDef::Model(model)]);
-                    editor.selected_material = None;
-                }
-                Kind::Sound | Kind::Cue => {
-                    let source = mge_format::AudioSourceDef {
-                        sound: Some(AssetRef::new(path)),
-                        ..Default::default()
-                    };
-                    let name = item.name.clone();
-                    editor.add_entity(&name, None, vec![ComponentDef::AudioSource(source)]);
-                    editor.selected_material = None;
-                }
-                Kind::Effect => {
-                    let emitter = mge_format::ParticleEmitterDef {
-                        effect: Some(AssetRef::new(path)),
-                        ..Default::default()
-                    };
-                    let name = item.name.clone();
-                    editor.add_entity(&name, None, vec![ComponentDef::ParticleEmitter(emitter)]);
-                    editor.selected_material = None;
-                }
-                Kind::SpriteSheet if editor.view_kind() == mge_format::MapKind::D2 => {
-                    let Some(doc) = editor.project.sheets.get(item.index) else {
-                        return;
-                    };
-                    let frame = doc.def.frames.first().map(|frame| frame.name.clone());
-                    let animation = doc.def.animations.first().map(|anim| anim.name.clone());
-                    let mut components = vec![ComponentDef::Sprite(mge_format::SpriteDef {
-                        sheet: Some(AssetRef::new(path)),
-                        frame: frame.unwrap_or_default(),
-                        ..mge_format::SpriteDef::new("")
-                    })];
-                    if let Some(animation) = animation {
-                        components.push(ComponentDef::SpriteAnimator(
-                            mge_format::SpriteAnimatorDef {
-                                animation,
-                                ..Default::default()
-                            },
-                        ));
-                    }
-                    let name = item.name.clone();
-                    editor.add_entity(&name, None, components);
-                    editor.selected_material = None;
-                }
                 // an image becomes a decal where it was dropped
                 Kind::Texture if editor.view_kind() == mge_format::MapKind::D3 => {
                     editor.decal_drop = Some(path);
                     editor.selected_material = None;
                 }
-                _ => {}
+                _ => {
+                    if let Some((name, components)) = crate::ops::place::components(editor, &path) {
+                        editor.add_entity(&name, None, components);
+                        editor.selected_material = None;
+                    }
+                }
             }
         }
         Action::Apply(path) => {

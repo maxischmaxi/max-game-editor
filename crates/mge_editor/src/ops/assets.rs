@@ -47,7 +47,10 @@ pub const OPS: &[OpSpec] = &[
         group: "asset",
         verb: "info",
         title: "Describe a file",
-        description: "Kind, size, uses and, for a picture, its size in pixels.",
+        description: "Kind, size, uses and, for a picture, its size in pixels. For a model also \
+                      its scenes, meshes with their morph targets, skins with their bones and \
+                      animations with how long they play: what a rig, an animator or \
+                      anim_retarget names.",
         input_schema: || {
             object(
                 json!({"path": {"type": "string", "description": "Path inside the project."}}),
@@ -194,7 +197,7 @@ pub const OPS: &[OpSpec] = &[
 ];
 
 /// What a file is, by its path.
-fn kind_of(project: &Project, path: &str) -> &'static str {
+pub(super) fn kind_of(project: &Project, path: &str) -> &'static str {
     let paths = |refs: Vec<&str>| refs.contains(&path);
     if paths(
         project
@@ -326,7 +329,7 @@ struct OnePath {
 }
 
 /// The path as the project writes it, when it has such a file.
-fn known(project: &Project, path: &str) -> Result<String, OpError> {
+pub(super) fn known(project: &Project, path: &str) -> Result<String, OpError> {
     let path = path.trim_start_matches("./").replace('\\', "/");
     match files(project).into_iter().find(|file| *file == path) {
         Some(file) => Ok(file),
@@ -347,6 +350,12 @@ fn info(ctx: &mut Ctx, args: Value) -> OpResult {
         && let Ok((width, height)) = image::image_dimensions(&file)
     {
         about["pixels"] = json!([width, height]);
+    }
+    if about["kind"] == "model" {
+        match crate::gltf_anim::about(&file) {
+            Ok(model) => about["model"] = model,
+            Err(error) => about["unreadable"] = json!(error.to_string()),
+        }
     }
     let modified = std::fs::metadata(&file)
         .and_then(|about| about.modified())
