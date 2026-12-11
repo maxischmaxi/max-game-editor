@@ -78,6 +78,7 @@ fn main() {
         })];
         let prefab = PrefabDef {
             entities: vec![entity],
+            ..Default::default()
         };
         write(&target, path, prefab.to_ron().unwrap().as_bytes());
     }

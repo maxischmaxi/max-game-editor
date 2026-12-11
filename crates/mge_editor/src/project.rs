@@ -1246,6 +1246,19 @@ pub struct MapDoc {
     revision: u64,
     /// Where each entity is in `def.entities`, built when first asked.
     index: OnceLock<HashMap<EntityId, usize>>,
+    /// Set for a prefab that is a variant of another, `def` holds it whole.
+    pub variant: Option<Variant>,
+}
+
+/// What a variant is made of besides its entities.
+#[derive(Debug, Clone)]
+pub struct Variant {
+    pub base: AssetRef,
+    /// The base as the variant last saw it, what the variant changes is
+    /// written against it.
+    seen: Vec<EntityDef>,
+    /// Overrides of a variant whose base could not be read, kept as they are.
+    lost: Option<Vec<mge_format::PrefabOverride>>,
 }
 
 impl MapDoc {
@@ -1260,6 +1273,30 @@ impl MapDoc {
             dirty_tiles: HashSet::new(),
             revision: next_revision(),
             index: OnceLock::new(),
+            variant: None,
+        }
+    }
+
+    /// The file of a prefab, a variant holds what it changes in its base.
+    pub fn prefab_def(&self) -> PrefabDef {
+        let Some(variant) = &self.variant else {
+            return PrefabDef {
+                entities: self.def.entities.clone(),
+                ..Default::default()
+            };
+        };
+        if let Some(lost) = &variant.lost {
+            return PrefabDef {
+                base: Some(variant.base.clone()),
+                overrides: lost.clone(),
+                entities: self.def.entities.clone(),
+            };
+        }
+        let (overrides, entities) = mge_runtime::variant_diff(&variant.seen, &self.def.entities);
+        PrefabDef {
+            base: Some(variant.base.clone()),
+            overrides,
+            entities,
         }
     }
 
@@ -1745,7 +1782,10 @@ impl Project {
             .find(|name| self.prefabs.iter().all(|prefab| &prefab.name != name))
             .expect("a free prefab name always exists");
         let path = AssetRef::new(format!("prefabs/{name}.prefab.ron"));
-        let def = PrefabDef { entities };
+        let def = PrefabDef {
+            entities,
+            ..Default::default()
+        };
         write(&self.root.join(path.as_str()), &def.to_ron()?)?;
         self.world.prefabs.push(NamedRef {
             name: name.clone(),
@@ -1762,14 +1802,112 @@ impl Project {
         Ok(self.prefabs.len() - 1)
     }
 
+    /// The whole entities of the prefab in `file`, as the editor holds it.
+    fn base_entities(&self, file: &AssetRef) -> Result<Vec<EntityDef>> {
+        match self.prefabs.iter().find(|doc| doc.path == *file) {
+            Some(doc) => Ok(doc.def.entities.clone()),
+            None => resolve_base(&self.root, file, 0),
+        }
+    }
+
+    /// A new prefab that is `base` with changes of its own.
+    pub fn add_variant(&mut self, base: usize) -> Result<usize> {
+        let entities = self.prefabs[base].def.entities.clone();
+        let path = self.prefabs[base].path.clone();
+        let stem = format!("{}_variant", self.prefabs[base].name);
+        let index = self.add_prefab(entities.clone())?;
+        let name = (1..)
+            .map(|n| {
+                if n == 1 {
+                    stem.clone()
+                } else {
+                    format!("{stem}_{n}")
+                }
+            })
+            .find(|name| self.prefabs.iter().all(|prefab| &prefab.name != name))
+            .expect("a free prefab name always exists");
+        let doc = &mut self.prefabs[index];
+        doc.variant = Some(Variant {
+            base: path,
+            seen: entities,
+            lost: None,
+        });
+        doc.dirty = true;
+        self.rename_prefab(index, &name)?;
+        self.write_prefab(index)?;
+        Ok(index)
+    }
+
+    /// Whether the prefab in `from` holds `to` or is made from it, through
+    /// instances and bases at any depth.
+    pub fn prefab_reaches(&self, from: &AssetRef, to: &AssetRef) -> bool {
+        let mut seen = HashSet::new();
+        let mut pending = vec![from.clone()];
+        while let Some(path) = pending.pop() {
+            if path == *to {
+                return true;
+            }
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let Some(doc) = self.prefabs.iter().find(|doc| doc.path == path) else {
+                continue;
+            };
+            pending.extend(doc.variant.as_ref().map(|variant| variant.base.clone()));
+            for entity in &doc.def.entities {
+                for component in &entity.components {
+                    if let ComponentDef::PrefabInstance(instance) = component {
+                        pending.push(instance.prefab.clone());
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Variants follow what changed in their bases, what they change themselves stays.
+    pub fn sync_variants(&mut self) {
+        for _ in 0..MOST_BASES {
+            let mut changed = false;
+            for index in 0..self.prefabs.len() {
+                let Some(variant) = &self.prefabs[index].variant else {
+                    continue;
+                };
+                if variant.lost.is_some() {
+                    continue;
+                }
+                let base = (self.prefabs.iter()).find(|doc| doc.path == variant.base);
+                let Some(now) = base.map(|doc| doc.def.entities.clone()) else {
+                    continue;
+                };
+                if now == variant.seen {
+                    continue;
+                }
+                let doc = &mut self.prefabs[index];
+                let def = doc.prefab_def();
+                let whole = PrefabDef {
+                    entities: now.clone(),
+                    ..Default::default()
+                };
+                doc.def.entities = mge_runtime::variant_entities(&[&def, &whole]).into_owned();
+                if let Some(variant) = &mut doc.variant {
+                    variant.seen = now;
+                }
+                doc.touch();
+                changed = true;
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
     /// Writes a prefab if it has unsaved changes.
     pub fn write_prefab(&mut self, index: usize) -> Result<()> {
         self.settle_save();
         let prefab = &mut self.prefabs[index];
         if prefab.dirty {
-            let def = PrefabDef {
-                entities: prefab.def.entities.clone(),
-            };
+            let def = prefab.prefab_def();
             write(&self.root.join(prefab.path.as_str()), &def.to_ron()?)?;
             prefab.dirty = false;
         }
@@ -2675,12 +2813,34 @@ impl Project {
         }
         for doc in self.maps.iter_mut().chain(&mut self.prefabs) {
             let mut changed = false;
-            doc.def.visit_refs(&mut |reference| {
+            let mut swap = |reference: &mut AssetRef| {
                 if reference == old {
                     *reference = new.clone();
                     changed = true;
                 }
-            });
+            };
+            doc.def.visit_refs(&mut swap);
+            if let Some(variant) = &mut doc.variant {
+                swap(&mut variant.base);
+                // what the variant saw follows too, else the rename counts as its change
+                let mut seen_swap = |reference: &mut AssetRef| {
+                    if reference == old {
+                        *reference = new.clone();
+                    }
+                };
+                variant
+                    .seen
+                    .iter_mut()
+                    .for_each(|e| e.visit_refs(&mut seen_swap));
+                if let Some(lost) = &mut variant.lost {
+                    let mut def = PrefabDef {
+                        overrides: std::mem::take(lost),
+                        ..Default::default()
+                    };
+                    def.visit_refs(&mut swap);
+                    *lost = def.overrides;
+                }
+            }
             doc.dirty |= changed;
             doc.history.redirect(old, new);
             if changed {
@@ -3140,9 +3300,7 @@ impl Project {
             Kind::Map => find(&self.maps, path, |d| &d.path)?.def.to_ron().ok(),
             Kind::Prefab => {
                 let prefab = find(&self.prefabs, path, |d| &d.path)?;
-                let def = PrefabDef {
-                    entities: prefab.def.entities.clone(),
-                };
+                let def = prefab.prefab_def();
                 def.to_ron().ok()
             }
             Kind::Collider => find(&self.colliders, path, |d| &d.path)?.def.to_ron().ok(),
@@ -3310,9 +3468,7 @@ impl Project {
         }
         for prefab in &mut self.prefabs {
             if !held(prefab.path.as_str()) && flag(&mut prefab.dirty) {
-                let def = PrefabDef {
-                    entities: prefab.def.entities.clone(),
-                };
+                let def = prefab.prefab_def();
                 units.push(Unit::Prefab(prefab.path.clone(), def));
                 keys.push(Key::Prefab(prefab.path.clone()));
             }
@@ -3487,11 +3643,13 @@ impl Project {
             }
             Kind::Prefab => {
                 let def = PrefabDef::decode(&bytes)?;
+                let (entities, variant) = open_variant(def, &mut |base| self.base_entities(base));
                 let prefab = find(&mut self.prefabs, &asset, |doc| &doc.path)?;
                 if !copy {
                     prefab.history = History::default();
                 }
-                prefab.def.entities = def.entities;
+                prefab.def.entities = entities;
+                prefab.variant = variant;
                 prefab.dirty = unsaved;
                 prefab.touch();
             }
@@ -4079,16 +4237,71 @@ fn read_map(root: &Path, entry: &NamedRef, tick: &mut dyn FnMut(usize, usize)) -
 
 fn read_prefab(root: &Path, entry: &NamedRef) -> Result<MapDoc> {
     let def = PrefabDef::decode(&fs::read(root.join(entry.path.as_str()))?)?;
+    let (entities, variant) = open_variant(def, &mut |base| resolve_base(root, base, 0));
     let def = MapDef {
-        entities: def.entities,
+        entities,
         ..Default::default()
     };
-    Ok(MapDoc::new(
-        entry.name.clone(),
-        entry.path.clone(),
-        def,
-        false,
-    ))
+    let mut doc = MapDoc::new(entry.name.clone(), entry.path.clone(), def, false);
+    doc.variant = variant;
+    Ok(doc)
+}
+
+/// Bases of variants this deep go round.
+const MOST_BASES: usize = 8;
+
+/// The whole entities of the prefab in `file`, its bases taken in.
+fn resolve_base(root: &Path, file: &AssetRef, depth: usize) -> Result<Vec<EntityDef>> {
+    if depth >= MOST_BASES {
+        return Err(format!("the bases of {} go round", file.as_str()).into());
+    }
+    let def = PrefabDef::decode(&fs::read(root.join(file.as_str()))?)?;
+    let Some(base) = &def.base else {
+        return Ok(def.entities);
+    };
+    let base = PrefabDef {
+        entities: resolve_base(root, base, depth + 1)?,
+        ..Default::default()
+    };
+    Ok(mge_runtime::variant_entities(&[&def, &base]).into_owned())
+}
+
+/// The whole entities of a prefab and what makes it a variant, `base`
+/// gives the whole entities of a base.
+fn open_variant(
+    def: PrefabDef,
+    base: &mut dyn FnMut(&AssetRef) -> Result<Vec<EntityDef>>,
+) -> (Vec<EntityDef>, Option<Variant>) {
+    let Some(path) = def.base.clone() else {
+        return (def.entities, None);
+    };
+    match base(&path) {
+        Ok(seen) => {
+            let whole = PrefabDef {
+                entities: seen.clone(),
+                ..Default::default()
+            };
+            let entities = mge_runtime::variant_entities(&[&def, &whole]).into_owned();
+            let variant = Variant {
+                base: path,
+                seen,
+                lost: None,
+            };
+            (entities, Some(variant))
+        }
+        Err(error) => {
+            bevy::log::warn!(
+                "the base {} of a prefab could not be read: {error}",
+                path.as_str()
+            );
+            let variant = Variant {
+                base: path,
+                seen: Vec::new(),
+                lost: Some(def.overrides),
+            };
+            (def.entities, Some(variant))
+        }
+    }
 }
 
 fn read_material(root: &Path, entry: &NamedRef) -> Result<MaterialDoc> {
@@ -4149,6 +4362,83 @@ impl Drop for Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mge_format::{PrefabInstanceDef, PropertyValue};
+
+    #[test]
+    fn a_variant_follows_its_base_and_keeps_its_own_changes() {
+        let dir = std::env::temp_dir().join(format!("mge_project_variant_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut project = Project::open(&dir).unwrap();
+        let mut root = EntityDef::new(EntityId(1), "body");
+        root.properties.insert("hp".into(), PropertyValue::Int(10));
+        let wheel = {
+            let mut wheel = EntityDef::new(EntityId(2), "wheel");
+            wheel.parent = Some(EntityId(1));
+            wheel
+        };
+        let base = project.add_prefab(vec![root, wheel]).unwrap();
+        project.save().unwrap();
+        let variant = project.add_variant(base).unwrap();
+        assert!(project.prefabs[variant].variant.is_some());
+
+        // the variant makes the body stronger and loses the wheel
+        let doc = &mut project.prefabs[variant];
+        doc.def.entities[0]
+            .properties
+            .insert("hp".into(), PropertyValue::Int(30));
+        doc.def.entities.retain(|entity| entity.id != EntityId(2));
+        doc.dirty = true;
+        project.write_prefab(variant).unwrap();
+        let file = project.prefabs[variant].prefab_def();
+        assert!(file.entities.is_empty());
+        assert_eq!(file.overrides.len(), 2);
+
+        // the base gets a name and a new entity, the variant takes both
+        let doc = &mut project.prefabs[base];
+        doc.def.entities[0].name = "chassis".into();
+        doc.def.entities.push(EntityDef::new(EntityId(3), "lamp"));
+        doc.dirty = true;
+        project.write_prefab(base).unwrap();
+        project.sync_variants();
+        let check = |project: &Project| {
+            let entities = &project.prefabs[variant].def.entities;
+            let names: Vec<_> = entities.iter().map(|entity| entity.name.as_str()).collect();
+            assert_eq!(names, ["chassis", "lamp"]);
+            assert_eq!(
+                entities[0].properties.get("hp"),
+                Some(&PropertyValue::Int(30))
+            );
+        };
+        check(&project);
+        project.save().unwrap();
+        let reopened = Project::open(&dir).unwrap();
+        check(&reopened);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_prefab_reaches_what_it_holds_and_is_made_from() {
+        let dir = std::env::temp_dir().join(format!("mge_project_reach_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut project = Project::open(&dir).unwrap();
+        let inner = project
+            .add_prefab(vec![EntityDef::new(EntityId(1), "inner")])
+            .unwrap();
+        let mut holder = EntityDef::new(EntityId(1), "holder");
+        holder
+            .components
+            .push(ComponentDef::PrefabInstance(PrefabInstanceDef {
+                prefab: project.prefabs[inner].path.clone(),
+                overrides: Vec::new(),
+            }));
+        let outer = project.add_prefab(vec![holder]).unwrap();
+        let variant = project.add_variant(outer).unwrap();
+        let path = |index: usize| project.prefabs[index].path.clone();
+        assert!(project.prefab_reaches(&path(outer), &path(inner)));
+        assert!(project.prefab_reaches(&path(variant), &path(inner)));
+        assert!(!project.prefab_reaches(&path(inner), &path(outer)));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn creates_saves_and_reopens() {

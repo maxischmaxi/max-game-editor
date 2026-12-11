@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use bevy::world_serialization::WorldAssetRoot;
 use mge_format::{
     ColliderShape, ComponentDef, EntityDef, EntityId, LightDef, LightKind, MeshShape,
-    OverridePatch, PrefabInstanceDef, TransformDef,
+    OverridePatch, PrefabDef, PrefabInstanceDef, PrefabOverride, TransformDef,
 };
 
 use crate::anim::MgeAnimator;
@@ -551,13 +551,17 @@ impl Spawner<'_, '_> {
             warn!("prefab {:?} is not loaded", instance.prefab);
             return;
         };
-        let entities = with_overrides(&prefab.def.entities, instance);
+        let Some((entities, own)) = resolve_prefab(&prefabs, prefab) else {
+            warn!("the bases of prefab {:?} are not loaded", instance.prefab);
+            return;
+        };
+        let entities = apply_overrides(&entities, &instance.overrides);
         // overrides may reference assets only the instantiating document knows
         let merged;
         let deps = if instance.overrides.is_empty() {
-            &prefab.deps
+            &*own
         } else {
-            merged = merge_deps(&prefab.deps, deps);
+            merged = merge_deps(&own, deps);
             &merged
         };
         self.spawn_entities(entity, &entities, deps, depth + 1);
@@ -892,11 +896,47 @@ pub fn with_overrides<'a>(
     entities: &'a [EntityDef],
     instance: &PrefabInstanceDef,
 ) -> Cow<'a, [EntityDef]> {
-    if instance.overrides.is_empty() {
+    apply_overrides(entities, &instance.overrides)
+}
+
+/// Entities with `overrides` applied. An override with a path is handed on to
+/// the instance its path starts at, after the overrides that instance has itself.
+pub fn apply_overrides<'a>(
+    entities: &'a [EntityDef],
+    overrides: &[PrefabOverride],
+) -> Cow<'a, [EntityDef]> {
+    if overrides.is_empty() {
         return Cow::Borrowed(entities);
     }
     let mut entities = entities.to_vec();
-    for patch in &instance.overrides {
+    let mut removed = Vec::new();
+    for patch in overrides {
+        if let Some((&head, rest)) = patch.path.split_first() {
+            let instance = (entities.iter_mut())
+                .find(|entity| entity.id == head)
+                .and_then(|entity| {
+                    (entity.components.iter_mut()).find_map(|component| match component {
+                        ComponentDef::PrefabInstance(instance) => Some(instance),
+                        _ => None,
+                    })
+                });
+            if let Some(instance) = instance {
+                instance.overrides.push(PrefabOverride {
+                    path: rest.to_vec(),
+                    target: patch.target,
+                    patch: patch.patch.clone(),
+                });
+            }
+            continue;
+        }
+        if let OverridePatch::Added(entity) = &patch.patch {
+            if !entities.iter().any(|own| own.id == patch.target) {
+                let mut entity = EntityDef::clone(entity);
+                entity.id = patch.target;
+                entities.push(entity);
+            }
+            continue;
+        }
         let Some(entity) = entities.iter_mut().find(|entity| entity.id == patch.target) else {
             continue;
         };
@@ -918,9 +958,130 @@ pub fn with_overrides<'a>(
                     None => entity.components.push(component.clone()),
                 }
             }
+            OverridePatch::Removed => removed.push(patch.target),
+            OverridePatch::Added(_) => {}
+        }
+    }
+    if !removed.is_empty() {
+        // what was below a removed entity goes with it
+        let mut gone: std::collections::HashSet<EntityId> = removed.into_iter().collect();
+        loop {
+            let more: Vec<EntityId> = (entities.iter())
+                .filter(|entity| !gone.contains(&entity.id))
+                .filter(|entity| entity.parent.is_some_and(|parent| gone.contains(&parent)))
+                .map(|entity| entity.id)
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            gone.extend(more);
+        }
+        entities.retain(|entity| !gone.contains(&entity.id));
+    }
+    Cow::Owned(entities)
+}
+
+/// The entities of a loaded prefab with its bases resolved, and what they need.
+/// `None` while a base is not loaded or when bases go round.
+pub fn resolve_prefab<'a>(
+    prefabs: &'a Assets<MgePrefab>,
+    prefab: &'a MgePrefab,
+) -> Option<(Cow<'a, [EntityDef]>, Cow<'a, Deps>)> {
+    let mut chain = vec![prefab];
+    while let Some(base) = &chain[chain.len() - 1].def.base {
+        if chain.len() >= MAX_PREFAB_DEPTH as usize {
+            error!("prefab base {base:?} is nested too deep, do the bases go round?");
+            return None;
+        }
+        let last = chain[chain.len() - 1];
+        let handle = last.deps.prefabs.get(base)?;
+        chain.push(prefabs.get(handle)?);
+    }
+    if chain.len() == 1 {
+        return Some((
+            Cow::Borrowed(&prefab.def.entities),
+            Cow::Borrowed(&prefab.deps),
+        ));
+    }
+    let defs: Vec<&PrefabDef> = chain.iter().map(|link| &link.def).collect();
+    let entities = Cow::Owned(variant_entities(&defs).into_owned());
+    let deps = (chain.iter().skip(1)).fold(prefab.deps.clone(), |deps, link| {
+        merge_deps(&deps, &link.deps)
+    });
+    Some((entities, Cow::Owned(deps)))
+}
+
+/// The entities of a prefab, `chain` holds it and then its bases, the first base last.
+/// A variant takes the entities of its base with its overrides, then its own.
+pub fn variant_entities<'a>(chain: &[&'a PrefabDef]) -> Cow<'a, [EntityDef]> {
+    let Some((first, bases)) = chain.split_first() else {
+        return Cow::Borrowed(&[]);
+    };
+    if bases.is_empty() || first.base.is_none() {
+        return Cow::Borrowed(&first.entities);
+    }
+    let base = variant_entities(bases);
+    let mut entities = apply_overrides(&base, &first.overrides).into_owned();
+    for own in &first.entities {
+        match entities.iter_mut().find(|entity| entity.id == own.id) {
+            Some(entity) => *entity = own.clone(),
+            None => entities.push(own.clone()),
         }
     }
     Cow::Owned(entities)
+}
+
+/// What makes `entities` out of `base`: overrides for what changed in an
+/// entity of the base and entities of its own, the inverse of [`variant_entities`].
+pub fn variant_diff(
+    base: &[EntityDef],
+    entities: &[EntityDef],
+) -> (Vec<PrefabOverride>, Vec<EntityDef>) {
+    let mut overrides = Vec::new();
+    let mut own = Vec::new();
+    for before in base {
+        let Some(after) = entities.iter().find(|entity| entity.id == before.id) else {
+            overrides.push(PrefabOverride::new(before.id, OverridePatch::Removed));
+            continue;
+        };
+        if after == before {
+            continue;
+        }
+        let mut patches = Vec::new();
+        if after.transform != before.transform {
+            patches.push(OverridePatch::Transform(after.transform));
+        }
+        for (key, value) in &after.properties {
+            if before.properties.get(key) != Some(value) {
+                patches.push(OverridePatch::Property(key.clone(), value.clone()));
+            }
+        }
+        for component in &after.components {
+            if !before.components.contains(component) {
+                patches.push(OverridePatch::Component(component.clone()));
+            }
+        }
+        // overrides only change and add, anything else keeps the whole entity
+        let mut patched = before.clone();
+        let tried: Vec<PrefabOverride> = (patches.iter())
+            .map(|patch| PrefabOverride::new(before.id, patch.clone()))
+            .collect();
+        if let Some(entity) = apply_overrides(std::slice::from_ref(&patched), &tried).first() {
+            patched = entity.clone();
+        }
+        if patched == *after {
+            overrides.extend(tried);
+        } else {
+            own.push(after.clone());
+        }
+    }
+    let known: std::collections::HashSet<EntityId> = base.iter().map(|entity| entity.id).collect();
+    own.extend(
+        (entities.iter())
+            .filter(|entity| !known.contains(&entity.id))
+            .cloned(),
+    );
+    (overrides, own)
 }
 
 fn merge_deps(base: &Deps, extra: &Deps) -> Deps {
@@ -1363,10 +1524,13 @@ pub(crate) fn spawn_prefabs(
         let Some(prefab) = prefabs.get(&root.0) else {
             continue;
         };
-        if !spawner.deps_ready(&prefab.deps) {
+        let Some((entities, deps)) = resolve_prefab(&prefabs, prefab) else {
+            continue;
+        };
+        if !spawner.deps_ready(&deps) {
             continue;
         }
-        spawner.spawn_entities(entity, &prefab.def.entities, &prefab.deps, 0);
+        spawner.spawn_entities(entity, &entities, &deps, 0);
         spawner.commands.entity(entity).insert(MgeSpawned);
         spawner.commands.trigger(PrefabReady { entity });
     }
@@ -1450,8 +1614,9 @@ pub(crate) fn respawn_modified(
             _ => None,
         })
         .collect::<Vec<_>>();
-    for (entity, root) in &prefabs {
-        if prefab_changed.contains(&root.0.id()) {
+    // a variant or a prefab with instances follows the prefabs it is made of
+    if !prefab_changed.is_empty() {
+        for (entity, _) in &prefabs {
             respawn(entity);
         }
     }
@@ -1467,5 +1632,156 @@ pub(crate) fn respawn_modified(
         if !prefab_changed.is_empty() || map_changed.contains(&root.0.id()) {
             respawn(entity);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mge_format::{AssetRef, PropertyValue};
+
+    fn entity(id: u64, parent: Option<u64>) -> EntityDef {
+        let mut entity = EntityDef::new(EntityId(id), format!("e{id}"));
+        entity.parent = parent.map(EntityId);
+        entity
+    }
+
+    fn instance(id: u64, prefab: &str, overrides: Vec<PrefabOverride>) -> EntityDef {
+        let mut entity = entity(id, None);
+        entity.components = vec![ComponentDef::PrefabInstance(PrefabInstanceDef {
+            prefab: AssetRef::new(prefab),
+            overrides,
+        })];
+        entity
+    }
+
+    fn ids(entities: &[EntityDef]) -> Vec<u64> {
+        entities.iter().map(|entity| entity.id.0).collect()
+    }
+
+    #[test]
+    fn removed_entities_take_their_children_along_and_added_ones_come_in() {
+        let entities = vec![
+            entity(1, None),
+            entity(2, Some(1)),
+            entity(3, Some(2)),
+            entity(4, None),
+        ];
+        let overrides = vec![
+            PrefabOverride::new(EntityId(2), OverridePatch::Removed),
+            PrefabOverride::new(
+                EntityId(9),
+                OverridePatch::Added(Box::new(entity(9, Some(4)))),
+            ),
+            // an added entity never replaces one of the prefab
+            PrefabOverride::new(
+                EntityId(4),
+                OverridePatch::Added(Box::new(entity(4, Some(1)))),
+            ),
+        ];
+        let out = apply_overrides(&entities, &overrides);
+        assert_eq!(ids(&out), [1, 4, 9]);
+        assert_eq!(out[1].parent, None);
+        assert_eq!(out[2].parent, Some(EntityId(4)));
+    }
+
+    #[test]
+    fn overrides_with_a_path_go_into_the_nested_instance_and_outer_ones_win() {
+        let inner = PrefabOverride::new(
+            EntityId(7),
+            OverridePatch::Property("worth".into(), PropertyValue::Int(1)),
+        );
+        let entities = vec![instance(1, "prefabs/wheel.prefab.ron", vec![inner])];
+        let outer = PrefabOverride {
+            path: vec![EntityId(1)],
+            target: EntityId(7),
+            patch: OverridePatch::Property("worth".into(), PropertyValue::Int(5)),
+        };
+        let deeper = PrefabOverride {
+            path: vec![EntityId(1), EntityId(3)],
+            target: EntityId(2),
+            patch: OverridePatch::Removed,
+        };
+        let out = apply_overrides(&entities, &[outer.clone(), deeper]);
+        let ComponentDef::PrefabInstance(nested) = &out[0].components[0] else {
+            panic!("the instance stays");
+        };
+        assert_eq!(nested.overrides.len(), 3);
+        // the outer one comes after the prefab's own, so it is applied last
+        assert_eq!(
+            nested.overrides[1],
+            PrefabOverride {
+                path: Vec::new(),
+                ..outer
+            }
+        );
+        assert_eq!(nested.overrides[2].path, vec![EntityId(3)]);
+        let wheel = vec![entity(7, None)];
+        let applied = apply_overrides(&wheel, &nested.overrides[..2]);
+        assert_eq!(
+            applied[0].properties.get("worth"),
+            Some(&PropertyValue::Int(5))
+        );
+        // a path to an entity that is not there changes nothing
+        let lost = PrefabOverride {
+            path: vec![EntityId(8)],
+            ..PrefabOverride::new(EntityId(1), OverridePatch::Removed)
+        };
+        assert_eq!(*apply_overrides(&entities, &[lost]), *entities);
+    }
+
+    #[test]
+    fn a_variant_is_its_base_with_overrides_and_entities_of_its_own() {
+        let base = PrefabDef {
+            entities: vec![entity(1, None), entity(2, Some(1))],
+            ..Default::default()
+        };
+        let mut own = entity(2, Some(1));
+        own.name = "renamed".into();
+        let middle = PrefabDef {
+            base: Some("prefabs/base.prefab.ron".into()),
+            overrides: vec![PrefabOverride::new(
+                EntityId(1),
+                OverridePatch::Property("hp".into(), PropertyValue::Int(3)),
+            )],
+            entities: vec![entity(5, Some(1))],
+        };
+        let top = PrefabDef {
+            base: Some("prefabs/middle.prefab.ron".into()),
+            overrides: vec![PrefabOverride::new(EntityId(5), OverridePatch::Removed)],
+            entities: vec![own],
+        };
+        let out = variant_entities(&[&top, &middle, &base]);
+        assert_eq!(ids(&out), [1, 2]);
+        assert_eq!(out[0].properties.get("hp"), Some(&PropertyValue::Int(3)));
+        assert_eq!(out[1].name, "renamed");
+        assert!(matches!(variant_entities(&[&base]), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn the_diff_of_a_variant_makes_it_again() {
+        let base = vec![entity(1, None), entity(2, Some(1)), entity(3, Some(1))];
+        let mut entities = base.clone();
+        entities[0].transform.translation.x = 4.0;
+        entities[0]
+            .properties
+            .insert("hp".into(), PropertyValue::Int(3));
+        entities[1].name = "renamed".into();
+        entities.remove(2);
+        entities.push(entity(9, Some(1)));
+        let (overrides, own) = variant_diff(&base, &entities);
+        // the first is patched, the renamed one is its own
+        assert_eq!(overrides.len(), 3);
+        assert_eq!(ids(&own), [2, 9]);
+        let variant = PrefabDef {
+            base: Some("prefabs/base.prefab.ron".into()),
+            overrides,
+            entities: own,
+        };
+        let base = PrefabDef {
+            entities: base,
+            ..Default::default()
+        };
+        assert_eq!(*variant_entities(&[&variant, &base]), *entities);
     }
 }

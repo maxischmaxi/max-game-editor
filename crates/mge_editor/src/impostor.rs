@@ -1345,6 +1345,7 @@ mod tests {
         placed.components = vec![ComponentDef::PrefabInstance(PrefabInstanceDef {
             prefab: "inner.prefab.ron".into(),
             overrides: vec![PrefabOverride {
+                path: Vec::new(),
                 target: EntityId(3),
                 patch: OverridePatch::Transform(TransformDef {
                     translation: Vec3::new(0.0, 0.0, 3.0),

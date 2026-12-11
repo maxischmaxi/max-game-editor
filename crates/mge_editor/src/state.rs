@@ -1256,15 +1256,26 @@ impl Editor {
 
     /// Writes the edited prefab so the maps using it show the changes.
     fn leave_prefab(&mut self) {
-        if let Some(index) = self.active_prefab.take()
-            && let Err(error) = self.project.write_prefab(index)
-        {
-            self.status = format!("could not write prefab: {error}");
+        if let Some(index) = self.active_prefab.take() {
+            if let Err(error) = self.project.write_prefab(index) {
+                self.status = format!("could not write prefab: {error}");
+            }
+            self.project.sync_variants();
         }
     }
 
     /// Adds an instance of a prefab and selects it.
     pub fn place_prefab(&mut self, index: usize) {
+        if let Some(open) = self.active_prefab {
+            let outer = &self.project.prefabs[open].path;
+            if self
+                .project
+                .prefab_reaches(&self.project.prefabs[index].path, outer)
+            {
+                self.status = "a prefab cannot hold itself, not even inside another".to_owned();
+                return;
+            }
+        }
         let prefab = &self.project.prefabs[index];
         let name = prefab.name.clone();
         let instance = ComponentDef::PrefabInstance(PrefabInstanceDef {
@@ -1309,24 +1320,55 @@ impl Editor {
             return Err("a prefab cannot be written into itself".to_owned());
         }
         let name = prefabs[index].name.clone();
-        let patched = with_overrides(&prefabs[index].def.entities, &instance).into_owned();
-        let changes: Vec<EntityDef> = (patched.into_iter())
-            .zip(&prefabs[index].def.entities)
-            .filter(|(after, before)| after != *before)
-            .map(|(after, _)| after)
+        let entities = &prefabs[index].def.entities;
+        let patched = with_overrides(entities, &instance).into_owned();
+        let by_id: HashMap<EntityId, &EntityDef> = entities.iter().map(|e| (e.id, e)).collect();
+        let kept: HashSet<EntityId> = patched.iter().map(|e| e.id).collect();
+        let changes: Vec<EntityDef> = (patched.iter())
+            .filter(|after| by_id.get(&after.id).is_some_and(|before| *before != *after))
+            .cloned()
             .collect();
+        // left out entities go, added ones get ids of the prefab
+        let gone: Vec<EntityId> = (entities.iter())
+            .filter(|entity| !kept.contains(&entity.id))
+            .map(|entity| entity.id)
+            .collect();
+        let first = prefabs[index].def.next_entity_id().0;
+        let renumber: HashMap<EntityId, EntityId> = (patched.iter())
+            .filter(|e| !by_id.contains_key(&e.id))
+            .zip(first..)
+            .map(|(entity, id)| (entity.id, EntityId(id)))
+            .collect();
+        let added: Vec<EntityDef> = (patched.iter())
+            .filter(|e| !by_id.contains_key(&e.id))
+            .map(|entity| {
+                let mut entity = entity.clone();
+                entity.id = renumber[&entity.id];
+                entity.parent = entity
+                    .parent
+                    .map(|p| renumber.get(&p).copied().unwrap_or(p));
+                entity
+            })
+            .collect();
+        let count = changes.len() + gone.len() + added.len();
 
         let origin = (self.active_prefab, self.active_map);
         let selection = self.selection;
         // inside of a group the change of the document splits it by itself
         let own = self.group.is_none();
-        if !changes.is_empty() {
+        if count > 0 {
             self.open_prefab(index);
             if own {
                 self.begin_group();
             }
             for after in &changes {
                 self.set_entity(after.clone(), false);
+            }
+            if !gone.is_empty() {
+                self.delete_all(&gone);
+            }
+            if !added.is_empty() {
+                self.apply(Edit::Add(added), false);
             }
             if own {
                 self.end_group();
@@ -1346,7 +1388,7 @@ impl Editor {
             }
         }
         self.set_entity(entity, false);
-        Ok((name, changes.len()))
+        Ok((name, count))
     }
 
     /// Drops what the instance on `id` changes, on one entity of its prefab
@@ -3989,6 +4031,52 @@ mod tests {
             assert_eq!(editor.project.materials[other].path, other_path);
             assert!(root.join(other_path.as_str()).exists());
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn apply_takes_added_and_left_out_entities_into_the_prefab() {
+        use mge_format::{OverridePatch, PrefabOverride};
+        let (root, mut editor) = scratch("apply_added");
+        let mut body = EntityDef::new(EntityId(1), "body");
+        body.transform.translation.x = 0.0;
+        let mut wheel = EntityDef::new(EntityId(2), "wheel");
+        wheel.parent = Some(EntityId(1));
+        let prefab = editor.project.add_prefab(vec![body, wheel]).unwrap();
+        editor.place_prefab(prefab);
+        let id = editor.selection.unwrap();
+        let mut entity = editor.entity(id).unwrap().clone();
+        if let Some(ComponentDef::PrefabInstance(instance)) = entity.components.first_mut() {
+            let mut lamp = EntityDef::new(EntityId(1 << 40), "lamp");
+            lamp.parent = Some(EntityId(1));
+            instance.overrides = vec![
+                PrefabOverride::new(EntityId(2), OverridePatch::Removed),
+                PrefabOverride::new(EntityId(1 << 40), OverridePatch::Added(Box::new(lamp))),
+            ];
+        }
+        editor.set_entity(entity, false);
+        let (_, count) = editor.apply_instance(id).unwrap();
+        assert_eq!(count, 2);
+        let entities = &editor.project.prefabs[prefab].def.entities;
+        let names: Vec<_> = entities.iter().map(|entity| entity.name.as_str()).collect();
+        assert_eq!(names, ["body", "lamp"]);
+        // the added one gets an id of the prefab
+        assert_eq!(entities[1].id, EntityId(3));
+        assert_eq!(entities[1].parent, Some(EntityId(1)));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_prefab_cannot_be_placed_inside_what_it_holds() {
+        let (root, mut editor) = scratch("prefab_loop");
+        let inner = editor.project.add_prefab(Vec::new()).unwrap();
+        let outer = editor.project.add_prefab(Vec::new()).unwrap();
+        editor.open_prefab(outer);
+        editor.place_prefab(inner);
+        assert_eq!(editor.map().def.entities.len(), 1);
+        editor.open_prefab(inner);
+        editor.place_prefab(outer);
+        assert!(editor.map().def.entities.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

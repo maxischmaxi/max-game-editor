@@ -467,6 +467,7 @@ fn a_placed_prefab_gives_way_to_its_picture() {
     })];
     let prefab = PrefabDef {
         entities: vec![tree(2, 1.0), plain],
+        ..Default::default()
     };
     write(&root, PREFAB, prefab.to_ron().unwrap());
     let mut pictures = LodAssetDef::new(PREFAB.into(), 0);
@@ -537,6 +538,7 @@ fn a_placed_prefab_switches_where_its_root_is() {
     leveled.transform.translation = Vec3::new(-30.0, 0.0, 0.0);
     let prefab = PrefabDef {
         entities: vec![plain, leveled],
+        ..Default::default()
     };
     write(&root, PREFAB, prefab.to_ron().unwrap());
     let mut pictures = LodAssetDef::new(PREFAB.into(), 0);

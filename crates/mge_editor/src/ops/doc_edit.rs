@@ -33,8 +33,9 @@ pub const OPS: &[OpSpec] = &[
                       sheet, interface, animator, behavior or clip. Without `name` it gets a free one. \
                       `value` is a merge patch on what a new one starts as, in the form doc_get \
                       shows. Animators and clips are named by their path, `model` is the model \
-                      they are for. An effect can start from a `starter`. Answers with the name \
-                      to use from then on.",
+                      they are for. An effect can start from a `starter`. A prefab with `base` is \
+                      a variant of that prefab: it follows the base, what it changes stays its own. \
+                      Answers with the name to use from then on.",
         input_schema: || {
             object(
                 json!({
@@ -44,6 +45,7 @@ pub const OPS: &[OpSpec] = &[
                     "map_kind": {"type": "string", "enum": ["D3", "D2"], "description": "For a map, default D3."},
                     "model": {"type": "string", "description": "For an animator or clip: path of the model."},
                     "starter": {"type": "string", "enum": crate::vfx_edit::STARTERS, "description": "For an effect: what it starts as."},
+                    "base": {"type": "string", "description": "For a prefab: name of the prefab it is a variant of."},
                 }),
                 &["kind"],
             )
@@ -285,6 +287,7 @@ struct Create {
     map_kind: Option<MapKind>,
     model: Option<String>,
     starter: Option<String>,
+    base: Option<String>,
 }
 
 pub(super) fn create(ctx: &mut Ctx, args: Value) -> OpResult {
@@ -311,7 +314,15 @@ pub(super) fn create(ctx: &mut Ctx, args: Value) -> OpResult {
             project.maps[index].name.clone()
         }
         "prefab" => {
-            let index = project.add_prefab(Vec::new()).map_err(&made)?;
+            let index = match args.base.as_deref() {
+                Some(base) => {
+                    let at = (project.prefabs.iter()).position(|doc| doc.name == base);
+                    let at = at.ok_or_else(|| missing("prefab", base))?;
+                    project.write_prefab(at).map_err(&made)?;
+                    project.add_variant(at).map_err(&made)?
+                }
+                None => project.add_prefab(Vec::new()).map_err(&made)?,
+            };
             if let Some(name) = wished
                 && let Err(error) = project.rename_prefab(index, name)
             {

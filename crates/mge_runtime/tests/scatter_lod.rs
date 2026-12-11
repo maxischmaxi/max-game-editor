@@ -147,6 +147,7 @@ fn write_world(name: &str, source: Source) -> PathBuf {
     }
     let prefab_def = PrefabDef {
         entities: vec![quad],
+        ..Default::default()
     };
     write(&root, PREFAB, prefab_def.to_ron().unwrap());
     // the quad stands in for the picture, it has a vertex more than the coarse level

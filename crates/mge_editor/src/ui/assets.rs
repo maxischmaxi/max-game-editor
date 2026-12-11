@@ -44,6 +44,8 @@ enum Action {
     /// What a double click does.
     Open(String),
     Place(String),
+    /// A new prefab that is a variant of this one.
+    Variant(String),
     Animate(String),
     Apply(String),
     Duplicate(String),
@@ -1028,6 +1030,9 @@ fn item_menu(ui: &mut egui::Ui, editor: &Editor, pass: &mut Pass, item: &Item) {
             if theme::menu_item_enabled(ui, !edited, icon::PLUS, "Place in Map") {
                 pass.action = Some(Action::Place(path()));
             }
+            if theme::menu_item(ui, icon::COPY, "Make Variant") {
+                pass.action = Some(Action::Variant(path()));
+            }
         }
         Kind::Sound => {
             if theme::menu_item(ui, icon::PLAY, "Play") {
@@ -1247,6 +1252,19 @@ fn run(editor: &mut Editor, action: Action) {
             }
         }
         Action::Animate(path) => editor.animate_model(&AssetRef::new(path)),
+        Action::Variant(path) => {
+            let Some(item) = item(editor, &path) else {
+                return;
+            };
+            // the base as it is now, unsaved changes included
+            if editor.active_prefab == Some(item.index) {
+                let _ = editor.project.write_prefab(item.index);
+            }
+            match editor.project.add_variant(item.index) {
+                Ok(index) => editor.open_prefab(index),
+                Err(error) => editor.status = format!("could not create variant: {error}"),
+            }
+        }
         Action::Place(path) => {
             let Some(item) = item(editor, &path) else {
                 return;

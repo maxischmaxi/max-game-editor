@@ -364,6 +364,7 @@ impl Pack {
         body.id = EntityId(1);
         let def = PrefabDef {
             entities: vec![body],
+            ..Default::default()
         };
         self.texts.push((path, def.to_ron()));
     }

@@ -16,6 +16,11 @@ collider, lod and rig.
   interfaces and sheets. A `view screenshot` afterwards shows it.
 - Maps and prefabs are changed through their entities (`entity *`,
   `component *`, `prefab *`, `map set`), not through `doc update`.
+- `doc create --kind prefab --name red_car --base car` makes a variant: it
+  follows its base, what it changes itself stays when the base changes.
+  Prefabs hold instances of other prefabs, an instance overrides entities at
+  any depth and can leave entities out or add its own; a prefab never holds
+  itself, not even through another.
 - A material is one of `Standard`, `Custom` or `Graph`. A patch switches it by
   clearing the old variant: `{"Standard": null, "Graph": {...}}`. A graph
   without an output or with a loop is refused.

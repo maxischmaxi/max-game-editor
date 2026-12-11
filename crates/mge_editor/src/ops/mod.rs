@@ -598,6 +598,20 @@ pub fn open(editor: &mut Editor, addr: DocAddr) {
 }
 
 /// Resolves the address of an edit and opens its document.
+/// Fails when an instance of `prefab` in `doc` would make a prefab hold itself.
+pub fn no_loop(editor: &Editor, doc: &str, prefab: &mge_format::AssetRef) -> Result<(), OpError> {
+    let Some(name) = doc.strip_prefix("prefab:") else {
+        return Ok(());
+    };
+    let outer = editor.project.prefabs.iter().find(|p| p.name == name);
+    match outer {
+        Some(outer) if editor.project.prefab_reaches(prefab, &outer.path) => Err(OpError::invalid(
+            "a prefab cannot hold itself, not even inside another",
+        )),
+        _ => Ok(()),
+    }
+}
+
 pub fn open_for_edit(editor: &mut Editor, doc: Option<&str>) -> Result<String, OpError> {
     let addr = resolve(editor, doc)?;
     open(editor, addr);

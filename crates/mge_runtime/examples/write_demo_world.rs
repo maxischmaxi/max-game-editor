@@ -85,6 +85,7 @@ fn crate_prefab() -> PrefabDef {
     ];
     PrefabDef {
         entities: vec![body],
+        ..Default::default()
     }
 }
 
@@ -102,6 +103,7 @@ fn boulder_prefab() -> PrefabDef {
     ];
     PrefabDef {
         entities: vec![body],
+        ..Default::default()
     }
 }
 
@@ -287,7 +289,10 @@ fn car_prefab() -> PrefabDef {
         wheel.visual = Some(EntityId(index as u64 + 2));
     }
     entities[0].components.push(ComponentDef::Vehicle(vehicle));
-    PrefabDef { entities }
+    PrefabDef {
+        entities,
+        ..Default::default()
+    }
 }
 
 fn level() -> MapDef {
@@ -433,6 +438,7 @@ fn box_2d_prefab() -> PrefabDef {
     ];
     PrefabDef {
         entities: vec![body],
+        ..Default::default()
     }
 }
 

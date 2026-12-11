@@ -506,13 +506,32 @@ pub enum OverridePatch {
     /// Replaces the component of the same variant or adds it.
     Component(ComponentDef),
     Property(String, PropertyValue),
+    /// The target and its children are left out.
+    Removed,
+    /// An entity the prefab does not have, its id is the target. Without a
+    /// parent it hangs below the instance like the roots of the prefab.
+    Added(Box<EntityDef>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PrefabOverride {
+    /// Instances of prefabs nested in the prefab, outermost first, the target
+    /// is inside the last of them. Empty for an entity of the prefab itself.
+    #[serde(default)]
+    pub path: Vec<EntityId>,
     /// Entity inside the prefab.
     pub target: EntityId,
     pub patch: OverridePatch,
+}
+
+impl PrefabOverride {
+    pub fn new(target: EntityId, patch: OverridePatch) -> Self {
+        Self {
+            path: Vec::new(),
+            target,
+            patch,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -526,6 +545,11 @@ pub struct PrefabInstanceDef {
 /// entity the prefab is spawned on.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct PrefabDef {
+    /// A variant is its base with `overrides`, `entities` are its own on top.
+    #[serde(default)]
+    pub base: Option<AssetRef>,
+    #[serde(default)]
+    pub overrides: Vec<PrefabOverride>,
     #[serde(default)]
     pub entities: Vec<EntityDef>,
 }

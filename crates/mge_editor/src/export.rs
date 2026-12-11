@@ -488,9 +488,7 @@ impl Snapshot {
             })
             .collect();
         let prefabs = project.prefabs.iter().map(|prefab| {
-            let def = PrefabDef {
-                entities: prefab.def.entities.clone(),
-            };
+            let def = prefab.prefab_def();
             (prefab.path.clone(), def)
         });
         let lods = project

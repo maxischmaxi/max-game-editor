@@ -1437,6 +1437,7 @@ mod tests {
             if let ComponentDef::PrefabInstance(instance) = component {
                 instance.overrides = vec![
                     PrefabOverride {
+                        path: Vec::new(),
                         target,
                         patch: OverridePatch::Transform(TransformDef {
                             translation: bevy::math::Vec3::new(1.0, 2.0, 3.0),
@@ -1444,6 +1445,7 @@ mod tests {
                         }),
                     },
                     PrefabOverride {
+                        path: Vec::new(),
                         target,
                         patch: OverridePatch::Property("worth".into(), PropertyValue::Int(7)),
                     },

@@ -61,6 +61,7 @@ fn sample_map() -> MapDef {
     car.components = vec![ComponentDef::PrefabInstance(PrefabInstanceDef {
         prefab: "prefabs/car.prefab.ron".into(),
         overrides: vec![PrefabOverride {
+            path: Vec::new(),
             target: EntityId(1),
             patch: OverridePatch::Transform(TransformDef::from_translation(Vec3::Y)),
         }],
@@ -197,6 +198,23 @@ fn documents_roundtrip() {
     roundtrip(&sample_material());
     roundtrip(&PrefabDef {
         entities: sample_map().entities,
+        ..Default::default()
+    });
+    // a variant with overrides of every kind, also inside a nested prefab
+    let mut added = EntityDef::new(EntityId(90), "lamp");
+    added.parent = Some(EntityId(1));
+    roundtrip(&PrefabDef {
+        base: Some("prefabs/car.prefab.ron".into()),
+        overrides: vec![
+            PrefabOverride::new(EntityId(2), OverridePatch::Removed),
+            PrefabOverride::new(EntityId(90), OverridePatch::Added(Box::new(added))),
+            PrefabOverride {
+                path: vec![EntityId(3), EntityId(4)],
+                target: EntityId(1),
+                patch: OverridePatch::Property("worth".into(), PropertyValue::Int(3)),
+            },
+        ],
+        entities: Vec::new(),
     });
 }
 

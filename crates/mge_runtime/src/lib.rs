@@ -352,7 +352,10 @@ pub use sky::{
     SkyMotion, SkyStatus, SkySun, SkySystems, SkyUniform, TimeOfDay, blend_clouds, ground_cover,
     sky_cover,
 };
-pub use spawn::{MeshCache, patch_entity, shape_mesh, with_overrides};
+pub use spawn::{
+    MeshCache, apply_overrides, patch_entity, resolve_prefab, shape_mesh, variant_diff,
+    variant_entities, with_overrides,
+};
 pub use volume::{
     AmbientCube, LightVolume, LightVolumeSettings, MgeLightBake, VolumeSystems, cell_point,
     light_box,

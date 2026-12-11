@@ -2653,38 +2653,147 @@ fn instance_ui(ui: &mut egui::Ui, instance: &mut PrefabInstanceDef, catalog: &Ca
             instance.overrides.clear();
         }
     });
-    for target in &prefab.def.entities {
-        ui.push_id(target.id.0, |ui| {
-            let count = instance
-                .overrides
-                .iter()
-                .filter(|o| o.target == target.id)
-                .count();
-            let title = if count == 0 {
-                target.name.clone()
-            } else {
-                format!("{} ({count})", target.name)
-            };
+    let entities = prefab.def.entities.clone();
+    targets_ui(ui, instance, &entities, &[], catalog);
+    added_ui(ui, instance, catalog);
+}
+
+/// Entities of a prefab an instance can change, those of nested prefabs inside them.
+fn targets_ui(
+    ui: &mut egui::Ui,
+    instance: &mut PrefabInstanceDef,
+    entities: &[EntityDef],
+    path: &[EntityId],
+    catalog: &Catalog,
+) {
+    // a prefab that contains itself would go on for ever
+    if path.len() >= 8 {
+        return;
+    }
+    for target in entities {
+        let at = |o: &PrefabOverride| o.path == path && o.target == target.id;
+        let removed =
+            (instance.overrides.iter()).any(|o| at(o) && matches!(o.patch, OverridePatch::Removed));
+        let count = instance.overrides.iter().filter(|o| at(o)).count();
+        let title = match (removed, count) {
+            (true, _) => format!("{} (left out)", target.name),
+            (false, 0) => target.name.clone(),
+            (false, count) => format!("{} ({count})", target.name),
+        };
+        let salt = (path.iter().map(|id| id.0).collect::<Vec<_>>(), target.id.0);
+        ui.push_id(salt, |ui| {
             egui::CollapsingHeader::new(title)
                 .id_salt("target")
-                .show(ui, |ui| override_ui(ui, instance, target, catalog));
+                .show(ui, |ui| {
+                    let mut keep = !removed;
+                    let toggle = ui.checkbox(&mut keep, "Part of this instance");
+                    if toggle
+                        .on_hover_text("Unticked the entity and its children are left out")
+                        .changed()
+                    {
+                        if keep {
+                            (instance.overrides)
+                                .retain(|o| !(at(o) && matches!(o.patch, OverridePatch::Removed)));
+                        } else {
+                            instance.overrides.push(PrefabOverride {
+                                path: path.to_vec(),
+                                target: target.id,
+                                patch: OverridePatch::Removed,
+                            });
+                        }
+                    }
+                    if !keep {
+                        return;
+                    }
+                    override_ui(ui, instance, path, target, catalog);
+                    let nested = target
+                        .components
+                        .iter()
+                        .find_map(|component| match component {
+                            ComponentDef::PrefabInstance(nested) => Some(nested),
+                            _ => None,
+                        });
+                    let inner = nested.and_then(|nested| {
+                        (catalog.prefabs.iter()).find(|prefab| prefab.path == nested.prefab)
+                    });
+                    if let Some(inner) = inner {
+                        theme::section(ui, "Inside");
+                        let mut deeper = path.to_vec();
+                        deeper.push(target.id);
+                        targets_ui(ui, instance, &inner.def.entities, &deeper, catalog);
+                    }
+                });
         });
+    }
+}
+
+/// Ids of added entities start far above those of prefabs.
+const ADDED_IDS: u64 = 1 << 40;
+
+/// Entities an instance has that its prefab does not.
+fn added_ui(ui: &mut egui::Ui, instance: &mut PrefabInstanceDef, catalog: &Catalog) {
+    theme::section(ui, "Added");
+    let mut gone = None;
+    for (index, added) in instance.overrides.iter_mut().enumerate() {
+        let OverridePatch::Added(entity) = &mut added.patch else {
+            continue;
+        };
+        if !added.path.is_empty() {
+            continue;
+        }
+        ui.push_id(("added", added.target.0), |ui| {
+            egui::CollapsingHeader::new(entity.name.clone())
+                .id_salt("added")
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.text_edit_singleline(&mut entity.name);
+                        if theme::icon_button(ui, theme::icon::TRASH, "Leave it out again")
+                            .clicked()
+                        {
+                            gone = Some(index);
+                        }
+                    });
+                    transform_ui(ui, &mut entity.transform);
+                    entity_rest(ui, entity, catalog);
+                });
+        });
+    }
+    if let Some(index) = gone {
+        instance.overrides.remove(index);
+    }
+    if ui
+        .button("Add entity")
+        .on_hover_text("An entity only this instance has")
+        .clicked()
+    {
+        let next = (instance.overrides.iter())
+            .map(|o| o.target.0 + 1)
+            .filter(|id| *id > ADDED_IDS)
+            .max()
+            .unwrap_or(ADDED_IDS + 1);
+        let entity = EntityDef::new(EntityId(next), "entity");
+        instance.overrides.push(PrefabOverride::new(
+            EntityId(next),
+            OverridePatch::Added(Box::new(entity)),
+        ));
     }
 }
 
 fn override_ui(
     ui: &mut egui::Ui,
     instance: &mut PrefabInstanceDef,
+    path: &[EntityId],
     target: &EntityDef,
     catalog: &Catalog,
 ) {
+    let at = |o: &PrefabOverride| o.path == path && o.target == target.id;
     let mut transform = None;
     let mut components = Vec::new();
     let mut properties = BTreeMap::new();
     for patch in instance
         .overrides
         .iter()
-        .filter(|o| o.target == target.id)
+        .filter(|o| at(o))
         .map(|o| &o.patch)
     {
         match patch {
@@ -2693,6 +2802,8 @@ fn override_ui(
             OverridePatch::Property(name, value) => {
                 properties.insert(name.clone(), value.clone());
             }
+            // the hierarchy shows what is added or left out
+            OverridePatch::Removed | OverridePatch::Added(_) => {}
         }
     }
     let before = (transform, components.clone(), properties.clone());
@@ -2735,7 +2846,11 @@ fn override_ui(
     properties_ui(ui, &mut properties, catalog);
 
     if (&transform, &components, &properties) != (&before.0, &before.1, &before.2) {
-        instance.overrides.retain(|o| o.target != target.id);
+        // what is left out or added is no field of the entity
+        let fields = |o: &PrefabOverride| {
+            at(o) && !matches!(o.patch, OverridePatch::Removed | OverridePatch::Added(_))
+        };
+        instance.overrides.retain(|o| !fields(o));
         let patches = transform
             .map(OverridePatch::Transform)
             .into_iter()
@@ -2748,6 +2863,7 @@ fn override_ui(
         instance
             .overrides
             .extend(patches.map(|patch| PrefabOverride {
+                path: path.to_vec(),
                 target: target.id,
                 patch,
             }));

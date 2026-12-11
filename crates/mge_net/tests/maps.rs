@@ -75,6 +75,7 @@ fn write_world(name: &str) -> PathBuf {
     lid.parent = Some(EntityId(1));
     let prefab = PrefabDef {
         entities: vec![body, lid],
+        ..Default::default()
     };
     write(&root, "test.world.ron", world.to_ron().unwrap());
     write(&root, "maps/level.map.ron", map.to_ron().unwrap());

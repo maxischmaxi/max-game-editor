@@ -60,6 +60,7 @@ fn crate_prefab() -> PrefabDef {
     label.components = vec![pointer(EntityId(1), 1.0)];
     PrefabDef {
         entities: vec![body, label],
+        ..Default::default()
     }
 }
 
@@ -100,6 +101,7 @@ fn level() -> MapDef {
         CRATE_B,
         "crate b",
         vec![PrefabOverride {
+            path: Vec::new(),
             target: EntityId(2),
             patch: OverridePatch::Transform(TransformDef::from_translation(Vec3::splat(3.0))),
         }],

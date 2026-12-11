@@ -3,8 +3,8 @@
 use crate::{
     AnimClipDef, AnimatorDef, AssetRef, ColliderAssetDef, ColliderShape, ComponentDef, CueDef,
     EntityDef, LodAssetDef, LodMeshesDef, LodSource, MapDef, MaterialDef, MeshShape, OverridePatch,
-    PrefabDef, PropertyValue, StandardMaterialDef, TableDef, TerrainDef, TerrainTile, UiDef,
-    UiFill, UiLookDef, UiStateLook, UiWidgetDef, WorldDef,
+    PrefabDef, PrefabOverride, PropertyValue, StandardMaterialDef, TableDef, TerrainDef,
+    TerrainTile, UiDef, UiFill, UiLookDef, UiStateLook, UiWidgetDef, WorldDef,
 };
 
 /// Suffixes of the document files, text and binary.
@@ -64,6 +64,17 @@ impl AssetRef {
     }
 }
 
+fn visit_overrides(overrides: &mut [PrefabOverride], visit: &mut dyn FnMut(&mut AssetRef)) {
+    for patch in overrides {
+        match &mut patch.patch {
+            OverridePatch::Component(component) => component.visit_refs(visit),
+            OverridePatch::Property(_, value) => visit_property(value, visit),
+            OverridePatch::Added(entity) => entity.visit_refs(visit),
+            OverridePatch::Transform(_) | OverridePatch::Removed => {}
+        }
+    }
+}
+
 fn visit_property(value: &mut PropertyValue, visit: &mut dyn FnMut(&mut AssetRef)) {
     match value {
         PropertyValue::Asset(reference) => visit(reference),
@@ -107,13 +118,7 @@ impl References for ComponentDef {
             }
             ComponentDef::PrefabInstance(instance) => {
                 visit(&mut instance.prefab);
-                for patch in &mut instance.overrides {
-                    match &mut patch.patch {
-                        OverridePatch::Component(component) => component.visit_refs(visit),
-                        OverridePatch::Property(_, value) => visit_property(value, visit),
-                        OverridePatch::Transform(_) => {}
-                    }
-                }
+                visit_overrides(&mut instance.overrides, visit);
             }
             ComponentDef::Lod(lod) => visit(&mut lod.asset),
             ComponentDef::Animator(animator) => visit(&mut animator.asset),
@@ -276,6 +281,8 @@ impl References for LodMeshesDef {
 
 impl References for PrefabDef {
     fn visit_refs(&mut self, visit: &mut dyn FnMut(&mut AssetRef)) {
+        self.base.iter_mut().for_each(&mut *visit);
+        visit_overrides(&mut self.overrides, visit);
         for entity in &mut self.entities {
             entity.visit_refs(visit);
         }

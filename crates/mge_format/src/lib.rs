@@ -81,7 +81,7 @@ pub use world::*;
 pub use mge_num as num;
 
 /// Bumped on every breaking change of the format.
-pub const FORMAT_VERSION: u32 = 13;
+pub const FORMAT_VERSION: u32 = 14;
 
 /// Oldest version whose RON files still load, their new fields take defaults.
 pub const OLDEST_RON_VERSION: u32 = 1;

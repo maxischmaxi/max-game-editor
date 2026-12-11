@@ -38,6 +38,7 @@ fn visits_nested_references() {
         .push(ComponentDef::PrefabInstance(PrefabInstanceDef {
             prefab: AssetRef::new("prefabs/car.prefab.ron"),
             overrides: vec![PrefabOverride {
+                path: Vec::new(),
                 target: EntityId(2),
                 patch: OverridePatch::Component(ComponentDef::Model(ModelDef {
                     source: AssetRef::new("assets/car.glb"),

@@ -228,9 +228,7 @@ fn place(ctx: &mut Ctx, args: Value) -> OpResult {
                 .find(|p| p.path.as_str() == path);
             let prefab =
                 prefab.ok_or_else(|| OpError::not_found(format!("{path} is not loaded")))?;
-            if doc == format!("prefab:{}", prefab.name) {
-                return Err(OpError::invalid("a prefab cannot hold itself"));
-            }
+            super::no_loop(editor, &doc, &prefab.path)?;
             let instance = PrefabInstanceDef {
                 prefab: prefab.path.clone(),
                 overrides: Vec::new(),
@@ -373,15 +371,12 @@ fn copy(ctx: &mut Ctx, args: Value) -> OpResult {
     editor.copy_all(&ids);
     let copied = std::mem::replace(&mut editor.clipboard, kept);
     let to = open_for_edit(editor, Some(&args.to))?;
-    if let Some(name) = to.strip_prefix("prefab:")
-        && copied.iter().any(|entity| {
-            entity.components.iter().any(|component| {
-                matches!(component, ComponentDef::PrefabInstance(instance)
-                    if editor.project.prefabs.iter().any(|p| p.name == name && p.path == instance.prefab))
-            })
-        })
-    {
-        return Err(OpError::invalid("a prefab cannot hold itself"));
+    for entity in &copied {
+        for component in &entity.components {
+            if let ComponentDef::PrefabInstance(instance) = component {
+                super::no_loop(editor, &to, &instance.prefab)?;
+            }
+        }
     }
     let parent = args.parent.map(EntityId);
     if let Some(parent) = parent
@@ -626,9 +621,7 @@ fn scatter(ctx: &mut Ctx, args: Value) -> OpResult {
             let found = editor.project.prefabs.iter().find(|p| &p.name == prefab);
             let found = found
                 .ok_or_else(|| OpError::not_found(format!("there is no prefab called {prefab}")))?;
-            if doc == format!("prefab:{prefab}") {
-                return Err(OpError::invalid("a prefab cannot hold itself"));
-            }
+            super::no_loop(editor, &doc, &found.path)?;
             Err(found.path.clone())
         }
         (None, Some(id)) => {

@@ -475,9 +475,7 @@ fn prefab_place(ctx: &mut Ctx, args: Value) -> OpResult {
             args.prefab
         )));
     };
-    if doc == format!("prefab:{}", args.prefab) {
-        return Err(OpError::invalid("a prefab cannot hold itself"));
-    }
+    super::no_loop(editor, &doc, &prefab.path)?;
     let instance = ComponentDef::PrefabInstance(mge_format::PrefabInstanceDef {
         prefab: prefab.path.clone(),
         overrides: Vec::new(),

@@ -11,7 +11,8 @@ use bevy::world_serialization::WorldAsset;
 use mge_format::{
     AlphaModeDef, AssetRef, BlendDef, ColliderAssetDef, ColliderShape, ComponentDef, Document,
     EntityDef, FormatError, GraphMaterialDef, MapDef, MaterialDef, MeshShape, OverridePatch,
-    PrefabDef, Rgba, RigDef, StandardMaterialDef, TerrainDef, TerrainTile, WorldDef,
+    PrefabDef, PrefabOverride, Rgba, RigDef, StandardMaterialDef, TerrainDef, TerrainTile,
+    WorldDef,
 };
 use thiserror::Error;
 
@@ -89,7 +90,7 @@ pub struct MgeCollider {
 }
 
 /// Handles of everything the entities of a document reference.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Deps {
     pub scenes: HashMap<(AssetRef, u32), Handle<WorldAsset>>,
     pub meshes: HashMap<(AssetRef, u32, u32), Handle<Mesh>>,
@@ -320,6 +321,38 @@ impl Deps {
         deps
     }
 
+    /// What the components and entities of overrides need.
+    fn add_overrides(
+        &mut self,
+        overrides: &[PrefabOverride],
+        root: &AssetPath<'static>,
+        ctx: &mut impl DepLoader,
+    ) {
+        for patch in overrides {
+            match &patch.patch {
+                OverridePatch::Component(component) => self.add(component, root, ctx),
+                OverridePatch::Added(entity) => {
+                    for component in &entity.components {
+                        self.add(component, root, ctx);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// What a prefab needs, a variant also its base.
+    pub fn of_prefab(def: &PrefabDef, root: &AssetPath<'static>, ctx: &mut impl DepLoader) -> Self {
+        let mut deps = Self::collect(&def.entities, root, ctx);
+        if let Some(base) = &def.base {
+            deps.prefabs
+                .entry(base.clone())
+                .or_insert_with(|| ctx.load_dep(resolve(root, base)));
+        }
+        deps.add_overrides(&def.overrides, root, ctx);
+        deps
+    }
+
     fn add(
         &mut self,
         component: &ComponentDef,
@@ -374,11 +407,7 @@ impl Deps {
                 self.prefabs
                     .entry(instance.prefab.clone())
                     .or_insert_with(|| ctx.load_dep(resolve(root, &instance.prefab)));
-                for patch in &instance.overrides {
-                    if let OverridePatch::Component(component) = &patch.patch {
-                        self.add(component, root, ctx);
-                    }
-                }
+                self.add_overrides(&instance.overrides, root, ctx);
             }
             ComponentDef::Collider(collider) => {
                 if let ColliderShape::Baked { asset } = &collider.shape
@@ -679,7 +708,7 @@ impl AssetLoader for MgePrefabLoader {
     ) -> Result<MgePrefab, MgeLoadError> {
         let def: PrefabDef = read_document(reader).await?;
         let root = world_root(ctx.path());
-        let mut deps = Deps::collect(&def.entities, &root, ctx);
+        let mut deps = Deps::of_prefab(&def, &root, ctx);
         deps.rigs = read_rigs(&def.entities, &root, ctx).await;
         Ok(MgePrefab { def, deps })
     }
