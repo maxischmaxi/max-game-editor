@@ -13,7 +13,9 @@ use super::windows::{self, Canvas, Kind, Pass};
 pub fn plugin(app: &mut App) {
     app.add_systems(Pass(Kind::Messages), messages)
         .add_systems(Pass(Kind::Confirm), confirm)
-        .add_systems(Pass(Kind::Leave), leave);
+        .add_systems(Pass(Kind::Leave), leave)
+        .add_systems(Pass(Kind::Recover), recover)
+        .add_systems(Pass(Kind::Outside), outside);
 }
 
 /// A question with its answers along the bottom, from right to left.
@@ -146,5 +148,86 @@ fn leave(mut canvases: Query<(&mut Canvas, &mut EguiContext)>, mut editor: ResMu
         if escaped(ui) {
             editor.leave = None;
         }
+    });
+}
+
+/// Offers the documents back an editor left unsaved when it crashed or was killed.
+fn recover(
+    mut canvases: Query<(&mut Canvas, &mut EguiContext)>,
+    mut editor: ResMut<Editor>,
+    mut recovery: Option<ResMut<crate::recovery::Recovery>>,
+) {
+    let editor = &mut *editor;
+    windows::show(Kind::Recover, &mut canvases, 16, |ui| {
+        let Some(found) = editor.recovered.first().cloned() else {
+            return;
+        };
+        ui.label(theme::strong("The editor ended without saving"));
+        ui.add_space(2.0);
+        ui.weak(format!(
+            "A copy of these documents was made {}. Recovered documents stay unsaved until \
+             you save them.",
+            crate::recovery::ago(found.manifest.written)
+        ));
+        ui.add_space(4.0);
+        let rest = ui.available_height() - theme::CONTROL - 8.0;
+        egui::ScrollArea::vertical()
+            .max_height(rest.max(40.0))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for line in found.lines() {
+                    ui.label(line);
+                }
+            });
+        let rest = ui.available_height() - theme::CONTROL;
+        ui.add_space(rest.max(0.0));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if theme::primary_button(ui, theme::icon::ARROW_COUNTER_CLOCKWISE, "Recover").clicked()
+            {
+                let failed = found.restore(&mut editor.project);
+                editor.after_recover(&failed);
+                // the copy of this process holds the documents before the old one goes
+                if let Some(recovery) = recovery.as_mut() {
+                    recovery.write_now(&mut editor.project);
+                }
+                found.discard();
+                editor.recovered.remove(0);
+            }
+            if ui.button("Discard").clicked() {
+                found.discard();
+                editor.recovered.remove(0);
+            }
+            if ui.button("Later").clicked() {
+                editor.recovered.remove(0);
+            }
+        });
+    });
+}
+
+/// Asks which stays of a document that changed outside while it has unsaved changes.
+fn outside(mut canvases: Query<(&mut Canvas, &mut EguiContext)>, mut editor: ResMut<Editor>) {
+    let editor = &mut *editor;
+    windows::show(Kind::Outside, &mut canvases, 16, |ui| {
+        let Some((kind, path)) = editor.project.outside.last().cloned() else {
+            return;
+        };
+        let detail = format!(
+            "Another program wrote {} {path} while it has unsaved changes here. Saving \
+             leaves it out until you choose.",
+            kind.label()
+        );
+        question(ui, "Changed outside the editor", &detail, |ui| {
+            if theme::primary_button(ui, theme::icon::ARROW_COUNTER_CLOCKWISE, "Take File")
+                .clicked()
+            {
+                editor.settle_outside(&path, true);
+            }
+            if ui.button("Keep Mine").clicked() {
+                editor.settle_outside(&path, false);
+            }
+            if ui.button("Later").clicked() {
+                Kind::Outside.dismiss(editor);
+            }
+        });
     });
 }

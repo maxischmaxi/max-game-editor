@@ -22,6 +22,10 @@ pub enum Kind {
     Confirm,
     /// Asks what to do with unsaved changes before the project is left.
     Leave,
+    /// Offers the documents back an editor left unsaved when it ended.
+    Recover,
+    /// Asks which stays of a document that was changed outside and in the editor.
+    Outside,
     /// Where the game of the project lives.
     GameSettings,
     /// What the last command of the game printed.
@@ -35,12 +39,14 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 10] = [
+    pub const ALL: [Kind; 12] = [
         Kind::Settings,
         Kind::Messages,
         Kind::Import,
         Kind::Confirm,
         Kind::Leave,
+        Kind::Recover,
+        Kind::Outside,
         Kind::GameSettings,
         Kind::Output,
         Kind::Build,
@@ -55,6 +61,8 @@ impl Kind {
             Kind::Import => "Import",
             Kind::Confirm => "Delete",
             Kind::Leave => "Unsaved Changes",
+            Kind::Recover => "Recover Unsaved Work",
+            Kind::Outside => "Changed Outside the Editor",
             Kind::GameSettings => "Game Settings",
             Kind::Output => "Output",
             Kind::Build => "Build",
@@ -69,7 +77,7 @@ impl Kind {
             Kind::Settings => "mge-settings",
             Kind::Messages => "mge-messages",
             Kind::Import => "mge-import",
-            Kind::Confirm | Kind::Leave => "mge-dialog",
+            Kind::Confirm | Kind::Leave | Kind::Recover | Kind::Outside => "mge-dialog",
             Kind::GameSettings => "mge-game-settings",
             Kind::Output => "mge-output",
             Kind::Build => "mge-build",
@@ -83,6 +91,8 @@ impl Kind {
             Kind::Settings | Kind::Import => (900, 600),
             Kind::Messages => (640, 380),
             Kind::Confirm | Kind::Leave => (420, 150),
+            Kind::Recover => (520, 300),
+            Kind::Outside => (480, 170),
             Kind::GameSettings => (520, 290),
             Kind::Output => (760, 420),
             Kind::Build => (620, 520),
@@ -93,12 +103,18 @@ impl Kind {
 
     /// A short question, shown at a fixed size.
     fn dialog(self) -> bool {
-        matches!(self, Kind::Confirm | Kind::Leave | Kind::GameSettings)
+        matches!(
+            self,
+            Kind::Confirm | Kind::Leave | Kind::Recover | Kind::Outside | Kind::GameSettings
+        )
     }
 
     /// The editor waits for an answer while the window is open.
     fn blocks(self) -> bool {
-        matches!(self, Kind::Import | Kind::Confirm | Kind::Leave)
+        matches!(
+            self,
+            Kind::Import | Kind::Confirm | Kind::Leave | Kind::Recover
+        )
     }
 
     fn wanted(self, editor: &Editor) -> bool {
@@ -107,6 +123,8 @@ impl Kind {
             Kind::Messages => editor.show_messages,
             Kind::Import => editor.import_plan.is_some(),
             Kind::Confirm => editor.confirm.is_some(),
+            Kind::Recover => !editor.recovered.is_empty(),
+            Kind::Outside => editor.project.outside.len() > editor.outside_later,
             Kind::GameSettings => editor.show_game_settings,
             Kind::Output => editor.show_output,
             Kind::Build => editor.show_build,
@@ -126,6 +144,10 @@ impl Kind {
             Kind::Import => editor.import_plan = None,
             Kind::Confirm => editor.confirm = None,
             Kind::Leave => editor.leave = None,
+            // asked again on the next start
+            Kind::Recover => editor.recovered.clear(),
+            // stays left out of saves, asked again when another one changes
+            Kind::Outside => editor.outside_later = editor.project.outside.len(),
             Kind::GameSettings => editor.show_game_settings = false,
             Kind::Output => editor.show_output = false,
             Kind::Build => editor.show_build = false,

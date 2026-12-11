@@ -300,6 +300,8 @@ pub struct CueDoc {
     pub path: AssetRef,
     pub def: CueDef,
     pub dirty: bool,
+    /// Counts the changes, the recovery folder follows it.
+    edits: u64,
     undo: Vec<CueDef>,
     redo: Vec<CueDef>,
     edited: Option<Instant>,
@@ -312,15 +314,22 @@ impl CueDoc {
             path,
             def,
             dirty: false,
+            edits: 0,
             undo: Vec::new(),
             redo: Vec::new(),
             edited: None,
         }
     }
 
+    pub fn touch(&mut self) {
+        self.dirty = true;
+        self.edits += 1;
+    }
+
     /// Remembers the state before a change. Changes in quick succession
     /// form one undo step when `coalesce` is set.
     pub fn checkpoint(&mut self, coalesce: bool) {
+        self.edits += 1;
         let now = Instant::now();
         let joins = coalesce
             && self
@@ -931,6 +940,8 @@ pub struct ColliderDoc {
     pub stale: Option<Instant>,
     /// Parts the last bake gave no shapes for.
     pub warnings: Vec<String>,
+    /// Counts the changes, the recovery folder follows it.
+    edits: u64,
     undo: Vec<ColliderAssetDef>,
     redo: Vec<ColliderAssetDef>,
     edited: Option<Instant>,
@@ -946,6 +957,7 @@ impl ColliderDoc {
             stamp: 0,
             stale: None,
             warnings: Vec::new(),
+            edits: 0,
             undo: Vec::new(),
             redo: Vec::new(),
             edited: None,
@@ -999,6 +1011,7 @@ impl ColliderDoc {
     /// Remembers the state before a change. Changes in quick succession
     /// form one undo step when `coalesce` is set.
     pub fn checkpoint(&mut self, coalesce: bool) {
+        self.edits += 1;
         let now = Instant::now();
         let joins = coalesce
             && self
@@ -1380,6 +1393,11 @@ pub struct Project {
     /// Changes whenever the files, materials or prefabs of the project did.
     pub revision: u64,
     pub world_dirty: bool,
+    /// Documents something else wrote while the editor held unsaved changes of them.
+    /// A save leaves them out until one of the two is chosen.
+    pub outside: Vec<(save::Kind, String)>,
+    /// How the files of the documents looked when the editor last read or wrote them.
+    seen: HashMap<String, FileStamp>,
 }
 
 impl Project {
@@ -1400,6 +1418,7 @@ impl Project {
             (path.to_path_buf(), find_world_file(path)?)
         };
         let root = root.canonicalize()?;
+        clear_temps(&root);
         match world_file {
             Some(world_file) => Self::load(root, world_file, report),
             None => Self::create(root),
@@ -1544,6 +1563,8 @@ impl Project {
             save_failed: None,
             revision: next_revision(),
             world_dirty: false,
+            outside: Vec::new(),
+            seen: HashMap::new(),
         };
         if project.maps.is_empty() {
             project.add_map(MapKind::D3);
@@ -1551,6 +1572,8 @@ impl Project {
         let _ = project.reload_schema();
         report(0.95, "Reading assets");
         project.scan_assets();
+        // how the files look now, later changes come from something else
+        project.check_disk();
         Ok(project)
     }
 
@@ -1608,6 +1631,8 @@ impl Project {
             save_failed: None,
             revision: next_revision(),
             world_dirty: true,
+            outside: Vec::new(),
+            seen: HashMap::new(),
         };
         project.add_map(MapKind::D3);
         project.save()?;
@@ -3023,6 +3048,10 @@ impl Project {
             || self.animators.iter().any(|doc| doc.dirty)
             || self.behaviors.iter().any(|doc| doc.dirty)
             || self.rigs.iter().any(|doc| doc.dirty)
+            || self
+                .materials
+                .iter()
+                .any(|material| material.edited.is_some())
     }
 
     /// Writes everything that changed.
@@ -3045,6 +3074,14 @@ impl Project {
             return;
         }
         self.save_again = false;
+        // a material waits a moment after an edit, a save does not wait for it
+        for index in 0..self.materials.len() {
+            if self.materials[index].edited.is_some()
+                && let Err(error) = self.write_material(index)
+            {
+                self.save_failed = Some(error.to_string());
+            }
+        }
         let (units, keys) = self.save_units();
         if units.is_empty() {
             return;
@@ -3091,33 +3128,225 @@ impl Project {
         }
     }
 
+    /// The documents the editor holds that something else may write: kind, path and
+    /// whether it is unsaved. Clips and materials watch their files themselves.
+    fn held_documents(&self) -> Vec<(save::Kind, String, bool)> {
+        use save::Kind;
+        let mut list = vec![(Kind::World, self.world_file.clone(), self.world_dirty)];
+        for map in &self.maps {
+            let dirty = map.dirty || !map.dirty_tiles.is_empty();
+            list.push((Kind::Map, map.path.0.clone(), dirty));
+        }
+        for prefab in &self.prefabs {
+            list.push((Kind::Prefab, prefab.path.0.clone(), prefab.dirty));
+        }
+        macro_rules! docs {
+            ($docs:expr, $kind:expr) => {
+                for doc in $docs {
+                    list.push(($kind, doc.path.0.clone(), doc.dirty));
+                }
+            };
+        }
+        docs!(&self.colliders, Kind::Collider);
+        docs!(&self.tables, Kind::Table);
+        docs!(&self.interfaces, Kind::Ui);
+        docs!(&self.cues, Kind::Cue);
+        docs!(&self.effects, Kind::Effect);
+        docs!(&self.sheets, Kind::Sheet);
+        docs!(&self.texts, Kind::Text);
+        docs!(
+            self.animators.iter().filter(|doc| !doc.gone),
+            Kind::Animator
+        );
+        docs!(
+            self.behaviors.iter().filter(|doc| !doc.gone),
+            Kind::Behavior
+        );
+        docs!(&self.rigs, Kind::Rig);
+        list
+    }
+
+    /// The text the editor would write for a document.
+    fn held_text(&self, kind: save::Kind, path: &str) -> Option<String> {
+        use save::Kind;
+        fn find<'a, D>(docs: &'a [D], path: &str, at: impl Fn(&D) -> &AssetRef) -> Option<&'a D> {
+            docs.iter().find(|doc| at(doc).as_str() == path)
+        }
+        match kind {
+            Kind::World => self.world.to_ron().ok(),
+            Kind::Map => find(&self.maps, path, |d| &d.path)?.def.to_ron().ok(),
+            Kind::Prefab => {
+                let prefab = find(&self.prefabs, path, |d| &d.path)?;
+                let def = PrefabDef {
+                    entities: prefab.def.entities.clone(),
+                };
+                def.to_ron().ok()
+            }
+            Kind::Collider => find(&self.colliders, path, |d| &d.path)?.def.to_ron().ok(),
+            Kind::Table => find(&self.tables, path, |d| &d.path)?.def.to_ron().ok(),
+            Kind::Ui => find(&self.interfaces, path, |d| &d.path)?.def.to_ron().ok(),
+            Kind::Cue => find(&self.cues, path, |d| &d.path)?.def.to_ron().ok(),
+            Kind::Effect => find(&self.effects, path, |d| &d.path)?.def.to_ron().ok(),
+            Kind::Sheet => find(&self.sheets, path, |d| &d.path)?.def.to_ron().ok(),
+            Kind::Text => find(&self.texts, path, |d| &d.path)?.def.to_ron().ok(),
+            Kind::Animator => find(&self.animators, path, |d| &d.path)?.def.to_ron().ok(),
+            Kind::Behavior => find(&self.behaviors, path, |d| &d.path)?.def.to_ron().ok(),
+            Kind::Rig => find(&self.rigs, path, |d| &d.path)?.def.to_ron().ok(),
+            Kind::Lod | Kind::Clip => None,
+        }
+    }
+
+    /// Looks for documents something else wrote. One without unsaved changes is read
+    /// again, one with them is listed in `outside` and left out of saves.
+    /// Gives back the paths that were read again.
+    pub fn check_disk(&mut self) -> Vec<String> {
+        // the files a save is writing change under it
+        if self.saving.is_some() {
+            return Vec::new();
+        }
+        let mut reloaded = Vec::new();
+        for (kind, path, dirty) in self.held_documents() {
+            let file = self.root.join(&path);
+            let Some(now) = stamp_of(&file) else {
+                continue;
+            };
+            let Some(before) = self.seen.insert(path.clone(), now) else {
+                continue;
+            };
+            if before == now || written_here(&file, now) {
+                continue;
+            }
+            // touched, but it holds what the editor holds
+            let same = fs::read(&file).ok().is_some_and(|bytes| {
+                self.held_text(kind, &path)
+                    .is_some_and(|text| text.as_bytes() == bytes)
+            });
+            if same {
+                continue;
+            }
+            if dirty {
+                if !self.outside.iter().any(|(_, held)| *held == path) {
+                    self.outside.push((kind, path));
+                }
+                continue;
+            }
+            match self.take_in(kind, &path, &self.root.clone(), false) {
+                Ok(()) => reloaded.push(path),
+                Err(error) => bevy::log::warn!("could not read {path} again: {error}"),
+            }
+        }
+        reloaded
+    }
+
+    /// Ends the question of a document in `outside`: `take` reads the file, otherwise
+    /// the next save writes what the editor holds over it.
+    pub fn settle_outside(&mut self, path: &str, take: bool) -> Result<()> {
+        let Some(index) = self.outside.iter().position(|(_, held)| held == path) else {
+            return Err(format!("{path} did not change outside the editor").into());
+        };
+        let (kind, path) = self.outside[index].clone();
+        if take {
+            self.take_in(kind, &path, &self.root.clone(), false)?;
+        }
+        self.outside.remove(index);
+        Ok(())
+    }
+
+    /// Changes whenever an unsaved document does, the recovery folder follows it.
+    pub fn change_mark(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (self.world_dirty, self.revision).hash(&mut hash);
+        for map in self.maps.iter().chain(&self.prefabs) {
+            let tiles = map.dirty_tiles.len();
+            (map.dirty, map.revision, tiles, map.history.undo_stamp()).hash(&mut hash);
+        }
+        for doc in &self.colliders {
+            (doc.dirty, doc.edits, doc.stamp).hash(&mut hash);
+        }
+        for doc in &self.lods {
+            (doc.dirty, doc.revision).hash(&mut hash);
+        }
+        for doc in &self.clips {
+            (doc.dirty, doc.revision).hash(&mut hash);
+        }
+        for doc in &self.tables {
+            (doc.dirty, doc.revision).hash(&mut hash);
+        }
+        for doc in &self.interfaces {
+            (doc.dirty, doc.revision).hash(&mut hash);
+        }
+        for doc in &self.cues {
+            (doc.dirty, doc.edits).hash(&mut hash);
+        }
+        for doc in &self.effects {
+            (doc.dirty, doc.revision).hash(&mut hash);
+        }
+        for doc in &self.sheets {
+            (doc.dirty, doc.revision).hash(&mut hash);
+        }
+        for doc in &self.texts {
+            (doc.dirty, doc.revision).hash(&mut hash);
+        }
+        for doc in self.animators.iter() {
+            (doc.dirty, doc.revision).hash(&mut hash);
+        }
+        for doc in self.behaviors.iter() {
+            (doc.dirty, doc.revision).hash(&mut hash);
+        }
+        for doc in &self.rigs {
+            (doc.dirty, doc.history.current(), doc.history.len()).hash(&mut hash);
+        }
+        hash.finish()
+    }
+
     /// Copies what is unsaved and marks it as saved.
     fn save_units(&mut self) -> (Vec<Unit>, Vec<Key>) {
+        self.units(true)
+    }
+
+    /// Copies what is unsaved without marking it as saved, for the recovery folder.
+    /// A map comes with its document and all of its unsaved tiles.
+    pub fn snapshot(&mut self) -> Vec<Unit> {
+        self.units(false).0
+    }
+
+    /// Copies what is unsaved, `take` marks it as saved.
+    fn units(&mut self, take: bool) -> (Vec<Unit>, Vec<Key>) {
+        let flag = |dirty: &mut bool| match take {
+            true => std::mem::take(dirty),
+            false => *dirty,
+        };
+        // a document something else changed waits for the choice which of the two stays
+        let outside = &self.outside;
+        let held = |path: &str| take && outside.iter().any(|(_, held)| held == path);
         let (mut units, mut keys) = (Vec::new(), Vec::new());
-        if std::mem::take(&mut self.world_dirty) {
-            let file = self.root.join(&self.world_file);
-            units.push(Unit::World(file, self.world.clone()));
+        if !held(&self.world_file) && flag(&mut self.world_dirty) {
+            units.push(Unit::World(self.world_file.clone(), self.world.clone()));
             keys.push(Key::World);
         }
         for map in &mut self.maps {
-            if !map.dirty && map.dirty_tiles.is_empty() {
+            if !map.dirty && map.dirty_tiles.is_empty() || held(map.path.as_str()) {
                 continue;
             }
-            let coords: Vec<IVec2> = map.dirty_tiles.drain().collect();
+            let coords: Vec<IVec2> = match take {
+                true => map.dirty_tiles.drain().collect(),
+                false => map.dirty_tiles.iter().copied().collect(),
+            };
             let tiles = coords.iter().map(|coord| {
                 let file = TerrainDef::tile_path(&map.name, *coord);
                 (file, map.field.tile(*coord).cloned())
             });
-            let dirty = std::mem::take(&mut map.dirty);
+            let dirty = flag(&mut map.dirty);
             units.push(Unit::Map {
                 path: map.path.clone(),
-                def: dirty.then(|| map.def.clone()),
+                def: (dirty || !take).then(|| map.def.clone()),
                 tiles: tiles.collect(),
             });
             keys.push(Key::Map(map.path.clone(), dirty, coords));
         }
         for prefab in &mut self.prefabs {
-            if std::mem::take(&mut prefab.dirty) {
+            if !held(prefab.path.as_str()) && flag(&mut prefab.dirty) {
                 let def = PrefabDef {
                     entities: prefab.def.entities.clone(),
                 };
@@ -3126,13 +3355,13 @@ impl Project {
             }
         }
         for doc in &mut self.colliders {
-            if std::mem::take(&mut doc.dirty) {
+            if !held(doc.path.as_str()) && flag(&mut doc.dirty) {
                 units.push(Unit::Collider(doc.path.clone(), doc.def.clone()));
                 keys.push(Key::Collider(doc.path.clone()));
             }
         }
         for doc in &mut self.lods {
-            if std::mem::take(&mut doc.dirty) {
+            if !held(doc.path.as_str()) && flag(&mut doc.dirty) {
                 units.push(Unit::Lod(
                     doc.path.clone(),
                     doc.def.clone(),
@@ -3143,67 +3372,238 @@ impl Project {
         }
         for doc in &mut self.clips {
             // one that something else wrote waits for the choice which of the two stays
-            if doc.dirty && !matches!(doc.disk, Disk::Changed | Disk::Broken) {
-                doc.dirty = false;
+            if doc.dirty && (!take || !matches!(doc.disk, Disk::Changed | Disk::Broken)) {
+                doc.dirty = !take;
                 units.push(Unit::Clip(doc.path.clone(), doc.def.clone()));
                 keys.push(Key::Clip(doc.path.clone()));
             }
         }
         for doc in &mut self.tables {
-            if std::mem::take(&mut doc.dirty) {
+            if !held(doc.path.as_str()) && flag(&mut doc.dirty) {
                 units.push(Unit::Table(doc.path.clone(), doc.def.clone()));
                 keys.push(Key::Table(doc.path.clone()));
             }
         }
         for doc in &mut self.interfaces {
-            if std::mem::take(&mut doc.dirty) {
+            if !held(doc.path.as_str()) && flag(&mut doc.dirty) {
                 units.push(Unit::Ui(doc.path.clone(), doc.def.clone()));
                 keys.push(Key::Ui(doc.path.clone()));
             }
         }
         for doc in &mut self.cues {
-            if std::mem::take(&mut doc.dirty) {
+            if !held(doc.path.as_str()) && flag(&mut doc.dirty) {
                 units.push(Unit::Cue(doc.path.clone(), doc.def.clone()));
                 keys.push(Key::Cue(doc.path.clone()));
             }
         }
         for doc in &mut self.effects {
-            if std::mem::take(&mut doc.dirty) {
+            if !held(doc.path.as_str()) && flag(&mut doc.dirty) {
                 units.push(Unit::Effect(doc.path.clone(), doc.def.clone()));
                 keys.push(Key::Effect(doc.path.clone()));
             }
         }
         for doc in &mut self.sheets {
-            if std::mem::take(&mut doc.dirty) {
+            if !held(doc.path.as_str()) && flag(&mut doc.dirty) {
                 units.push(Unit::Sheet(doc.path.clone(), doc.def.clone()));
                 keys.push(Key::Sheet(doc.path.clone()));
             }
         }
         for doc in &mut self.texts {
-            if std::mem::take(&mut doc.dirty) {
+            if !held(doc.path.as_str()) && flag(&mut doc.dirty) {
                 units.push(Unit::Text(doc.path.clone(), doc.def.clone()));
                 keys.push(Key::Text(doc.path.clone()));
             }
         }
         for doc in &mut self.animators {
-            if std::mem::take(&mut doc.dirty) {
+            if !held(doc.path.as_str()) && flag(&mut doc.dirty) {
                 units.push(Unit::Animator(doc.path.clone(), doc.def.clone()));
                 keys.push(Key::Animator(doc.path.clone()));
             }
         }
         for doc in &mut self.behaviors {
-            if std::mem::take(&mut doc.dirty) {
+            if !held(doc.path.as_str()) && flag(&mut doc.dirty) {
                 units.push(Unit::Behavior(doc.path.clone(), doc.def.clone()));
                 keys.push(Key::Behavior(doc.path.clone()));
             }
         }
         for doc in &mut self.rigs {
-            if std::mem::take(&mut doc.dirty) {
+            if !held(doc.path.as_str()) && flag(&mut doc.dirty) {
                 units.push(Unit::Rig(doc.path.clone(), doc.def.clone()));
                 keys.push(Key::Rig(doc.path.clone()));
             }
         }
         (units, keys)
+    }
+
+    /// Takes a document back from the recovery folder `from`. It counts as unsaved,
+    /// nothing in the project is written until it is saved.
+    pub fn restore(&mut self, kind: save::Kind, path: &str, from: &Path) -> Result<()> {
+        self.take_in(kind, path, from, true)
+    }
+
+    /// Reads a document from `from` into the project, `unsaved` keeps it marked as changed.
+    fn take_in(&mut self, kind: save::Kind, path: &str, from: &Path, unsaved: bool) -> Result<()> {
+        use save::Kind;
+        self.settle_save();
+        let copy = from != self.root;
+        let asset = AssetRef(path.to_owned());
+        let bytes = fs::read(from.join(path))?;
+        fn find<'a, D>(
+            docs: &'a mut [D],
+            path: &AssetRef,
+            of: impl Fn(&D) -> &AssetRef,
+        ) -> Result<&'a mut D> {
+            docs.iter_mut()
+                .find(|doc| of(doc) == path)
+                .ok_or_else(|| format!("{} is no longer in the project", path.as_str()).into())
+        }
+        macro_rules! listed {
+            ($docs:ident, $def:ty) => {{
+                let def = <$def>::decode(&bytes)?;
+                let doc = find(&mut self.$docs, &asset, |doc| &doc.path)?;
+                doc.checkpoint(false);
+                doc.def = def;
+                doc.touch();
+                doc.dirty = unsaved;
+            }};
+        }
+        match kind {
+            Kind::World => {
+                self.world = WorldDef::decode(&bytes)?;
+                self.world_dirty = unsaved;
+                self.touch();
+            }
+            Kind::Map => {
+                let def = MapDef::decode(&bytes)?;
+                let root = self.root.clone();
+                let map = find(&mut self.maps, &asset, |doc| &doc.path)?;
+                let before: HashSet<IVec2> = map
+                    .def
+                    .terrain
+                    .iter()
+                    .flat_map(|terrain| terrain.tiles.iter().map(|tile| tile.coord))
+                    .collect();
+                let mut field = TerrainField::default();
+                let mut dirty_tiles = HashSet::new();
+                if let Some(terrain) = &def.terrain {
+                    field = TerrainField::new(terrain);
+                    for tile in &terrain.tiles {
+                        // a tile that did not change since the last save is only in the project
+                        let saved = from.join(tile.path.as_str());
+                        let file = match copy && saved.exists() {
+                            true => {
+                                dirty_tiles.insert(tile.coord);
+                                saved
+                            }
+                            false => root.join(tile.path.as_str()),
+                        };
+                        let data = TerrainTile::decode(&fs::read(&file)?)?;
+                        if data.fits(terrain.cells.max(1)) {
+                            field.load(tile.coord, data);
+                        }
+                    }
+                }
+                // tiles that are gone since the last save are taken away by the next one
+                if copy {
+                    dirty_tiles.extend(
+                        before
+                            .into_iter()
+                            .filter(|coord| field.tile(*coord).is_none()),
+                    );
+                }
+                // the steps back were made on what the file held before
+                if !copy {
+                    map.history = History::default();
+                }
+                map.def = def;
+                map.field = field;
+                map.dirty_tiles = dirty_tiles;
+                map.dirty = unsaved;
+                map.settle_terrain(&[]);
+                map.touch();
+            }
+            Kind::Prefab => {
+                let def = PrefabDef::decode(&bytes)?;
+                let prefab = find(&mut self.prefabs, &asset, |doc| &doc.path)?;
+                if !copy {
+                    prefab.history = History::default();
+                }
+                prefab.def.entities = def.entities;
+                prefab.dirty = unsaved;
+                prefab.touch();
+            }
+            Kind::Collider => {
+                let def = ColliderAssetDef::decode(&bytes)?;
+                self.colliders.retain(|doc| doc.path != asset);
+                self.colliders.push(ColliderDoc::new(asset, def, unsaved));
+            }
+            Kind::Lod => {
+                let def = LodAssetDef::decode(&bytes)?;
+                let meshes = LodAssetDef::meshes_path(&asset);
+                let meshes = LodMeshesDef::decode(&fs::read(from.join(meshes.as_str()))?)?;
+                self.lods.retain(|doc| doc.path != asset);
+                self.lods.push(LodDoc::new(asset, def, meshes, unsaved));
+            }
+            Kind::Clip => {
+                let def = AnimClipDef::decode(&bytes)?;
+                match self.clip(&asset) {
+                    Ok(index) => {
+                        let doc = &mut self.clips[index];
+                        doc.checkpoint(false);
+                        doc.def = def;
+                        doc.revision += 1;
+                        doc.dirty = unsaved;
+                    }
+                    Err(_) => self.clips.push(ClipDoc::new(asset, def, unsaved)),
+                }
+            }
+            Kind::Animator => {
+                let def = AnimatorDef::decode(&bytes)?;
+                let index = match self.animator(&asset) {
+                    Ok(index) => index,
+                    Err(_) => AnimatorDoc::place(
+                        &mut self.animators,
+                        AnimatorDoc::new(asset, def.clone()),
+                    ),
+                };
+                let doc = &mut self.animators[index];
+                doc.checkpoint(false);
+                doc.def = def;
+                doc.revision += 1;
+                doc.dirty = unsaved;
+            }
+            Kind::Behavior => {
+                let def = BehaviorDef::decode(&bytes)?;
+                let index = match self.behavior(&asset) {
+                    Ok(index) => index,
+                    Err(_) => BehaviorDoc::place(
+                        &mut self.behaviors,
+                        BehaviorDoc::new(asset, def.clone()),
+                    ),
+                };
+                let doc = &mut self.behaviors[index];
+                doc.checkpoint(false);
+                doc.def = def;
+                doc.revision += 1;
+                doc.dirty = unsaved;
+            }
+            Kind::Table => listed!(tables, TableDef),
+            Kind::Ui => listed!(interfaces, UiDef),
+            Kind::Cue => listed!(cues, CueDef),
+            Kind::Effect => listed!(effects, EffectDef),
+            Kind::Sheet => listed!(sheets, SpriteSheetDef),
+            Kind::Text => listed!(texts, TextDef),
+            Kind::Rig => {
+                let def = RigDef::decode(&bytes)?;
+                let index = self.rig(&def.model, def.scene);
+                let doc = &mut self.rigs[index];
+                let label = if copy { "Recovered" } else { "Changed outside" };
+                doc.history.record(def.clone(), label, false);
+                doc.def = def;
+                doc.dirty = unsaved;
+            }
+        }
+        Ok(())
     }
 
     /// Takes over what a save wrote and marks what it left out as unsaved again.
@@ -3640,14 +4040,81 @@ fn find_world_file(dir: &Path) -> Result<Option<String>> {
 }
 
 pub(crate) fn write(path: &Path, text: impl AsRef<[u8]>) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+    Ok(write_file(path, text.as_ref())?)
+}
+
+/// Ending of the sibling a file is written to before it takes the place of the file.
+pub(crate) const TEMP_EXTENSION: &str = ".mge-tmp";
+
+/// Writes a sibling first and moves it over the file, so a crash or a full disk never
+/// leaves a half written file behind. The data is on the disk when this returns.
+pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let folder = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(folder)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temp = folder.join(format!(".{name}{TEMP_EXTENSION}"));
+    let written = (|| {
+        let mut file = fs::File::create(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
     }
-    // write to a sibling first so a crash never leaves a half written document
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, text.as_ref())?;
-    fs::rename(&tmp, path)?;
+    fs::rename(&temp, path)?;
+    if let Some(stamp) = stamp_of(path) {
+        let mut written = WRITTEN
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        written
+            .get_or_insert_with(HashMap::new)
+            .insert(path.to_path_buf(), stamp);
+    }
+    #[cfg(unix)]
+    if let Ok(folder) = fs::File::open(folder) {
+        let _ = folder.sync_all();
+    }
     Ok(())
+}
+
+/// The files this editor wrote last, to tell its own writes from those of others.
+static WRITTEN: std::sync::Mutex<Option<HashMap<PathBuf, FileStamp>>> = std::sync::Mutex::new(None);
+
+/// Whether the file looks the way this editor wrote it last.
+fn written_here(path: &Path, stamp: FileStamp) -> bool {
+    let written = WRITTEN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    written
+        .as_ref()
+        .and_then(|written| written.get(path))
+        .is_some_and(|ours| *ours == stamp)
+}
+
+/// Takes away the siblings that writes left behind when the editor ended in the middle.
+pub(crate) fn clear_temps(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            if !name.starts_with('.') && name != "target" {
+                clear_temps(&entry.path());
+            }
+        } else if name.starts_with('.') && name.ends_with(TEMP_EXTENSION) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn default_sun() -> EntityDef {
@@ -3818,6 +4285,49 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mge_{name}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn changes_from_outside_are_read_or_held() {
+        let dir = temp("outside");
+        let mut project = Project::open(&dir).unwrap();
+        project.save().unwrap();
+        let path = project.maps[0].path.as_str().to_owned();
+        let file = project.root.join(&path);
+        // the own save is not taken for a change from outside
+        project.maps[0].def.entities.clear();
+        project.maps[0].dirty = true;
+        project.save().unwrap();
+        assert!(project.check_disk().is_empty());
+        assert!(project.outside.is_empty());
+
+        // something else writes the map while nothing is unsaved: it is read again
+        let mut other = project.maps[0].def.clone();
+        other.entities = vec![EntityDef::new(EntityId(902), "Read")];
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&file, other.to_ron().unwrap()).unwrap();
+        assert_eq!(project.check_disk(), vec![path.clone()]);
+        assert_eq!(project.maps[0].def.entities, other.entities);
+        assert!(!project.is_dirty());
+
+        // and again while the editor holds changes: the save leaves it out
+        project.maps[0].def.entities = vec![EntityDef::new(EntityId(900), "Mine")];
+        project.maps[0].dirty = true;
+        other.entities = vec![EntityDef::new(EntityId(901), "Theirs")];
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&file, other.to_ron().unwrap()).unwrap();
+        assert!(project.check_disk().is_empty());
+        assert_eq!(project.outside.len(), 1);
+        project.save().unwrap();
+        assert!(fs::read_to_string(&file).unwrap().contains("Theirs"));
+        assert!(project.is_dirty());
+
+        // keeping the own one writes it on the next save
+        project.settle_outside(&path, false).unwrap();
+        project.save().unwrap();
+        assert!(fs::read_to_string(&file).unwrap().contains("Mine"));
+        assert!(project.check_disk().is_empty());
+        assert!(project.outside.is_empty());
     }
 
     #[test]

@@ -109,7 +109,7 @@ pub fn forget(instance: &Instance) {
 }
 
 /// Whether a process with this id runs, as far as that can be told.
-fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     if cfg!(target_os = "linux") {
         return Path::new("/proc").join(pid.to_string()).exists();
     }

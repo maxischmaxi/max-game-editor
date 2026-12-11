@@ -240,6 +240,11 @@ pub struct Editor {
     pub leave: Option<Leave>,
     /// The user decided to drop unsaved changes.
     pub leave_confirmed: bool,
+    /// Unsaved documents an editor that ended without saving left behind.
+    pub recovered: Vec<crate::recovery::Found>,
+    /// How many of the documents changed outside were put off, the dialog asks again
+    /// when there are more.
+    pub outside_later: usize,
     /// The save that is running was started by the timer.
     pub autosaved: bool,
     /// The save that is running only reports when it fails.
@@ -657,6 +662,8 @@ impl Editor {
             export: None,
             leave: None,
             leave_confirmed: false,
+            recovered: Vec::new(),
+            outside_later: 0,
             autosaved: false,
             quiet_save: false,
             project_requested: None,
@@ -788,6 +795,37 @@ impl Editor {
         self.switch_map(index);
         self.shown_maps.insert(was);
         self.select(Some(id));
+    }
+
+    /// Ends the question of a document changed outside: `take` reads the file.
+    /// Follows a document that left `outside`.
+    pub fn settle_outside_done(&mut self, take: bool) {
+        self.outside_later = self.outside_later.min(self.project.outside.len());
+        if take {
+            self.sync = Sync::Rebuild;
+        }
+    }
+
+    pub fn settle_outside(&mut self, path: &str, take: bool) {
+        match self.project.settle_outside(path, take) {
+            Ok(()) => {
+                self.settle_outside_done(take);
+                self.status = match take {
+                    true => format!("read {path} again"),
+                    false => format!("{path} is written over on the next save"),
+                };
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    /// Shows the documents a recovery took back, in the open editors and the status bar.
+    pub fn after_recover(&mut self, failed: &[String]) {
+        self.sync = Sync::Rebuild;
+        self.status = match failed {
+            [] => "recovered the unsaved documents, save to keep them".to_owned(),
+            _ => format!("could not recover {}", failed.join(", ")),
+        };
     }
 
     pub fn switch_map(&mut self, index: usize) {

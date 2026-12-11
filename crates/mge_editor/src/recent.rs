@@ -65,7 +65,7 @@ impl Recent {
             .iter()
             .map(|path| format!("{}\n", path.display()))
             .collect();
-        fs::write(file, text)
+        crate::project::write_file(file, text.as_bytes())
     }
 
     /// Moves `path` to the front of the list.
@@ -182,7 +182,7 @@ impl Infos {
 
     fn save(&self) {
         if let Some(file) = Self::file() {
-            let _ = fs::write(file, self.text());
+            let _ = crate::project::write_file(&file, self.text().as_bytes());
         }
     }
 }

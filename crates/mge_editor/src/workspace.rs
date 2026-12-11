@@ -112,7 +112,7 @@ impl Workspaces {
             .iter()
             .map(|(path, workspace)| format!("{}\t{}\n", workspace.key(), path.display()))
             .collect();
-        fs::write(file, text)
+        crate::project::write_file(file, text.as_bytes())
     }
 
     pub fn get(&self, project: &Path) -> Workspace {

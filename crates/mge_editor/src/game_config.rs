@@ -422,7 +422,7 @@ impl GameConfigs {
         }
         let text = ron::ser::to_string_pretty(&self.entries, Default::default())
             .map_err(std::io::Error::other)?;
-        fs::write(file, text)
+        crate::project::write_file(file, text.as_bytes())
     }
 
     pub fn get(&self, project: &Path) -> Option<&GameConfig> {
@@ -484,7 +484,7 @@ pub fn write_shared(project: &Path, config: &GameConfig) -> std::io::Result<()> 
     config.folder = portable(project, &config.folder);
     let text =
         ron::ser::to_string_pretty(&config, Default::default()).map_err(std::io::Error::other)?;
-    fs::write(project.join(FILE), text + "\n")
+    crate::project::write_file(&project.join(FILE), (text + "\n").as_bytes())
 }
 
 /// The game of a project, if one was set up.

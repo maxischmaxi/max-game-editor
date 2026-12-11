@@ -419,11 +419,7 @@ fn remove_skill(skills: &Path) -> Result<(), String> {
 /// A link stays a link and the file it points to is written.
 pub fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let file = fs::canonicalize(file).unwrap_or_else(|_| file.to_owned());
-    let mut fresh = file.as_os_str().to_owned();
-    fresh.push(".mge-new");
-    let fresh = PathBuf::from(fresh);
-    fs::write(&fresh, bytes)?;
-    fs::rename(&fresh, &file)
+    crate::project::write_file(&file, bytes)
 }
 
 #[cfg(test)]

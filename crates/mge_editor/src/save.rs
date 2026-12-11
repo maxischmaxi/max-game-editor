@@ -18,8 +18,8 @@ use crate::{
 /// One document to write, copied so edits go on meanwhile.
 #[allow(clippy::large_enum_variant)]
 pub enum Unit {
-    /// The manifest and its file.
-    World(std::path::PathBuf, WorldDef),
+    /// The manifest and its file, from the root.
+    World(String, WorldDef),
     Map {
         path: AssetRef,
         /// `None` when only tiles changed.
@@ -40,6 +40,72 @@ pub enum Unit {
     Sheet(AssetRef, SpriteSheetDef),
     Text(AssetRef, TextDef),
     Rig(AssetRef, RigDef),
+}
+
+/// What kind of document a unit is, for the recovery folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Kind {
+    World,
+    Map,
+    Prefab,
+    Collider,
+    Lod,
+    Clip,
+    Animator,
+    Behavior,
+    Table,
+    Ui,
+    Cue,
+    Effect,
+    Sheet,
+    Text,
+    Rig,
+}
+
+impl Kind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::World => "world",
+            Kind::Map => "map",
+            Kind::Prefab => "prefab",
+            Kind::Collider => "collider",
+            Kind::Lod => "lod",
+            Kind::Clip => "clip",
+            Kind::Animator => "animator",
+            Kind::Behavior => "behavior",
+            Kind::Table => "table",
+            Kind::Ui => "interface",
+            Kind::Cue => "cue",
+            Kind::Effect => "effect",
+            Kind::Sheet => "sheet",
+            Kind::Text => "text",
+            Kind::Rig => "rig",
+        }
+    }
+}
+
+impl Unit {
+    /// The kind and the file of the document, from the root.
+    pub fn about(&self) -> (Kind, String) {
+        let (kind, path) = match self {
+            Unit::World(file, _) => return (Kind::World, file.clone()),
+            Unit::Map { path, .. } => (Kind::Map, path),
+            Unit::Prefab(path, _) => (Kind::Prefab, path),
+            Unit::Collider(path, _) => (Kind::Collider, path),
+            Unit::Lod(path, ..) => (Kind::Lod, path),
+            Unit::Clip(path, _) => (Kind::Clip, path),
+            Unit::Animator(path, _) => (Kind::Animator, path),
+            Unit::Behavior(path, _) => (Kind::Behavior, path),
+            Unit::Table(path, _) => (Kind::Table, path),
+            Unit::Ui(path, _) => (Kind::Ui, path),
+            Unit::Cue(path, _) => (Kind::Cue, path),
+            Unit::Effect(path, _) => (Kind::Effect, path),
+            Unit::Sheet(path, _) => (Kind::Sheet, path),
+            Unit::Text(path, _) => (Kind::Text, path),
+            Unit::Rig(path, _) => (Kind::Rig, path),
+        };
+        (kind, path.as_str().to_owned())
+    }
 }
 
 /// Names a unit, to mark its document unsaved again when the write failed.
@@ -90,10 +156,10 @@ pub fn write_units(root: &Path, units: Vec<Unit>, context: &Context) -> Saved {
     saved
 }
 
-fn write_unit(root: &Path, unit: Unit, saved: &mut Saved) -> Result<()> {
+pub fn write_unit(root: &Path, unit: Unit, saved: &mut Saved) -> Result<()> {
     let at = |path: &AssetRef| root.join(path.as_str());
     match unit {
-        Unit::World(file, def) => write(&file, def.to_ron()?),
+        Unit::World(file, def) => write(&root.join(file), def.to_ron()?),
         Unit::Map { path, def, tiles } => {
             // tiles first, the document must never list a file that is not there
             for (file, tile) in &tiles {

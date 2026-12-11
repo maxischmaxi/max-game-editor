@@ -228,6 +228,14 @@ graphics memory drops through compression.
 - [x] reimport and import settings per asset (the file an asset came from is kept in the world, `Reimport` reads it again; pictures can be read with the nearest pixel for pixel art), undo panel (`Undo History`, every step of the document and the project, a click goes back or forward to it), project switch without a gap (the next project loads in the background behind a progress overlay and takes over the window once it is drawn)
 - [x] macOS packaging, a documentation site, an interface for mods and plugins: a build target "macOS app" makes a signed application bundle (`cargo zigbuild` off a Mac), `mge_editor docs-site <folder>` writes the site from `docs/` and a reference of every operation, data mods lie over the data of a build (`LaunchPlugin { mods: true }`, a `mods` folder or `MGE_MODS`, `project export-mod` keeps only what differs from the game), code comes in as Bevy plugins with game components
 
+### m8 — an editor that never loses work
+
+- [x] no lost work: every file of the editor is written beside itself, synced and moved over the old one (`project::write_file`, leftovers are cleared when a project opens); a copy of the unsaved documents goes into the config folder 2 s after the last edit, at least every 10 s (`crates/mge_editor/src/recovery.rs`), and is offered back after a crash or a kill (dialog "Recover Unsaved Work", operation `project recover`); panics go into `crash.log` in the config folder, failed commands and systems only log in release builds; materials that wait to be written count as unsaved
+- [x] changes from outside (git, agents, a second editor) are found for every document every 2 s and when the window gets the focus: one without unsaved changes is read again, one with them is left out of saves until "Take File" or "Keep Mine" is chosen (dialog "Changed Outside the Editor", operation `project outside`); what the editor wrote itself is told apart by the stamps of its own writes
+- [ ] the inspector and the gizmo edit every selected entity, mixed values are marked
+- [ ] undo over everything: the steps of every editor in one history, assets, maps and settings that are deleted, renamed or imported can be taken back
+- [ ] nested prefabs with overrides on every level, entities added and removed in an instance, prefab variants
+
 ## Beside the milestones: commands and agents
 
 - [x] every action of the editor as a named operation (`crates/mge_editor/src/ops`), 116 of them

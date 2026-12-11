@@ -52,6 +52,7 @@ mod preview;
 mod project;
 mod quiet;
 mod recent;
+mod recovery;
 mod save;
 mod scan;
 mod serve;
@@ -315,7 +316,13 @@ fn main() {
         });
     }
 
+    if let Some(config) = mcp::discovery::config() {
+        mge_save::crash::install_panic_log_in(config);
+    }
     let mut app = App::new();
+    // a failed command or system is logged, the work in the editor stays
+    #[cfg(not(debug_assertions))]
+    app.set_error_handler(bevy::ecs::error::error);
     // has to happen before the asset plugin is added
     app.register_asset_source(
         PROJECT_SOURCE,
@@ -416,6 +423,7 @@ fn main() {
     app.add_plugins(volume_fit::plugin);
     app.add_plugins(beside::plugin);
     app.add_plugins(agents::ui::plugin);
+    app.add_plugins(recovery::plugin);
     match bench {
         Some(config) => bench::plugin(&mut app, config),
         None => pace::plugin(&mut app),
@@ -424,6 +432,10 @@ fn main() {
         mcp::plugin(&mut app);
     }
     app.run();
+    // ended on purpose, what was not saved was meant to go
+    if let Some(mut recovery) = app.world_mut().get_resource_mut::<recovery::Recovery>() {
+        recovery.clear();
+    }
     mcp::discovery::remove_own();
     recent::follow();
 }

@@ -157,7 +157,7 @@ impl Settings {
         }
         let text = ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
             .map_err(std::io::Error::other)?;
-        std::fs::write(file, text)
+        crate::project::write_file(file, text.as_bytes())
     }
 
     /// Keeps hand edited values in the ranges the editor works with.
