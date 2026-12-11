@@ -128,6 +128,8 @@ pub(crate) struct Shot {
     reading: bool,
     /// The cameras stopped drawing.
     idle: bool,
+    /// All cameras were kept from pictures before, their pictures are there.
+    kept: bool,
     /// The cameras wait for the pipelines.
     warm: bool,
     /// Frames drawn before reading when not warming.
@@ -154,6 +156,7 @@ impl Shot {
             seconds: 0.0,
             reading: false,
             idle: false,
+            kept: false,
             warm,
             wanted: FRAMES,
         };
@@ -184,6 +187,7 @@ impl Shot {
             (rig.side, rig.light) = (side, light);
         }
         let mut shot = Self::start(commands, images, &[], side, light, warm);
+        shot.kept = true;
         for (index, (place, rotation)) in places.iter().enumerate() {
             let first = -64 - 6 * index as isize;
             let (spawned, targets) = match rig.sets.pop() {
@@ -191,9 +195,11 @@ impl Shot {
                     for (face, (forward, up)) in FACES.into_iter().enumerate() {
                         let look = Transform::IDENTITY.looking_to(forward, up).rotation;
                         let mut camera = commands.entity(kept[face]);
-                        camera.insert(
-                            Transform::from_translation(*place).with_rotation(*rotation * look),
-                        );
+                        let moved =
+                            Transform::from_translation(*place).with_rotation(*rotation * look);
+                        // pictures are taken after the transforms were
+                        // passed on this frame, the global one goes along
+                        camera.insert((moved, GlobalTransform::from(moved)));
                         camera.entry::<Camera>().and_modify(move |mut camera| {
                             camera.is_active = true;
                             camera.order = first - face as isize;
@@ -201,7 +207,10 @@ impl Shot {
                     }
                     (kept, targets)
                 }
-                None => cameras(commands, images, *place, *rotation, side, first, light),
+                None => {
+                    shot.kept = false;
+                    cameras(commands, images, *place, *rotation, side, first, light)
+                }
             };
             shot.cameras.extend(spawned);
             shot.images.extend(targets);
@@ -214,6 +223,33 @@ impl Shot {
     pub(crate) fn frames(mut self, frames: u32) -> Self {
         self.wanted = frames.max(1);
         self
+    }
+
+    /// Reads the pictures back as soon as they are drawn, in the frame the
+    /// cameras start: for cameras of a [`Rig`] whose pipelines are there.
+    pub(crate) fn at_once(mut self, commands: &mut Commands) -> Self {
+        if !self.warm && self.kept {
+            self.request(commands);
+        }
+        self
+    }
+
+    /// Asks for the pictures; read back after the cameras drew this frame.
+    fn request(&mut self, commands: &mut Commands) {
+        self.reading = true;
+        for (target, slot) in self.images.iter().zip(&self.read) {
+            let slot = slot.clone();
+            let reader = commands
+                .spawn(ReadbackOnce::texture(target.clone()))
+                .observe(move |read: On<ReadbackComplete>, mut commands: Commands| {
+                    if let Ok(mut slot) = slot.lock() {
+                        *slot = Some(read.data.clone());
+                    }
+                    commands.entity(read.entity).try_despawn();
+                })
+                .id();
+            self.readers.push(reader);
+        }
     }
 
     /// Counts a frame; true once every face was read back.
@@ -236,20 +272,7 @@ impl Shot {
             }
         }
         if drawn && !self.reading {
-            self.reading = true;
-            for (target, slot) in self.images.iter().zip(&self.read) {
-                let slot = slot.clone();
-                let reader = commands
-                    .spawn(ReadbackOnce::texture(target.clone()))
-                    .observe(move |read: On<ReadbackComplete>, mut commands: Commands| {
-                        if let Ok(mut slot) = slot.lock() {
-                            *slot = Some(read.data.clone());
-                        }
-                        commands.entity(read.entity).try_despawn();
-                    })
-                    .id();
-                self.readers.push(reader);
-            }
+            self.request(commands);
         }
         self.reading && (self.read.iter()).all(|slot| slot.lock().is_ok_and(|slot| slot.is_some()))
     }

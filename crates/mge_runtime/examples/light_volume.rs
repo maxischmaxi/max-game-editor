@@ -82,6 +82,9 @@ fn main() {
         args.iter().any(|arg| arg == "--lamp" || arg == "--move"),
     ))
     .insert_resource(Moving(args.iter().any(|arg| arg == "--move")))
+    .insert_resource(Live(
+        args.iter().any(|arg| arg == "--move") || value(&args, "--live").is_some(),
+    ))
     .insert_resource(Parted(args.iter().any(|arg| arg == "--wall")))
     .insert_resource(Solari(solari))
     .add_systems(Startup, setup)
@@ -113,11 +116,31 @@ fn main() {
                     .map_or(0.0, |began| began.elapsed().as_secs_f32())
             })
             .add_systems(PostUpdate, report);
+        use bevy::render::{Render, RenderApp, RenderSystems};
+        app.sub_app_mut(RenderApp).add_systems(
+            Render,
+            (
+                (|| *RENDER_BEGAN.lock().unwrap() = Some(std::time::Instant::now()))
+                    .in_set(RenderSystems::ExtractCommands),
+                (|| {
+                    if let Some(began) = RENDER_BEGAN.lock().unwrap().take() {
+                        let nanos = began.elapsed().as_nanos() as u64;
+                        RENDER_NANOS.fetch_add(nanos, std::sync::atomic::Ordering::Relaxed);
+                    }
+                })
+                .in_set(RenderSystems::PostCleanup),
+            ),
+        );
     }
     #[cfg(feature = "avian3d")]
     app.add_plugins(avian3d::prelude::PhysicsPlugins::default());
     app.run();
 }
+
+/// When the render schedule of this frame began, and how long all of them
+/// took, in nanoseconds.
+static RENDER_BEGAN: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+static RENDER_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[derive(Resource)]
 struct Shot(Option<String>);
@@ -141,6 +164,10 @@ struct Lamp(bool);
 /// Whether the lamp circles the room and the volume is live.
 #[derive(Resource)]
 struct Moving(bool);
+
+/// Whether the volume is live, with the lamp circling or not.
+#[derive(Resource)]
+struct Live(bool);
 
 /// The lamp that circles.
 #[derive(Component)]
@@ -190,6 +217,7 @@ fn setup(
     lamp: Res<Lamp>,
     parted: Res<Parted>,
     moving: Res<Moving>,
+    live: Res<Live>,
     solari: Res<Solari>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -331,7 +359,7 @@ fn setup(
         LightVolume::new(mge_runtime::format::LightVolumeDef {
             size: 2.0 * ROOM,
             spacing: 1.0,
-            live: moving.0,
+            live: live.0,
             ..default()
         })
         .with_stored(stored),
@@ -388,6 +416,8 @@ struct Main {
 struct Costs {
     frames: u32,
     main: f32,
+    /// What the render schedules had taken when measuring began.
+    render: u64,
     began: Option<std::time::Instant>,
 }
 
@@ -443,7 +473,10 @@ fn report(
     if *after < 200 {
         return;
     }
-    costs.began.get_or_insert_with(std::time::Instant::now);
+    if costs.began.is_none() {
+        costs.began = Some(std::time::Instant::now());
+        costs.render = RENDER_NANOS.load(std::sync::atomic::Ordering::Relaxed);
+    }
     costs.frames += 1;
     costs.main += main.last;
     if costs.frames < 800 {
@@ -474,9 +507,12 @@ fn report(
     }
     let size = windows.iter().next().map(|window| window.physical_size());
     info!(
-        "a frame after it at {size:?}: {:.3} ms, main {:.3} ms, passes {cpu:.3} ms cpu {gpu:.3} ms gpu, rays {rays:.3} ms gpu",
+        "a frame after it at {size:?}: {:.3} ms, main {:.3} ms, render {:.3} ms, passes {cpu:.3} ms cpu {gpu:.3} ms gpu, rays {rays:.3} ms gpu",
         frame * 1000.0,
-        costs.main * 1000.0 / costs.frames as f32
+        costs.main * 1000.0 / costs.frames as f32,
+        (RENDER_NANOS.load(std::sync::atomic::Ordering::Relaxed) - costs.render) as f64
+            / 1e6
+            / costs.frames as f64
     );
     *after = 0;
     exit.write(AppExit::Success);

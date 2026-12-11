@@ -816,7 +816,14 @@ struct Refreshing {
     now: Option<Refresh>,
     /// The cameras of the last pictures, moved to the next points.
     rig: Rig,
+    /// Seconds since the last pictures of a volume where nothing changed.
+    calm: f32,
 }
+
+/// Seconds between the pictures of live volumes where nothing changed: they
+/// only catch what was not seen to change, as a material or a model that
+/// came, and cost as much as those near what moved.
+const CALM: f32 = 0.5;
 
 /// Marks the points of live volumes near lamps that changed and models that
 /// moved, to be taken in anew first.
@@ -977,6 +984,7 @@ fn refresh(
         refreshing.rig.clear(&mut commands, &mut images);
         return;
     }
+    refreshing.calm += time.delta_secs();
     if !capture.may(Taker::Volume) {
         return;
     }
@@ -995,9 +1003,13 @@ fn refresh(
             ((calm, volume.turns), entity, *place)
         })
         .min_by_key(|(order, _, _)| *order);
-    let Some((_, entity, place)) = chosen else {
+    let Some(((calm, _), entity, place)) = chosen else {
         return;
     };
+    if calm && refreshing.calm < CALM {
+        return;
+    }
+    refreshing.calm = 0.0;
     let Ok((_, mut volume, _)) = volumes.get_mut(entity) else {
         return;
     };
@@ -1030,9 +1042,11 @@ fn refresh(
         true,
         warm,
     );
+    // the cameras of the rig draw once and are read back in that frame
+    let shot = shot.frames(FRAMES).at_once(&mut commands);
     refreshing.now = Some(Refresh {
         volume: entity,
-        shot: shot.frames(FRAMES),
+        shot,
         points,
     });
 }
