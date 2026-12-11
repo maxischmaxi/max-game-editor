@@ -551,7 +551,12 @@ impl TabViewer for Tabs<'_> {
                     Vec2::new(rect.max.x, rect.max.y),
                 ));
                 self.editor.viewport_scale = ui.ctx().pixels_per_point();
-                self.editor.viewport_hovered = response.contains_pointer();
+                // a panel separator or other widget under the pointer takes the click
+                let taken = ui.ctx().dragged_id().is_some()
+                    || ui
+                        .ctx()
+                        .viewport(|view| view.hits.click.is_some() || view.hits.drag.is_some());
+                self.editor.viewport_hovered = response.contains_pointer() && !taken;
                 if let Some(path) = response.dnd_release_payload::<assets::Dragged>() {
                     self.editor.browser.dropped = Some(path.0.clone());
                 }
