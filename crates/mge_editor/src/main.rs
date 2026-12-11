@@ -41,6 +41,7 @@ mod launcher;
 mod lod;
 mod mac;
 mod mcp;
+mod multi;
 mod nav;
 mod nav_bake;
 mod opener;

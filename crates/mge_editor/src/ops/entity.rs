@@ -152,18 +152,21 @@ pub const OPS: &[OpSpec] = &[
         name: "entity_update",
         group: "entity",
         verb: "update",
-        title: "Change an entity",
+        title: "Change entities",
         description: "Applies a json merge patch (rfc 7386) to an entity as entity_get shows \
-                      it: objects merge, null removes, lists are replaced as a whole. Use \
-                      component_set to change one component and entity_move for the parent.",
+                      it: objects merge, null removes, lists are replaced as a whole. With \
+                      `ids` instead of `id` the same patch goes into each of them as one step \
+                      of undo. Use component_set to change one component and entity_move for \
+                      the parent.",
         input_schema: || {
             object(
                 json!({
                     "doc": doc_property(),
                     "id": {"type": "integer"},
+                    "ids": ids_property(),
                     "patch": {"type": "object", "description": "Like {\"name\": \"door\", \"transform\": {\"translation\": [0, 1, 0]}}."},
                 }),
-                &["id", "patch"],
+                &["patch"],
             )
         },
         live_only: false,
@@ -831,7 +834,9 @@ fn create(ctx: &mut Ctx, args: Value) -> OpResult {
 #[serde(deny_unknown_fields)]
 struct Update {
     doc: Option<String>,
-    id: u64,
+    id: Option<u64>,
+    #[serde(default)]
+    ids: Vec<u64>,
     patch: Value,
 }
 
@@ -842,27 +847,48 @@ fn update(ctx: &mut Ctx, args: Value) -> OpResult {
             "the patch is an object with the fields to change",
         ));
     }
-    let doc = open_for_edit(ctx.editor, args.doc.as_deref())?;
-    let before = entity(ctx.editor.map(), args.id)?;
-    let after: EntityDef = patched(before, &args.patch, "entity")?;
-    if after.id != before.id {
-        return Err(OpError::invalid("the id of an entity does not change"));
-    }
-    if after.parent != before.parent {
+    let ids: Vec<u64> = args.id.into_iter().chain(args.ids).collect();
+    if ids.is_empty() {
         return Err(OpError::invalid(
-            "use entity_move to put it below another parent",
+            "name the entity with id, or several with ids",
         ));
     }
-    let changed = after != *before;
-    let value = json!(after);
-    ctx.editor.set_entity(after, false);
-    Ok(Reply::said(
-        match changed {
-            true => format!("changed entity {} in {doc}", args.id),
-            false => format!("entity {} already is like that", args.id),
-        },
-        json!({"doc": doc, "changed": changed, "entity": value}),
-    ))
+    let doc = open_for_edit(ctx.editor, args.doc.as_deref())?;
+    let mut afters = Vec::new();
+    for id in &ids {
+        let before = entity(ctx.editor.map(), *id)?;
+        let after: EntityDef = patched(before, &args.patch, "entity")?;
+        if after.id != before.id {
+            return Err(OpError::invalid("the id of an entity does not change"));
+        }
+        if after.parent != before.parent {
+            return Err(OpError::invalid(
+                "use entity_move to put it below another parent",
+            ));
+        }
+        if after != *before {
+            afters.push(after);
+        }
+    }
+    let changed = afters.len();
+    let shown: Vec<Value> = afters.iter().map(|after| json!(after)).collect();
+    ctx.editor.set_entities(afters, false);
+    let what = match ids.as_slice() {
+        [id] => format!("entity {id}"),
+        ids => format!("{} entities", ids.len()),
+    };
+    let text = match changed {
+        0 => format!("{what} already like that"),
+        _ if ids.len() == 1 => format!("changed {what} in {doc}"),
+        changed => format!("changed {changed} of {what} in {doc}"),
+    };
+    let data = match ids.len() {
+        1 => {
+            json!({"doc": doc, "changed": changed > 0, "entity": ctx.editor.entity(EntityId(ids[0]))})
+        }
+        _ => json!({"doc": doc, "changed": changed, "entities": shown}),
+    };
+    Ok(Reply::said(text, data))
 }
 
 #[derive(Deserialize)]

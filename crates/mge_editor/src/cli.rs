@@ -87,6 +87,16 @@ pub fn try_run(args: &[String]) -> Option<i32> {
             );
             return Some(USAGE);
         }
+        // `undo --project x` would open a new project named undo
+        let verbs: Vec<_> = ops::all().filter(|spec| spec.verb == first).collect();
+        let flags = args[2..].iter().any(|word| word.starts_with("--"));
+        if !verbs.is_empty() && flags && !Path::new(first).exists() {
+            let names: Vec<String> = (verbs.iter())
+                .map(|spec| format!("mge_editor {} {}", spec.group, spec.verb))
+                .collect();
+            eprintln!("{first} is not a project, meant was {}", names.join(" or "));
+            return Some(USAGE);
+        }
         return None;
     }
     Some(match command(first, &args[2..]) {

@@ -90,6 +90,10 @@ pub(super) struct Catalog<'a> {
     pub lod_prefab: Option<(AssetRef, Option<f32>, bool, crate::impostor::Setup)>,
     /// Component index of the collider the gizmo moves.
     pub grabbed: Option<usize>,
+    /// How many entities are edited at once, the widgets show the first.
+    pub many: usize,
+    /// Fields whose values differ between the entities edited at once.
+    pub mixed: Vec<String>,
     /// Tiles placed on the inspected layer, the widgets work on a copy without them.
     pub tiles: usize,
     /// What a collider asked for, the caller has the editor to do it.
@@ -189,6 +193,8 @@ impl<'a> Catalog<'a> {
             lod_model: None,
             lod_prefab: None,
             grabbed: None,
+            many: 1,
+            mixed: Vec::new(),
             tiles: 0,
             wish: Cell::new(None),
         }
@@ -204,9 +210,25 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         super::cue::ui(ui, editor);
         return;
     }
-    let Some(before) = editor.selection.and_then(|id| editor.entity(id)).map(light) else {
+    let Some(first) = editor.selection.and_then(|id| editor.entity(id)).map(light) else {
         map_settings(ui, editor);
         return;
+    };
+    // several picked: the widgets show what all of them share
+    let chosen = editor.chosen();
+    let others: Vec<EntityDef> = (chosen.iter())
+        .filter(|id| **id != first.id)
+        .filter_map(|id| editor.entity(*id).map(light))
+        .collect();
+    let others: Vec<&EntityDef> = others.iter().collect();
+    let many = others.len() + 1;
+    let mixed = match many {
+        1 => Vec::new(),
+        _ => crate::multi::mixed(&first, &others),
+    };
+    let before = match many {
+        1 => first,
+        _ => crate::multi::shared(&first, &others),
     };
     let mut after = before.clone();
     let moved = editor.sky().and_then(|sky| {
@@ -276,6 +298,8 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         }
     }
     catalog.grabbed = editor.sub_selection;
+    catalog.many = many;
+    catalog.mixed = mixed;
     let entities = &editor.map().def.entities;
     catalog.entities = entities.iter().map(|e| (e.id, e.name.as_str())).collect();
     catalog.marker_kinds = marker_kinds(entities);
@@ -357,7 +381,15 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
             }
         }
     }
-    if after != before {
+    if many > 1 {
+        if after != before {
+            let afters = (chosen.iter())
+                .filter_map(|id| editor.entity(*id))
+                .filter_map(|target| crate::multi::spread(&before, &after, target))
+                .collect();
+            editor.set_entities(afters, true);
+        }
+    } else if after != before {
         // the tiles were left out of the copy, they come back from the document
         let clear = matches!(wish, Some(Wish::ClearTiles));
         let tiles = editor.selected_layer().filter(|_| !clear);
@@ -964,12 +996,31 @@ fn map_document(ui: &mut egui::Ui, editor: &mut Editor) {
 }
 
 fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
-    grid(ui, "entity", |ui| {
-        row(ui, "name", |ui| {
-            ui.text_edit_singleline(&mut entity.name);
+    if catalog.many > 1 {
+        ui.label(theme::strong(format!("{} entities", catalog.many)));
+        ui.weak("Changes go into all of them, components only some have are not shown.");
+        if !catalog.mixed.is_empty() {
+            let shown: Vec<&str> = catalog.mixed.iter().take(8).map(String::as_str).collect();
+            let more = catalog.mixed.len().saturating_sub(shown.len());
+            let more = match more {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            ui.weak(format!(
+                "Differs between them, shown is the first: {}{more}",
+                shown.join(", ")
+            ))
+            .on_hover_text(catalog.mixed.join("\n"));
+        }
+        ui.add_space(4.0);
+    } else {
+        grid(ui, "entity", |ui| {
+            row(ui, "name", |ui| {
+                ui.text_edit_singleline(&mut entity.name);
+            });
+            row(ui, "id", |ui| readout(ui, entity.id.0.to_string()));
         });
-        row(ui, "id", |ui| readout(ui, entity.id.0.to_string()));
-    });
+    }
 
     theme::fold(
         ui,
@@ -979,6 +1030,10 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
         |ui| transform_ui(ui, &mut entity.transform),
     );
 
+    // the name and the tags stay each entity's own
+    if catalog.many > 1 {
+        return entity_rest(ui, entity, catalog);
+    }
     let tags = format!("Tags ({})", entity.tags.len());
     let mut add = false;
     let mut remove = None;
@@ -1010,6 +1065,11 @@ fn entity(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
         entity.tags.push(String::new());
     }
 
+    entity_rest(ui, entity, catalog);
+}
+
+/// Properties and components of an entity.
+fn entity_rest(ui: &mut egui::Ui, entity: &mut EntityDef, catalog: &Catalog) {
     theme::fold(
         ui,
         "properties",

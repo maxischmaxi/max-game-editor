@@ -2147,6 +2147,25 @@ impl Editor {
         self.apply(edit, coalesce);
     }
 
+    /// Replaces the entities that differ from the document, as one step.
+    pub fn set_entities(&mut self, afters: Vec<EntityDef>, coalesce: bool) {
+        let mut edits: Vec<Edit> = afters
+            .into_iter()
+            .filter_map(|after| {
+                let before = self.entity(after.id)?;
+                (*before != after).then(|| Edit::Entity {
+                    before: Box::new(before.clone()),
+                    after: Box::new(after),
+                })
+            })
+            .collect();
+        match edits.len() {
+            0 => {}
+            1 => self.apply(edits.remove(0), coalesce),
+            _ => self.apply(Edit::Group(edits), coalesce),
+        }
+    }
+
     pub fn set_settings(&mut self, after: MapSettings) {
         let before = self.map().def.settings;
         if before != after {
@@ -2834,6 +2853,42 @@ mod tests {
         let mut entity = EntityDef::new(EntityId(7), "pillar");
         entity.transform.translation.x = 3.0;
         entity
+    }
+
+    #[test]
+    fn several_entities_change_in_one_step() {
+        let root = std::env::temp_dir().join(format!("mge_editor_many_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        let mut a = pillar();
+        a.id = EntityId(30);
+        let mut b = pillar();
+        b.id = EntityId(31);
+        b.transform.translation.x = 9.0;
+        editor.apply(Edit::Add(vec![a.clone(), b.clone()]), false);
+        let before = crate::multi::shared(&a, &[&b]);
+        let mut after = before.clone();
+        after.transform.scale = Vec3::splat(2.0);
+        let afters = [&a, &b]
+            .iter()
+            .filter_map(|target| crate::multi::spread(&before, &after, target))
+            .collect();
+        editor.set_entities(afters, true);
+        // the drag of a field goes on in the same step
+        after.transform.scale = Vec3::splat(3.0);
+        let afters = [30, 31]
+            .iter()
+            .filter_map(|id| editor.entity(EntityId(*id)))
+            .filter_map(|target| crate::multi::spread(&before, &after, target))
+            .collect();
+        editor.set_entities(afters, true);
+        let x = |editor: &Editor, id| editor.entity(EntityId(id)).unwrap().transform;
+        assert_eq!(x(&editor, 31).scale, Vec3::splat(3.0));
+        assert_eq!(x(&editor, 31).translation.x, 9.0);
+        editor.undo();
+        assert_eq!(x(&editor, 30).scale, a.transform.scale);
+        assert_eq!(x(&editor, 31).scale, b.transform.scale);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

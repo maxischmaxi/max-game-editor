@@ -491,6 +491,23 @@ impl History {
                 *last_after = after.clone();
                 true
             }
+            // the same entities changed together, as from the inspector of several
+            (Edit::Group(edits), Some(Edit::Group(last)))
+                if edits.len() == last.len()
+                    && edits.iter().zip(last.iter()).all(|pair| {
+                        matches!(pair, (Edit::Entity { after, .. }, Edit::Entity { before, .. })
+                            if after.id == before.id)
+                    }) =>
+            {
+                for (edit, last) in edits.iter().zip(last.iter_mut()) {
+                    if let (Edit::Entity { after, .. }, Edit::Entity { after: last, .. }) =
+                        (edit, last)
+                    {
+                        *last = after.clone();
+                    }
+                }
+                true
+            }
             _ => false,
         };
         // a stroke grows cell by cell

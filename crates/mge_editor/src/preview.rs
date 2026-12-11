@@ -107,7 +107,10 @@ pub fn plugin(app: &mut App) {
             PostUpdate,
             (
                 focus_selection,
-                commit_gizmo.after(TransformGizmoSystems),
+                (carry_picked, commit_gizmo)
+                    .chain()
+                    .after(TransformGizmoSystems)
+                    .before(bevy::transform::TransformSystems::Propagate),
                 drag_offset_grip.after(TransformGizmoSystems),
             ),
         )
@@ -117,6 +120,7 @@ pub fn plugin(app: &mut App) {
                 editor.viewport_hovered || state.active
             }),
         )
+        .init_resource::<Carried>()
         .add_observer(index_map)
         .add_observer(index_respawned);
 }
@@ -582,34 +586,137 @@ fn focus_selection(
     }
 }
 
+/// The other picked entities a gizmo drag takes along, with where they were when it began.
+#[derive(Resource, Default)]
+struct Carried {
+    /// The dragged entity where it was.
+    start: Option<Affine3A>,
+    others: Vec<(EntityId, Entity, Affine3A)>,
+}
+
+impl Carried {
+    /// Where the others are when the dragged entity is at `now`.
+    fn places<'a>(
+        &'a self,
+        now: Affine3A,
+        parent_of: impl Fn(Entity) -> Affine3A + 'a,
+    ) -> impl Iterator<Item = (EntityId, Entity, Transform)> + 'a {
+        let delta = self
+            .start
+            .map_or(Affine3A::IDENTITY, |start| now * start.inverse());
+        self.others.iter().map(move |(id, entity, start)| {
+            let local = parent_of(*entity).inverse() * delta * *start;
+            (*id, *entity, Transform::from_matrix(local.into()))
+        })
+    }
+}
+
+/// The world place of a live entity from its own transform, before it is propagated.
+fn world_of(
+    entity: Entity,
+    transform: &Transform,
+    parents: &Query<&ChildOf>,
+    globals: &Query<&GlobalTransform>,
+) -> Affine3A {
+    parent_world(entity, parents, globals) * transform.compute_affine()
+}
+
+fn parent_world(
+    entity: Entity,
+    parents: &Query<&ChildOf>,
+    globals: &Query<&GlobalTransform>,
+) -> Affine3A {
+    (parents.get(entity).ok())
+        .and_then(|parent| globals.get(parent.parent()).ok())
+        .map_or(Affine3A::IDENTITY, GlobalTransform::affine)
+}
+
+/// Moves the other picked entities along with the one the gizmo drags.
+fn carry_picked(
+    editor: Res<Editor>,
+    state: Res<TransformGizmoState>,
+    index: Res<LiveIndex>,
+    mut carried: ResMut<Carried>,
+    mut transforms: Query<&mut Transform>,
+    parents: Query<&ChildOf>,
+    globals: Query<&GlobalTransform>,
+) {
+    let Some(dragged) = state.entity.filter(|_| state.active) else {
+        return;
+    };
+    if carried.start.is_none() {
+        // the gizmo of a collider or a bone moves that alone
+        let main = editor.selection.and_then(|id| index.0.get(&id).copied());
+        if main != Some(dragged) {
+            return;
+        }
+        // not propagated yet, the place from before the drag
+        carried.start = globals.get(dragged).ok().map(GlobalTransform::affine);
+        let tops = editor.tops(&editor.chosen());
+        carried.others = (tops.into_iter())
+            .filter(|id| Some(*id) != editor.selection)
+            .filter_map(|id| {
+                let entity = *index.0.get(&id)?;
+                Some((id, entity, globals.get(entity).ok()?.affine()))
+            })
+            .collect();
+    }
+    let Ok(transform) = transforms.get(dragged) else {
+        return;
+    };
+    let now = world_of(dragged, transform, &parents, &globals);
+    let places: Vec<_> = carried
+        .places(now, |entity| parent_world(entity, &parents, &globals))
+        .collect();
+    for (_, entity, place) in places {
+        if let Ok(mut transform) = transforms.get_mut(entity) {
+            *transform = place;
+        }
+    }
+}
+
 /// Writes the transform back into the document when a gizmo drag ends.
 fn commit_gizmo(
     mut editor: ResMut<Editor>,
     state: Res<TransformGizmoState>,
+    mut carried: ResMut<Carried>,
     transforms: Query<(&Transform, &MgeEntity)>,
+    parents: Query<&ChildOf>,
+    globals: Query<&GlobalTransform>,
     mut dragged: Local<Option<Entity>>,
 ) {
     if state.active {
         *dragged = state.entity;
         return;
     }
+    let carried = std::mem::take(&mut *carried);
     let Some(entity) = dragged.take() else {
         return;
     };
     let Ok((transform, mge)) = transforms.get(entity) else {
         return;
     };
-    let Some(mut after) = editor.entity(mge.id).cloned() else {
-        return;
-    };
-    after.transform = TransformDef {
+    let def = |transform: &Transform| TransformDef {
         translation: transform.translation,
         rotation: transform.rotation,
         scale: transform.scale,
     };
+    let mut afters = Vec::new();
+    if let Some(mut after) = editor.entity(mge.id).cloned() {
+        after.transform = def(transform);
+        afters.push(after);
+    }
+    // from where the dragged one ended, a drag that was called off took it back
+    let now = world_of(entity, transform, &parents, &globals);
+    for (id, _, place) in carried.places(now, |entity| parent_world(entity, &parents, &globals)) {
+        if let Some(mut after) = editor.entity(id).cloned() {
+            after.transform = def(&place);
+            afters.push(after);
+        }
+    }
     let sync = editor.sync;
-    editor.set_entity(after, false);
-    // the spawned entity already has the new transform
+    editor.set_entities(afters, false);
+    // the spawned entities already have the new transform
     editor.sync = sync;
 }
 
