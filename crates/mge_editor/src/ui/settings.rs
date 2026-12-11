@@ -594,6 +594,24 @@ const ENTRIES: &[Entry] = &[
     ),
     graphics!(
         "Effects",
+        effects.live_light,
+        "Live light volumes",
+        "Light volumes set to live keep taking the light in, a point or two a frame: what moves and lamps that change light them a little later.",
+        "light volume live realtime dynamic moving lamp gi bounce",
+        |ui, s| choice(
+            ui,
+            "live_light",
+            &mut s.graphics.effects.live_light,
+            &[0, 1, 2, 4],
+            |n| match n {
+                0 => "Off".to_string(),
+                1 => "1 point a frame".to_string(),
+                n => format!("{n} points a frame"),
+            }
+        )
+    ),
+    graphics!(
+        "Effects",
         effects.screen_reflections,
         "Screen reflections",
         "Smooth surfaces mirror what is on screen. Draws the scene deferred, so it turns multisampling off.",

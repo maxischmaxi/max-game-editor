@@ -706,6 +706,7 @@ impl Plugin for MgePlugin {
             render::plugin(app, self.render.clone());
             look::render_plugin(app);
             fog::render_plugin(app);
+            volume::render_plugin(app);
             dof::plugin(app, self.depth_of_field.clone());
             terrain::material::plugin(app);
             sky::material::plugin(app);

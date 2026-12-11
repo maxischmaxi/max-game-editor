@@ -712,6 +712,7 @@ fn light_volumes_round_trip() {
             falloff: 0.1,
             intensity: 1.5,
             bounces: 3,
+            live: true,
             baked: Some("maps/room_931.light".into()),
         }));
     map.entities.push(room);
@@ -731,6 +732,7 @@ fn light_volumes_round_trip() {
         scale: 4.0,
         blocked: vec![false, true, false, false],
         cubes: (0..4).map(|n| [Vec3::splat(n as f32); 6]).collect(),
+        reach: vec![[1.0, 2.0, 0.5, 0.0, 3.0, 1.5]; 4],
     };
     assert_eq!(bake.problem(), None);
     assert_eq!(
@@ -741,6 +743,11 @@ fn light_volumes_round_trip() {
         LightBakeDef::from_ron(&bake.to_ron().unwrap()).unwrap(),
         bake
     );
+    let few = LightBakeDef {
+        reach: vec![[1.0; 6]; 3],
+        ..bake.clone()
+    };
+    assert!(few.problem().is_some());
     let short = LightBakeDef {
         cubes: vec![],
         ..bake

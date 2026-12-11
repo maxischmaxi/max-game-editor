@@ -8,6 +8,16 @@
 //! lamp over the floor instead of the sun, `--free` draws without vsync to
 //! measure the frames. `--keep file` writes the light once taken in,
 //! `--stored file` lights with what was written instead of taking it in.
+//! `--wall` parts the room by a thin wall, the half without the window has
+//! to stay dark; with the feature `avian3d` the walls have colliders, which
+//! the volume looks for walls with. `--move` lets the lamp circle the room
+//! and makes the volume live, it follows the lamp a few points a frame.
+//! `--measure` logs what a frame costs once the light is in and quits,
+//! `--size 1920x1080` sets the size of the window for it.
+//! `--solari`, with the feature `solari`, lights the room by bevy_solari's
+//! ray tracing instead of the volume, to compare; it needs ray queries.
+//! `--measure` logs what a frame after it costs on the cpu and the gpu,
+//! which a window that is not seen does not hold back, and quits.
 
 use bevy::prelude::*;
 use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
@@ -22,34 +32,91 @@ fn main() {
         .and_then(|at| args.get(at + 1).cloned());
     let mut graphics = GraphicsSettings::default();
     graphics.effects.light_volumes = !args.iter().any(|arg| arg == "--off");
-    App::new()
-        .add_plugins((
-            DefaultPlugins
-                .set(mge_runtime::render_plugin())
-                .set(WindowPlugin {
-                    primary_window: Some(Window {
-                        present_mode: match args.iter().any(|arg| arg == "--free") {
-                            true => bevy::window::PresentMode::AutoNoVsync,
-                            false => bevy::window::PresentMode::AutoVsync,
-                        },
-                        ..default()
+    if let Some(points) = value(&args, "--live").and_then(|n| n.parse().ok()) {
+        graphics.effects.live_light = points;
+    }
+    let solari = args.iter().any(|arg| arg == "--solari");
+    #[allow(unused_mut)]
+    let mut render = mge_runtime::render_plugin();
+    #[cfg(feature = "solari")]
+    if solari {
+        use bevy::render::settings::RenderCreation;
+        if let RenderCreation::Automatic(settings) = &mut render.render_creation {
+            settings.features |= bevy::solari::SolariPlugins::required_wgpu_features();
+        }
+        graphics.effects.light_volumes = false;
+        graphics.anti_aliasing = mge_runtime::AntiAliasing::Off;
+    }
+    let mut app = App::new();
+    app.add_plugins((
+        DefaultPlugins.set(render).set(WindowPlugin {
+            primary_window: Some(Window {
+                resolution: value(&args, "--size")
+                    .and_then(|size| {
+                        let (width, height) = size.split_once('x')?;
+                        Some((width.parse::<u32>().ok()?, height.parse::<u32>().ok()?))
+                    })
+                    .map_or_else(default, |(width, height)| {
+                        bevy::window::WindowResolution::new(width, height)
+                            .with_scale_factor_override(1.0)
                     }),
-                    ..default()
-                }),
-            MgePlugin {
-                graphics,
+                present_mode: match args.iter().any(|arg| arg == "--free") {
+                    true => bevy::window::PresentMode::AutoNoVsync,
+                    false => bevy::window::PresentMode::AutoVsync,
+                },
                 ..default()
-            },
-        ))
-        .insert_resource(Shot(shot))
-        .insert_resource(Files {
-            keep: value(&args, "--keep"),
-            stored: value(&args, "--stored"),
-        })
-        .insert_resource(Lamp(args.iter().any(|arg| arg == "--lamp")))
-        .add_systems(Startup, setup)
-        .add_systems(Update, (toggle, take))
-        .run();
+            }),
+            ..default()
+        }),
+        MgePlugin {
+            graphics,
+            ..default()
+        },
+    ))
+    .insert_resource(Shot(shot))
+    .insert_resource(Files {
+        keep: value(&args, "--keep"),
+        stored: value(&args, "--stored"),
+    })
+    .insert_resource(Lamp(
+        args.iter().any(|arg| arg == "--lamp" || arg == "--move"),
+    ))
+    .insert_resource(Moving(args.iter().any(|arg| arg == "--move")))
+    .insert_resource(Parted(args.iter().any(|arg| arg == "--wall")))
+    .insert_resource(Solari(solari))
+    .add_systems(Startup, setup)
+    .add_systems(Update, (toggle, take, circle));
+    #[cfg(feature = "solari")]
+    if solari {
+        app.add_plugins(bevy::solari::SolariPlugins)
+            .add_systems(Update, traced);
+    }
+    #[cfg(not(feature = "solari"))]
+    if solari {
+        panic!("--solari needs the feature solari");
+    }
+    if args.iter().any(|arg| arg == "--fps") {
+        app.add_plugins((
+            bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(),
+            bevy::diagnostic::LogDiagnosticsPlugin::default(),
+        ));
+    }
+    if args.iter().any(|arg| arg == "--measure") {
+        app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin)
+            .insert_resource(Main::default())
+            .add_systems(First, |mut main: ResMut<Main>| {
+                main.began = Some(std::time::Instant::now())
+            })
+            .add_systems(Last, |mut main: ResMut<Main>| {
+                main.last = main
+                    .began
+                    .map_or(0.0, |began| began.elapsed().as_secs_f32())
+            })
+            .add_systems(PostUpdate, report);
+    }
+    #[cfg(feature = "avian3d")]
+    app.add_plugins(avian3d::prelude::PhysicsPlugins::default());
+    app.run();
 }
 
 #[derive(Resource)]
@@ -71,6 +138,47 @@ fn value(args: &[String], name: &str) -> Option<String> {
 #[derive(Resource)]
 struct Lamp(bool);
 
+/// Whether the lamp circles the room and the volume is live.
+#[derive(Resource)]
+struct Moving(bool);
+
+/// The lamp that circles.
+#[derive(Component)]
+struct Circling;
+
+/// Whether bevy_solari lights the room.
+#[derive(Resource)]
+struct Solari(bool);
+
+/// Gives every mesh the attributes ray tracing needs and puts it in the
+/// scene of the rays.
+#[cfg(feature = "solari")]
+fn traced(
+    mut commands: Commands,
+    added: Query<(Entity, &Mesh3d), Added<Mesh3d>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    for (entity, mesh) in &added {
+        let Some(mut asset) = meshes.get_mut(&mesh.0) else {
+            continue;
+        };
+        if !asset.contains_attribute(Mesh::ATTRIBUTE_TANGENT) {
+            let _ = asset.generate_tangents();
+        }
+        if let Some(bevy::mesh::Indices::U16(indices)) = asset.indices() {
+            let wide = indices.iter().map(|&index| index as u32).collect();
+            asset.insert_indices(bevy::mesh::Indices::U32(wide));
+        }
+        commands
+            .entity(entity)
+            .insert(bevy::solari::prelude::RaytracingMesh3d(mesh.0.clone()));
+    }
+}
+
+/// Whether a thin wall parts the room.
+#[derive(Resource)]
+struct Parted(bool);
+
 /// Half the inside of the room.
 const ROOM: Vec3 = Vec3::new(4.0, 2.0, 4.0);
 const WALL: f32 = 0.2;
@@ -80,6 +188,9 @@ fn setup(
     files: Res<Files>,
     mut bakes: ResMut<Assets<MgeLightBake>>,
     lamp: Res<Lamp>,
+    parted: Res<Parted>,
+    moving: Res<Moving>,
+    solari: Res<Solari>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -95,11 +206,19 @@ fn setup(
     });
     let mut slab =
         |commands: &mut Commands, middle: Vec3, size: Vec3, material: &Handle<StandardMaterial>| {
-            commands.spawn((
+            let _slab = commands.spawn((
                 Mesh3d(meshes.add(Cuboid::from_size(size))),
                 MeshMaterial3d(material.clone()),
                 Transform::from_translation(middle),
             ));
+            #[cfg(feature = "avian3d")]
+            {
+                let mut slab = _slab;
+                slab.insert((
+                    avian3d::prelude::RigidBody::Static,
+                    avian3d::prelude::Collider::cuboid(size.x, size.y, size.z),
+                ));
+            }
         };
     let (x, y, z) = (ROOM.x, ROOM.y, ROOM.z);
     // floor and ceiling
@@ -160,6 +279,15 @@ fn setup(
         Vec3::new(WALL, 2.0, 2.5),
         &white,
     );
+    if parted.0 {
+        // a tenth of a metre, thinner than the points lie apart
+        slab(
+            &mut commands,
+            Vec3::new(1.0, y, 0.0),
+            Vec3::new(0.1, 2.0 * y, 2.0 * z),
+            &white,
+        );
+    }
     // the ground outside
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::default().mesh().size(60.0, 60.0))),
@@ -168,7 +296,7 @@ fn setup(
     ));
 
     if lamp.0 {
-        commands.spawn((
+        let mut lamp = commands.spawn((
             PointLight {
                 intensity: 400_000.0,
                 range: 20.0,
@@ -177,11 +305,15 @@ fn setup(
             },
             Transform::from_xyz(1.5, 0.6, -1.5),
         ));
+        if moving.0 {
+            lamp.insert(Circling);
+        }
     } else {
         commands.spawn((
             DirectionalLight {
                 illuminance: 20000.0,
-                shadow_maps_enabled: true,
+                // bevy_solari casts its own shadows by rays
+                shadow_maps_enabled: !solari.0,
                 ..default()
             },
             Transform::from_xyz(10.0, 7.0, 1.0).looking_at(Vec3::ZERO, Vec3::Y),
@@ -199,15 +331,39 @@ fn setup(
         LightVolume::new(mge_runtime::format::LightVolumeDef {
             size: 2.0 * ROOM,
             spacing: 1.0,
+            live: moving.0,
             ..default()
         })
         .with_stored(stored),
         Transform::from_translation(Vec3::new(0.0, y, 0.0)),
     ));
-    commands.spawn((
-        Camera3d::default(),
-        Transform::from_xyz(-3.5, 1.6, 3.5).looking_at(Vec3::new(2.0, 1.2, -2.0), Vec3::Y),
-    ));
+    let camera = match parted.0 {
+        // in the dark half, looking at the floor along the wall
+        true => Transform::from_xyz(-3.5, 3.2, 3.5).looking_at(Vec3::new(0.8, 0.0, -1.5), Vec3::Y),
+        false => Transform::from_xyz(-3.5, 1.6, 3.5).looking_at(Vec3::new(2.0, 1.2, -2.0), Vec3::Y),
+    };
+    let mut camera = commands.spawn((Camera3d::default(), camera));
+    #[cfg(feature = "solari")]
+    if solari.0 {
+        use bevy::render::render_resource::TextureUsages;
+        camera.insert((
+            bevy::solari::prelude::SolariLighting {
+                restir: std::env::args().any(|arg| arg == "--restir"),
+                ..default()
+            },
+            bevy::camera::CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
+            Msaa::Off,
+        ));
+    }
+    let _ = &mut camera;
+}
+
+/// Takes the lamp around the room, once in eight seconds.
+fn circle(time: Res<Time>, mut lamps: Query<&mut Transform, With<Circling>>) {
+    let angle = time.elapsed_secs() * std::f32::consts::TAU / 8.0;
+    for mut lamp in &mut lamps {
+        lamp.translation = Vec3::new(2.5 * angle.cos(), 0.6, 2.5 * angle.sin());
+    }
 }
 
 fn toggle(keys: Res<ButtonInput<KeyCode>>, mut graphics: ResMut<GraphicsSettings>) {
@@ -219,6 +375,113 @@ fn toggle(keys: Res<ButtonInput<KeyCode>>, mut graphics: ResMut<GraphicsSettings
 }
 
 /// What the example measured so far.
+/// How long the main schedule took in the last frame.
+#[derive(Resource, Default)]
+struct Main {
+    began: Option<std::time::Instant>,
+    last: f32,
+}
+
+/// The main schedule of the frames after the light was in, summed by
+/// [`report`].
+#[derive(Default)]
+struct Costs {
+    frames: u32,
+    main: f32,
+    began: Option<std::time::Instant>,
+}
+
+/// What a span costs a second: a span is measured once per view, the
+/// capture cameras are views too, so the sum over the time its kept
+/// measurements cover.
+fn per_second(diagnostic: &bevy::diagnostic::Diagnostic) -> f64 {
+    let mut measurements = diagnostic.measurements();
+    let Some(first) = measurements.next() else {
+        return 0.0;
+    };
+    let (mut sum, mut last) = (0.0, first.time);
+    for measurement in measurements {
+        sum += measurement.value;
+        last = measurement.time;
+    }
+    let seconds = (last - first.time).as_secs_f64();
+    if seconds > 0.0 { sum / seconds } else { 0.0 }
+}
+
+/// Logs the mean main schedule and what the passes drawn take on the cpu
+/// and the gpu a frame over the frames 200 to 1000 after the light was in,
+/// and quits.
+fn report(
+    main: Res<Main>,
+    time: Res<Time>,
+    solari: Res<Solari>,
+    diagnostics: Res<bevy::diagnostic::DiagnosticsStore>,
+    windows: Query<&Window>,
+    volumes: Query<&LightVolume>,
+    mut after: Local<u32>,
+    mut costs: Local<Costs>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    // the rays start once their pipelines are built, that takes seconds
+    let restir = std::env::args().any(|arg| arg == "--restir");
+    let traced = diagnostics
+        .get(&bevy::diagnostic::DiagnosticPath::new(
+            "render/solari_lighting/lighting/elapsed_gpu",
+        ))
+        .and_then(|diagnostic| diagnostic.measurements().last())
+        .is_some_and(|last| last.time.elapsed().as_secs_f32() < 0.1);
+    let waiting = match solari.0 {
+        // the pipelines of restir take longer still and the rays without
+        // them run meanwhile
+        true => !traced || time.elapsed_secs() < if restir { 60.0 } else { 3.0 },
+        false => volumes.iter().any(|volume| volume.is_baking()),
+    };
+    if waiting && *after == 0 {
+        return;
+    }
+    *after += 1;
+    if *after < 200 {
+        return;
+    }
+    costs.began.get_or_insert_with(std::time::Instant::now);
+    costs.frames += 1;
+    costs.main += main.last;
+    if costs.frames < 800 {
+        return;
+    }
+    let frame = costs
+        .began
+        .map_or(0.0, |began| began.elapsed().as_secs_f64())
+        / 800.0;
+    let (mut cpu, mut gpu, mut rays) = (0.0, 0.0, 0.0);
+    for diagnostic in diagnostics.iter() {
+        let Some(pass) = diagnostic.path().as_str().strip_prefix("render/") else {
+            continue;
+        };
+        // the spans of bevy_solari stand on their own a level deeper
+        if pass.starts_with("solari_lighting/") && pass.ends_with("/elapsed_gpu") {
+            rays += per_second(diagnostic) * frame;
+        }
+        // nested spans are part of their parents already
+        if pass.matches('/').count() != 1 {
+            continue;
+        }
+        if pass.ends_with("/elapsed_cpu") {
+            cpu += per_second(diagnostic) * frame;
+        } else if pass.ends_with("/elapsed_gpu") {
+            gpu += per_second(diagnostic) * frame;
+        }
+    }
+    let size = windows.iter().next().map(|window| window.physical_size());
+    info!(
+        "a frame after it at {size:?}: {:.3} ms, main {:.3} ms, passes {cpu:.3} ms cpu {gpu:.3} ms gpu, rays {rays:.3} ms gpu",
+        frame * 1000.0,
+        costs.main * 1000.0 / costs.frames as f32
+    );
+    *after = 0;
+    exit.write(AppExit::Success);
+}
+
 #[derive(Default)]
 struct Measure {
     frames: u32,
@@ -242,6 +505,7 @@ fn take(
     mut volumes: Query<&mut LightVolume>,
     mut measure: Local<Measure>,
     mut exit: MessageWriter<AppExit>,
+    solari: Res<Solari>,
 ) {
     let measure = &mut *measure;
     measure.frames += 1;
@@ -256,7 +520,11 @@ fn take(
             }
         }
         // the first frames wait for the window and the pipelines
-        None if measure.frames > 300 || !baking && measure.frames > 60 => {
+        // the pipelines of the rays take seconds to build
+        None if measure.frames > 300
+            || !baking && measure.frames > 60 && !solari.0
+            || solari.0 && measure.seconds > 8.0 =>
+        {
             measure.done = Some((measure.frames, measure.seconds));
             info!(
                 "light taken in after {} frames, {:.2} s, the longest frame {:.1} ms, {:.2} ms a frame",

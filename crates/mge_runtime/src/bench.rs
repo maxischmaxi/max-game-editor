@@ -238,6 +238,7 @@ pub fn graphics_toggles(config: &BenchConfig, settings: &mut GraphicsSettings) {
             "no_volumetric_fog" => settings.effects.volumetric_fog = false,
             "no_probes" => settings.effects.reflection_probes = false,
             "no_volumes" => settings.effects.light_volumes = false,
+            "no_live_volumes" => settings.effects.live_light = 0,
             "no_cover" => settings.effects.ground_cover = 0.0,
             "ssr" => {
                 settings.effects.screen_reflections = true;

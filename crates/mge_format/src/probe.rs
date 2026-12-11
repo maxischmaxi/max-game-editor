@@ -73,6 +73,10 @@ pub struct LightVolumeDef {
     /// more takes the grid in once more.
     #[reflect(@crate::inspect::Choices(&[1, 2, 3]))]
     pub bounces: u32,
+    /// Keeps taking the light in, a point or two a frame, once it is there:
+    /// what moves and lamps that change light the room a little later, and
+    /// the time of day does not take it in anew all at once.
+    pub live: bool,
     /// The light taken in last, written by the editor. It is used while
     /// the volume, its place and the time of day are what it was taken in
     /// for, instead of taking it in anew when the map loads.
@@ -88,6 +92,7 @@ impl Default for LightVolumeDef {
             falloff: 0.2,
             intensity: 1.0,
             bounces: 2,
+            live: false,
             baked: None,
         }
     }
@@ -205,6 +210,11 @@ pub struct LightBakeDef {
     pub blocked: Vec<bool>,
     /// Per point the light from +x, -x, +y, -y, +z and -z.
     pub cubes: Vec<[Vec3; 6]>,
+    /// Per point the metres to the next wall along the axes of the volume,
+    /// +x, -x, +y, -y, +z and -z; what lies further is not lit by it.
+    /// Empty in files from before, which do not fit any more.
+    #[serde(default)]
+    pub reach: Vec<[f32; 6]>,
 }
 
 impl Document for LightBakeDef {
@@ -215,10 +225,12 @@ impl LightBakeDef {
     /// What is wrong with it, nothing when it can light.
     pub fn problem(&self) -> Option<String> {
         let count = self.cells.iter().map(|n| *n as usize).product::<usize>();
-        if count == 0 || self.cubes.len() != count || self.blocked.len() != count {
+        let reach = self.reach.is_empty() || self.reach.len() == count;
+        if count == 0 || self.cubes.len() != count || self.blocked.len() != count || !reach {
             return Some("the points do not match the grid".into());
         }
-        let finite = (self.cubes.iter().flatten()).all(|light| light.is_finite());
+        let finite = (self.cubes.iter().flatten()).all(|light| light.is_finite())
+            && (self.reach.iter().flatten()).all(|reach| reach.is_finite());
         if !finite || !self.scale.is_finite() {
             return Some("the light is not a number".into());
         }

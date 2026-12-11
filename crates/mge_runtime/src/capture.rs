@@ -92,6 +92,30 @@ fn settle(time: Res<Time>, mut capture: ResMut<Capture>) {
     capture.arrived = std::mem::take(&mut capture.coming);
 }
 
+/// Cameras of shots kept to take the next pictures with, for who takes
+/// pictures again and again: new cameras would build their views and
+/// pictures anew each time. They stand still and do not draw meanwhile.
+#[derive(Default)]
+pub(crate) struct Rig {
+    sets: Vec<([Entity; 6], [Handle<Image>; 6])>,
+    side: u32,
+    light: bool,
+}
+
+impl Rig {
+    /// Takes the cameras and their pictures away.
+    pub(crate) fn clear(&mut self, commands: &mut Commands, images: &mut Assets<Image>) {
+        for (cameras, targets) in self.sets.drain(..) {
+            for camera in cameras {
+                commands.entity(camera).try_despawn();
+            }
+            for target in &targets {
+                images.remove(target);
+            }
+        }
+    }
+}
+
 /// Pictures taken from some places at once, each of six faces.
 pub(crate) struct Shot {
     cameras: Vec<Entity>,
@@ -102,6 +126,8 @@ pub(crate) struct Shot {
     frames: u32,
     seconds: f32,
     reading: bool,
+    /// The cameras stopped drawing.
+    idle: bool,
     /// The cameras wait for the pipelines.
     warm: bool,
     /// Frames drawn before reading when not warming.
@@ -127,6 +153,7 @@ impl Shot {
             frames: 0,
             seconds: 0.0,
             reading: false,
+            idle: false,
             warm,
             wanted: FRAMES,
         };
@@ -134,6 +161,48 @@ impl Shot {
             let first = -64 - 6 * index as isize;
             let (spawned, targets) =
                 cameras(commands, images, *place, *rotation, side, first, light);
+            shot.cameras.extend(spawned);
+            shot.images.extend(targets);
+        }
+        shot.read = (0..shot.images.len()).map(|_| default()).collect();
+        shot
+    }
+
+    /// Like [`Shot::start`], with the cameras kept in `rig` where it has
+    /// them, moved to the places and drawing again.
+    pub(crate) fn start_in(
+        rig: &mut Rig,
+        commands: &mut Commands,
+        images: &mut Assets<Image>,
+        places: &[(Vec3, Quat)],
+        side: u32,
+        light: bool,
+        warm: bool,
+    ) -> Self {
+        if rig.side != side || rig.light != light {
+            rig.clear(commands, images);
+            (rig.side, rig.light) = (side, light);
+        }
+        let mut shot = Self::start(commands, images, &[], side, light, warm);
+        for (index, (place, rotation)) in places.iter().enumerate() {
+            let first = -64 - 6 * index as isize;
+            let (spawned, targets) = match rig.sets.pop() {
+                Some((kept, targets)) => {
+                    for (face, (forward, up)) in FACES.into_iter().enumerate() {
+                        let look = Transform::IDENTITY.looking_to(forward, up).rotation;
+                        let mut camera = commands.entity(kept[face]);
+                        camera.insert(
+                            Transform::from_translation(*place).with_rotation(*rotation * look),
+                        );
+                        camera.entry::<Camera>().and_modify(move |mut camera| {
+                            camera.is_active = true;
+                            camera.order = first - face as isize;
+                        });
+                    }
+                    (kept, targets)
+                }
+                None => cameras(commands, images, *place, *rotation, side, first, light),
+            };
             shot.cameras.extend(spawned);
             shot.images.extend(targets);
         }
@@ -155,6 +224,17 @@ impl Shot {
             true => self.frames >= WARM_FRAMES && self.seconds >= WARM_SECONDS,
             false => self.frames >= self.wanted,
         };
+        // the frame the read-backs went out draws once more and copies its
+        // picture; the read-back takes a few frames more without the cameras
+        if self.reading && !self.idle {
+            self.idle = true;
+            for camera in &self.cameras {
+                commands
+                    .entity(*camera)
+                    .entry::<Camera>()
+                    .and_modify(|mut camera| camera.is_active = false);
+            }
+        }
         if drawn && !self.reading {
             self.reading = true;
             for (target, slot) in self.images.iter().zip(&self.read) {
@@ -180,6 +260,37 @@ impl Shot {
         commands: &mut Commands,
         images: &mut Assets<Image>,
     ) -> Vec<[Vec<u8>; 6]> {
+        let read = self.read_all();
+        self.stop(commands, images);
+        read
+    }
+
+    /// The six faces read back per place, the cameras kept in `rig`.
+    pub(crate) fn keep(self, rig: &mut Rig, commands: &mut Commands) -> Vec<[Vec<u8>; 6]> {
+        for reader in &self.readers {
+            commands.entity(*reader).try_despawn();
+        }
+        for camera in &self.cameras {
+            commands
+                .entity(*camera)
+                .entry::<Camera>()
+                .and_modify(|mut camera| camera.is_active = false);
+        }
+        let read = self.read_all();
+        for (cameras, targets) in self
+            .cameras
+            .chunks_exact(6)
+            .zip(self.images.chunks_exact(6))
+        {
+            rig.sets.push((
+                std::array::from_fn(|face| cameras[face]),
+                std::array::from_fn(|face| targets[face].clone()),
+            ));
+        }
+        read
+    }
+
+    fn read_all(&self) -> Vec<[Vec<u8>; 6]> {
         let read: Vec<Vec<u8>> = (self.read.iter())
             .map(|slot| {
                 slot.lock()
@@ -188,7 +299,6 @@ impl Shot {
                     .unwrap_or_default()
             })
             .collect();
-        self.stop(commands, images);
         read.chunks_exact(6)
             .map(|faces| std::array::from_fn(|face| faces[face].clone()))
             .collect()

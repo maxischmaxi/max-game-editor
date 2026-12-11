@@ -18,10 +18,11 @@ use bevy::light::{IrradianceVolume, LightProbe};
 use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::shader::Shader;
 use mge_format::{LightBakeDef, LightVolumeDef};
 
 use crate::assets::{MgeLoadError, read_document};
-use crate::capture::{Capture, CaptureSystems, SETTLE, Seen, Shot, Taker};
+use crate::capture::{Capture, CaptureSystems, Rig, SETTLE, Seen, Shot, Taker};
 use crate::cubemap::{half, matte};
 use crate::origin::WorldOrigin;
 use crate::probe::{DAY_STEP, TWILIGHT_STEP};
@@ -55,11 +56,16 @@ const AXES: [Vec3; 6] = [
 #[derive(Resource, Debug, Clone, PartialEq)]
 pub struct LightVolumeSettings {
     pub enabled: bool,
+    /// Points a frame live volumes take in anew, 0 keeps them as they are.
+    pub live: u32,
 }
 
 impl Default for LightVolumeSettings {
     fn default() -> Self {
-        Self { enabled: true }
+        Self {
+            enabled: true,
+            live: 1,
+        }
     }
 }
 
@@ -92,6 +98,16 @@ pub struct LightVolume {
     settling: bool,
     /// Taken in by the runtime and not yet asked for by [`LightVolume::take_fresh`].
     fresh: bool,
+    /// The texture that lights, changed in place while live.
+    voxels: Option<Handle<Image>>,
+    /// Per point whether something changed near it since it was last taken
+    /// in, for live volumes.
+    dirty: Vec<bool>,
+    /// The point a live volume takes in next when none is dirty.
+    next: usize,
+    /// How often a live volume took points in anew, the one with the fewest
+    /// goes next.
+    turns: u64,
 }
 
 impl LightVolume {
@@ -107,6 +123,10 @@ impl LightVolume {
             from_file: false,
             settling: false,
             fresh: false,
+            voxels: None,
+            dirty: Vec::new(),
+            next: 0,
+            turns: 0,
         }
     }
 
@@ -228,7 +248,9 @@ fn fits(
     rotation: Quat,
     (day, twilight): (f32, f32),
 ) -> bool {
-    baked.size == def.size
+    // files from before know no walls and light through them
+    !baked.reach.is_empty()
+        && baked.size == def.size
         && baked.cells == def.cells()
         && baked.bounces == def.passes()
         && baked.place.distance(world) <= 0.05
@@ -254,6 +276,11 @@ struct Bake {
     shot: Option<(Shot, Vec<usize>)>,
     /// The volume lit with what is taken in before, so each pass is seen.
     shown: bool,
+    /// Per point how far its cameras stand off it, away from a wall right
+    /// next to it, in metres along the axes of the volume.
+    off: Vec<Vec3>,
+    /// The first picture of a pass is still to be taken.
+    new_pass: bool,
 }
 
 #[derive(Resource, Default)]
@@ -273,15 +300,49 @@ pub(crate) fn plugin(app: &mut App, rendered: bool) {
         return;
     }
     crate::capture::plugin(app);
-    app.init_resource::<Baking>().add_systems(
-        PostUpdate,
-        (light, restore, watch, bake)
-            .chain()
-            .in_set(VolumeSystems)
-            .in_set(CaptureSystems)
-            .after(crate::probe::ProbeSystems)
-            .after(TransformSystems::Propagate),
-    );
+    app.init_resource::<Baking>()
+        .init_resource::<Refreshing>()
+        .add_systems(
+            PostUpdate,
+            (light, restore, watch, stir, bake, refresh)
+                .chain()
+                .in_set(VolumeSystems)
+                .in_set(CaptureSystems)
+                .after(crate::probe::ProbeSystems)
+                .after(TransformSystems::Propagate),
+        );
+}
+
+/// Lights with the shader of this crate, which leaves out the points behind
+/// a wall, for apps that draw.
+pub(crate) fn render_plugin(app: &mut App) {
+    if !app.world().contains_resource::<AssetServer>() {
+        return;
+    }
+    let bevys = app.world().resource::<AssetServer>().load(BEVY_SHADER);
+    app.insert_resource(BevyShader(Some(bevys)))
+        .add_systems(Update, take_over_shader);
+}
+
+/// Where bevy_pbr keeps the shader of the irradiance volumes.
+const BEVY_SHADER: &str = "embedded://bevy_pbr/light_probe/irradiance_volume.wesl";
+
+/// The shader of bevy until this crate put its own in its place.
+#[derive(Resource)]
+struct BevyShader(Option<Handle<Shader>>);
+
+/// Puts the shader of this crate in place of bevy's once that is loaded,
+/// loaded later it would replace this one again.
+fn take_over_shader(mut bevys: ResMut<BevyShader>, mut shaders: ResMut<Assets<Shader>>) {
+    let Some(handle) = &bevys.0 else {
+        return;
+    };
+    if !shaders.contains(handle) {
+        return;
+    }
+    let ours = Shader::from_wesl(include_str!("irradiance_volume.wesl"), BEVY_SHADER);
+    let _ = shaders.insert(handle, ours);
+    bevys.0 = None;
 }
 
 type Lights<'w, 's> = Query<
@@ -410,6 +471,7 @@ fn restore(
 
 /// Finds the volumes whose light no longer fits.
 fn watch(
+    settings: Res<LightVolumeSettings>,
     origin: Option<Res<WorldOrigin>>,
     sky: Option<Res<SkyStatus>>,
     capture: Res<Capture>,
@@ -429,6 +491,23 @@ fn watch(
         };
         let reach = volume.def.size.max_element() + 20.0;
         let arrived = (capture.arrived.iter()).any(|at| at.distance(translation) < reach);
+        // a live volume follows the day and what arrives point by point
+        let then = (baked.day, baked.twilight);
+        if volume.def.live
+            && settings.live > 0
+            && !volume.taking
+            && fits(baked, &volume.def, world, rotation, then)
+        {
+            let day_moved = !fits(baked, &volume.def, world, rotation, (day, twilight));
+            if day_moved || arrived {
+                let volume = volume.bypass_change_detection();
+                volume.dirty.fill(true);
+                if let Some(baked) = &mut volume.baked {
+                    (baked.day, baked.twilight) = (day, twilight);
+                }
+            }
+            continue;
+        }
         let stale = !fits(baked, &volume.def, world, rotation, (day, twilight))
             || arrived && !volume.settling;
         if volume.settling && capture.quiet >= SETTLE {
@@ -480,6 +559,65 @@ impl Solid<'_, '_> {
             return held;
         }
         false
+    }
+
+    /// Metres from a point along a direction to the next wall that does not
+    /// move or the ground, `max` without one.
+    fn reach(&self, point: Vec3, direction: Dir3, max: f32) -> f32 {
+        let mut reach = max;
+        if let Some(terrain) = &self.terrain {
+            let steps = (max / 0.1).ceil().clamp(1.0, 64.0) as u32;
+            for step in 1..=steps {
+                let distance = max * step as f32 / steps as f32;
+                let at = point + direction * distance;
+                if terrain
+                    .height_at(at.x, at.z)
+                    .is_some_and(|ground| ground > at.y)
+                {
+                    reach = distance;
+                    break;
+                }
+            }
+        }
+        #[cfg(feature = "avian3d")]
+        if let Some(query) = &self.query {
+            let still = |collider: Entity| {
+                let body = (self.holders.get(collider)).map_or(collider, |holder| holder.body);
+                self.bodies
+                    .get(body)
+                    .ok()
+                    .is_none_or(|body| body.is_static())
+            };
+            let filter = SpatialQueryFilter::default();
+            if let Some(hit) =
+                query.cast_ray_predicate(point, direction, reach, false, &filter, &still)
+            {
+                reach = reach.min(hit.distance);
+            }
+        }
+        reach
+    }
+
+    /// The reach of a point of a volume along each of its axes, the middle
+    /// of five rays a side so a thin post does not count as a wall.
+    fn sides(&self, point: Vec3, rotation: Quat, cell: Vec3) -> [f32; 6] {
+        std::array::from_fn(|side| {
+            let axis = side / 2;
+            let max = 2.0 * cell[axis];
+            let direction = Dir3::new(rotation * AXES[side]).unwrap_or(Dir3::X);
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            let offset = |i: usize, amount: f32| rotation * (Vec3::AXES[i] * amount);
+            let mut found = [
+                Vec3::ZERO,
+                offset(u, 0.25 * cell[u]),
+                offset(u, -0.25 * cell[u]),
+                offset(v, 0.25 * cell[v]),
+                offset(v, -0.25 * cell[v]),
+            ]
+            .map(|offset| self.reach(point + offset, direction, max));
+            found.sort_by(f32::total_cmp);
+            found[2]
+        })
     }
 }
 
@@ -556,6 +694,7 @@ fn bake(
             }
             bake.pass += 1;
             bake.next = 0;
+            bake.new_pass = true;
         }
         if capture.taker.is_none() && capture.may(Taker::Volume) {
             capture.taker = Some(Taker::Volume);
@@ -574,7 +713,8 @@ fn bake(
             if bake.of.blocked[point] {
                 continue;
             }
-            let local = cell_point(bake.of.cells, point) * light_box(bake.of.size);
+            let local =
+                cell_point(bake.of.cells, point) * light_box(bake.of.size) + bake.off[point];
             // the cameras keep the axes of the world, as bevy reads the cubes
             places.push((place.transform_point(local), Quat::IDENTITY));
             points.push(point);
@@ -584,14 +724,11 @@ fn bake(
         }
         // the first time round only lamps and the sun light what is seen
         let light = bake.pass > 1;
-        let shot = Shot::start(
-            &mut commands,
-            &mut images,
-            &places,
-            SIDE,
-            light,
-            !capture.warm,
-        );
+        // a new pass waits as the first picture does: lit by the volume the
+        // cameras draw with pipelines of their own, and the volume just shown
+        // is not on the gpu yet
+        let warm = !capture.warm || std::mem::take(&mut bake.new_pass);
+        let shot = Shot::start(&mut commands, &mut images, &places, SIDE, light, warm);
         bake.shot = Some((shot.frames(FRAMES), points));
         return;
     }
@@ -615,6 +752,18 @@ fn bake(
     let blocked: Vec<bool> = (0..count)
         .map(|point| solid.holds(place.transform_point(cell_point(cells, point) * size)))
         .collect();
+    let cell = size / UVec3::from(cells).as_vec3();
+    let reach: Vec<[f32; 6]> = (0..count)
+        .map(|point| match blocked[point] {
+            true => [0.0; 6],
+            false => solid.sides(
+                place.transform_point(cell_point(cells, point) * size),
+                rotation,
+                cell,
+            ),
+        })
+        .collect();
+    let off = reach.iter().map(clear).collect();
     let volume = volume.bypass_change_detection();
     volume.stale = false;
     volume.taking = true;
@@ -635,6 +784,7 @@ fn bake(
             scale: crate::capture::scale(),
             blocked,
             cubes: vec![[Vec3::ZERO; 6]; count],
+            reach,
         },
         pass: 1,
         passes: volume.def.passes(),
@@ -642,6 +792,248 @@ fn bake(
         shot: None,
         // without light of its own yet, each pass shows; else the old stays
         shown: volume.baked.is_none(),
+        off,
+        new_pass: false,
+    });
+}
+
+/// How much of the light a live point takes in anew replaces the old, the
+/// rest keeps it from flickering.
+const BLEND: f32 = 0.6;
+
+/// How far around a lamp that changed points are taken in anew, at most.
+const LAMP_REACH: f32 = 8.0;
+
+/// A live volume taking some of its points in anew.
+struct Refresh {
+    volume: Entity,
+    shot: Shot,
+    points: Vec<usize>,
+}
+
+#[derive(Resource, Default)]
+struct Refreshing {
+    now: Option<Refresh>,
+    /// The cameras of the last pictures, moved to the next points.
+    rig: Rig,
+}
+
+/// Marks the points of live volumes near lamps that changed and models that
+/// moved, to be taken in anew first.
+#[allow(clippy::type_complexity)]
+fn stir(
+    settings: Res<LightVolumeSettings>,
+    lamps: Query<
+        (&GlobalTransform, Option<&PointLight>, Option<&SpotLight>),
+        (
+            Or<(With<PointLight>, With<SpotLight>)>,
+            Or<(
+                Changed<GlobalTransform>,
+                Changed<PointLight>,
+                Changed<SpotLight>,
+            )>,
+        ),
+    >,
+    moved: Query<&GlobalTransform, (With<Mesh3d>, Changed<GlobalTransform>)>,
+    mut volumes: Query<(&mut LightVolume, &GlobalTransform)>,
+) {
+    if settings.live == 0 {
+        return;
+    }
+    let mut near: Vec<(Vec3, f32)> = Vec::new();
+    for (place, point, spot) in &lamps {
+        let range = point
+            .map(|light| light.range)
+            .or(spot.map(|light| light.range));
+        near.push((
+            place.translation(),
+            range.unwrap_or(LAMP_REACH).min(LAMP_REACH),
+        ));
+    }
+    if near.is_empty() && moved.is_empty() {
+        return;
+    }
+    for (mut volume, place) in &mut volumes {
+        if !volume.def.live || volume.dirty.is_empty() {
+            continue;
+        }
+        let size = light_box(volume.def.size);
+        let cells = volume.def.cells();
+        let cell = size / UVec3::from(cells).as_vec3();
+        let into = place.affine().inverse();
+        let volume = volume.bypass_change_detection();
+        let things = moved
+            .iter()
+            .map(|place| (place.translation(), 2.0 * cell.max_element()));
+        for (at, radius) in near.iter().copied().chain(things) {
+            mark(
+                cells,
+                size,
+                into.transform_point3(at),
+                radius,
+                &mut volume.dirty,
+            );
+        }
+    }
+}
+
+/// Marks the points within `radius` of `local`, in the space of the volume
+/// before its size, of a grid of `cells` in a box of `size`.
+fn mark(cells: [u32; 3], size: Vec3, local: Vec3, radius: f32, dirty: &mut [bool]) {
+    let half = size / 2.0;
+    if (local.abs() - half).max_element() > radius {
+        return;
+    }
+    for (point, dirty) in dirty.iter_mut().enumerate() {
+        if !*dirty && (cell_point(cells, point) * size).distance(local) <= radius {
+            *dirty = true;
+        }
+    }
+}
+
+/// The next `count` points a live volume takes in: those near something that
+/// changed first, then one after the other; never those inside something.
+fn pick(dirty: &mut [bool], next: &mut usize, blocked: &[bool], count: usize) -> Vec<usize> {
+    let mut points = Vec::with_capacity(count);
+    for (point, dirty) in dirty.iter_mut().enumerate() {
+        if points.len() == count {
+            break;
+        }
+        if std::mem::take(dirty) && !blocked.get(point).copied().unwrap_or(false) {
+            points.push(point);
+        }
+    }
+    let total = dirty.len();
+    let mut looked = 0;
+    while points.len() < count && looked < total {
+        let point = *next % total;
+        *next = (point + 1) % total;
+        looked += 1;
+        if !blocked.get(point).copied().unwrap_or(false) && !points.contains(&point) {
+            points.push(point);
+        }
+    }
+    points
+}
+
+/// Takes the points of live volumes in anew, a few a frame, while nothing
+/// else takes pictures.
+#[allow(clippy::too_many_arguments)]
+fn refresh(
+    mut commands: Commands,
+    time: Res<Time>,
+    settings: Res<LightVolumeSettings>,
+    baking: Res<Baking>,
+    mut refreshing: ResMut<Refreshing>,
+    mut capture: ResMut<Capture>,
+    mut images: ResMut<Assets<Image>>,
+    mut volumes: Query<(Entity, &mut LightVolume, &GlobalTransform)>,
+) {
+    if let Some(now) = &mut refreshing.now {
+        let alive = settings.enabled
+            && settings.live > 0
+            && baking.now.is_none()
+            && (volumes.get(now.volume)).is_ok_and(|(_, volume, _)| {
+                volume.def.live && !volume.taking && volume.baked.is_some()
+            });
+        if !alive {
+            let now = refreshing.now.take().unwrap();
+            now.shot.stop(&mut commands, &mut images);
+            refreshing.rig.clear(&mut commands, &mut images);
+            if capture.taker == Some(Taker::Volume) {
+                capture.taker = None;
+            }
+            return;
+        }
+        if !now.shot.tick(&mut commands, time.delta_secs()) {
+            return;
+        }
+        let now = refreshing.now.take().unwrap();
+        capture.warm = true;
+        capture.taker = None;
+        let faces = now.shot.keep(&mut refreshing.rig, &mut commands);
+        let Ok((_, mut volume, _)) = volumes.get_mut(now.volume) else {
+            return;
+        };
+        let volume = volume.bypass_change_detection();
+        let Some(baked) = &mut volume.baked else {
+            return;
+        };
+        for (point, faces) in now.points.into_iter().zip(faces) {
+            if let Some(seen) = Seen::new(SIDE, &faces, SPARKLE) {
+                let new = AXES.map(|axis| matte(&|ray| seen.light(ray, 1.0), axis));
+                let old = &mut baked.cubes[point];
+                *old = std::array::from_fn(|side| old[side].lerp(new[side], BLEND));
+            }
+        }
+        fill(baked.cells, &mut baked.cubes, &baked.blocked);
+        if let Some(handle) = &volume.voxels {
+            let _ = images.insert(handle, voxels(baked.cells, &baked.cubes, &baked.reach));
+        }
+        return;
+    }
+
+    if !settings.enabled || settings.live == 0 || baking.now.is_some() {
+        refreshing.rig.clear(&mut commands, &mut images);
+        return;
+    }
+    if !capture.may(Taker::Volume) {
+        return;
+    }
+    // a volume that waits for its whole light goes first
+    let waits = volumes
+        .iter()
+        .any(|(_, volume, _)| (volume.stale || volume.baked.is_none()) && !volume.waits_for_file());
+    if waits {
+        return;
+    }
+    // the one with something changed in it, else each in turn
+    let chosen = (volumes.iter())
+        .filter(|(_, volume, _)| volume.def.live && !volume.taking && volume.baked.is_some())
+        .map(|(entity, volume, place)| {
+            let calm = !volume.dirty.iter().any(|dirty| *dirty);
+            ((calm, volume.turns), entity, *place)
+        })
+        .min_by_key(|(order, _, _)| *order);
+    let Some((_, entity, place)) = chosen else {
+        return;
+    };
+    let Ok((_, mut volume, _)) = volumes.get_mut(entity) else {
+        return;
+    };
+    let volume = volume.bypass_change_detection();
+    volume.turns += 1;
+    let Some(baked) = &volume.baked else {
+        return;
+    };
+    let count = settings.live.min(BATCH as u32) as usize;
+    let points = pick(&mut volume.dirty, &mut volume.next, &baked.blocked, count);
+    if points.is_empty() {
+        return;
+    }
+    let size = light_box(baked.size);
+    let places: Vec<(Vec3, Quat)> = (points.iter())
+        .map(|&point| {
+            let off = baked.reach.get(point).map_or(Vec3::ZERO, clear);
+            let local = cell_point(baked.cells, point) * size + off;
+            (place.transform_point(local), Quat::IDENTITY)
+        })
+        .collect();
+    capture.taker = Some(Taker::Volume);
+    let warm = !capture.warm;
+    let shot = Shot::start_in(
+        &mut refreshing.rig,
+        &mut commands,
+        &mut images,
+        &places,
+        SIDE,
+        true,
+        warm,
+    );
+    refreshing.now = Some(Refresh {
+        volume: entity,
+        shot: shot.frames(FRAMES),
+        points,
     });
 }
 
@@ -653,12 +1045,18 @@ fn show(
     volume: &mut Mut<LightVolume>,
     of: &Baked,
 ) {
+    let handle = images.add(voxels(of.cells, &of.cubes, &of.reach));
     let voxels = IrradianceVolume {
-        voxels: images.add(voxels(of.cells, &of.cubes)),
+        voxels: handle.clone(),
         intensity: volume.def.intensity.max(0.0) * of.scale,
         affects_lightmapped_meshes: false,
     };
     let volume = volume.bypass_change_detection();
+    volume.voxels = Some(handle);
+    if volume.dirty.len() != of.cubes.len() {
+        volume.dirty = vec![false; of.cubes.len()];
+        volume.next = 0;
+    }
     match volume.lit {
         Some(lit) => {
             commands.entity(lit).try_insert(voxels);
@@ -679,6 +1077,25 @@ fn show(
         }
     }
     volume.baked = Some(of.clone());
+}
+
+/// How close the cameras of a point may come to a wall: nearer, their near
+/// plane would cross it and they would see what is behind it.
+const CLEAR: f32 = 0.15;
+
+/// How far the cameras of a point stand off it to keep [`CLEAR`] of the
+/// walls around it, as far as the other side has room.
+fn clear(reach: &[f32; 6]) -> Vec3 {
+    Vec3::from_array(std::array::from_fn(|axis| {
+        let (ahead, behind) = (reach[2 * axis], reach[2 * axis + 1]);
+        if ahead < CLEAR {
+            (ahead - CLEAR).max(-(behind - CLEAR).max(0.0))
+        } else if behind < CLEAR {
+            (CLEAR - behind).min((ahead - CLEAR).max(0.0))
+        } else {
+            0.0
+        }
+    }))
 }
 
 /// Gives the points inside something the light of the points next to them,
@@ -733,10 +1150,14 @@ fn fill(cells: [u32; 3], cubes: &mut [AmbientCube], blocked: &[bool]) {
     }
 }
 
+/// The reach of a side that knows no wall, about the largest half float.
+const FAR: f32 = 65000.0;
+
 /// The ambient cubes as the 3d texture bevy reads: `(x, 2y, 3z)`, the
 /// negative sides in the upper half of y, the x, y and z sides one after
-/// the other along z.
-fn voxels(cells: [u32; 3], cubes: &[AmbientCube]) -> Image {
+/// the other along z. The alpha of a side is its reach, read by the shader
+/// of this crate (`irradiance_volume.wesl`).
+fn voxels(cells: [u32; 3], cubes: &[AmbientCube], reach: &[[f32; 6]]) -> Image {
     let [nx, ny, nz] = cells.map(|n| n as usize);
     let (width, height, depth) = (nx, ny * 2, nz * 3);
     let mut data = vec![0u8; width * height * depth * 8];
@@ -747,7 +1168,8 @@ fn voxels(cells: [u32; 3], cubes: &[AmbientCube]) -> Image {
             let t = y + if negative { ny } else { 0 };
             let p = z + axis * nz;
             let at = ((p * height + t) * width + x) * 8;
-            for (channel, value) in [light.x, light.y, light.z, 1.0].into_iter().enumerate() {
+            let far = reach.get(point).map_or(FAR, |reach| reach[side]);
+            for (channel, value) in [light.x, light.y, light.z, far].into_iter().enumerate() {
                 data[at + channel * 2..at + channel * 2 + 2]
                     .copy_from_slice(&half(value).to_le_bytes());
             }
@@ -793,17 +1215,20 @@ mod tests {
         // the point at x 1, y 0, z 1
         let colors = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0].map(Vec3::splat);
         cubes[1 + 2 * 2] = colors;
-        let image = voxels(cells, &cubes);
+        let mut reach = vec![[2.0; 6]; 8];
+        reach[1 + 2 * 2] = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0];
+        let image = voxels(cells, &cubes, &reach);
         let size = image.texture_descriptor.size;
         assert_eq!(
             (size.width, size.height, size.depth_or_array_layers),
             (2, 4, 6)
         );
         let data = image.data.as_ref().unwrap();
-        let read = |s: usize, t: usize, p: usize| {
-            let at = ((p * 4 + t) * 2 + s) * 8;
+        let channel = |s: usize, t: usize, p: usize, c: usize| {
+            let at = ((p * 4 + t) * 2 + s) * 8 + c * 2;
             unhalf(u16::from_le_bytes([data[at], data[at + 1]]))
         };
+        let read = |s, t, p| channel(s, t, p, 0);
         // +x, -x, +y, -y, +z, -z: the negative half is up, the axes along p
         assert_eq!(read(1, 0, 1), 1.0);
         assert_eq!(read(1, 2, 1), 2.0);
@@ -812,6 +1237,67 @@ mod tests {
         assert_eq!(read(1, 0, 5), 5.0);
         assert_eq!(read(1, 2, 5), 6.0);
         assert_eq!(read(0, 0, 1), 0.0);
+        // the reach of each side in its alpha
+        assert_eq!(channel(1, 0, 1, 3), 0.5);
+        assert_eq!(channel(1, 2, 3, 3), 2.0);
+        assert_eq!(channel(1, 2, 5, 3), 3.0);
+        assert_eq!(channel(0, 0, 1, 3), 2.0);
+        // without walls known the points see far
+        let open = voxels(cells, &cubes, &[]);
+        let data = open.data.as_ref().unwrap();
+        assert!(unhalf(u16::from_le_bytes([data[6], data[7]])) > 60000.0);
+    }
+
+    #[test]
+    fn the_shader_is_bevys_with_the_points_behind_a_wall_left_out() {
+        let shader = include_str!("irradiance_volume.wesl");
+        assert!(shader.contains("fn irradiance_volume_light("));
+        assert!(shader.contains("smoothstep(edge"));
+    }
+
+    #[test]
+    fn what_changes_marks_the_points_near_it() {
+        let cells = [4, 1, 1];
+        let size = Vec3::new(8.0, 2.0, 2.0);
+        let mut dirty = vec![false; 4];
+        // the points lie at x -3, -1, 1 and 3
+        mark(cells, size, Vec3::new(-3.2, 0.0, 0.0), 1.0, &mut dirty);
+        assert_eq!(dirty, [true, false, false, false]);
+        mark(cells, size, Vec3::new(2.0, 0.0, 0.0), 1.5, &mut dirty);
+        assert_eq!(dirty, [true, false, true, true]);
+        // far outside the box nothing
+        let mut far = vec![false; 4];
+        mark(cells, size, Vec3::new(30.0, 0.0, 0.0), 2.0, &mut far);
+        assert_eq!(far, [false; 4]);
+    }
+
+    #[test]
+    fn marked_points_go_before_the_round() {
+        let mut dirty = vec![false, false, true, false, true];
+        let blocked = [false, true, false, false, false];
+        let mut next = 0;
+        assert_eq!(pick(&mut dirty, &mut next, &blocked, 3), [2, 4, 0]);
+        assert!(dirty.iter().all(|dirty| !dirty));
+        // the round goes on where it stopped and leaves out what is inside
+        assert_eq!(pick(&mut dirty, &mut next, &blocked, 2), [2, 3]);
+        assert_eq!(pick(&mut dirty, &mut next, &blocked, 2), [4, 0]);
+        // never the same point twice
+        let mut one = vec![true];
+        assert_eq!(pick(&mut one, &mut 0, &[false], 4), [0]);
+    }
+
+    #[test]
+    fn cameras_stand_off_a_wall_next_to_their_point() {
+        assert_eq!(clear(&[1.0; 6]), Vec3::ZERO);
+        // a wall 5 cm ahead along x: back off it to 15 cm
+        let off = clear(&[0.05, 1.0, 1.0, 1.0, 1.0, 1.0]);
+        assert!((off - Vec3::new(-0.1, 0.0, 0.0)).length() < 1e-6);
+        // one behind along z: forward
+        let off = clear(&[1.0, 1.0, 1.0, 1.0, 1.0, 0.0]);
+        assert!((off - Vec3::new(0.0, 0.0, 0.15)).length() < 1e-6);
+        // squeezed on both sides: no further than the other side allows
+        let off = clear(&[0.0, 0.1, 1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(off.x, 0.0);
     }
 
     #[test]
@@ -829,10 +1315,17 @@ mod tests {
             rotation: Quat::IDENTITY,
             bounces: def.passes(),
             day: 1.0,
+            reach: vec![[1.0; 6]; def.cells().iter().product::<u32>() as usize],
             ..default()
         };
         let now = (1.0, 0.0);
         assert!(fits(&baked, &def, place, Quat::IDENTITY, now));
+        // kept before the walls were looked for
+        let old = LightBakeDef {
+            reach: vec![],
+            ..baked.clone()
+        };
+        assert!(!fits(&old, &def, place, Quat::IDENTITY, now));
         // a little float noise of where it is does not count
         assert!(fits(
             &baked,

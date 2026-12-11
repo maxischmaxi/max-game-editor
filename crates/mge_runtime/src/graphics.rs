@@ -273,6 +273,9 @@ pub struct EffectSettings {
     /// Whether the light volumes of a map take in the light that bounces
     /// and light matte surfaces with it.
     pub light_volumes: bool,
+    /// Points a frame the light volumes that are live take in anew, 0 keeps
+    /// them as they were taken in.
+    pub live_light: u32,
     /// Whether smooth surfaces mirror what is on screen. Draws the scene
     /// deferred, so not with msaa.
     pub screen_reflections: bool,
@@ -296,6 +299,7 @@ impl Default for EffectSettings {
             environment_light: true,
             reflection_probes: true,
             light_volumes: true,
+            live_light: 1,
             screen_reflections: false,
         }
     }
@@ -498,6 +502,7 @@ impl GraphicsSettings {
                     volumetric_fog: false,
                     reflection_probes: false,
                     light_volumes: false,
+                    live_light: 0,
                     environment_light: false,
                     ..high.effects
                 },
@@ -546,6 +551,7 @@ impl GraphicsSettings {
                     volumetric_fog: false,
                     reflection_probes: false,
                     light_volumes: false,
+                    live_light: 0,
                     ..high.effects
                 },
                 ..high
@@ -561,6 +567,10 @@ impl GraphicsSettings {
                 detail: DetailSettings {
                     bias: 1.5,
                     ..high.detail
+                },
+                effects: EffectSettings {
+                    live_light: 2,
+                    ..high.effects
                 },
                 ..high
             },
@@ -630,6 +640,9 @@ impl GraphicsSettings {
         effects.volumetric_fog &= can.volumetric_fog;
         effects.reflection_probes &= can.reflection_probes;
         effects.light_volumes &= can.light_volumes;
+        if !effects.light_volumes {
+            effects.live_light = 0;
+        }
         effects.screen_reflections &= can.screen_reflections;
         self
     }
@@ -663,6 +676,7 @@ impl GraphicsSettings {
             .terrain_size
             .clamp(16, crate::terrain::material::MAX_LAYER_TEXTURE_SIZE)
             .next_power_of_two();
+        self.effects.live_light = self.effects.live_light.min(4);
         let detail = &mut self.detail;
         detail.bias = finite(detail.bias, 1.0).clamp(0.05, 10.0);
         if let LodCrossfade::Width(width) = &mut detail.crossfade {
@@ -858,6 +872,11 @@ fn resources(
             && volumes.enabled != effects.light_volumes
         {
             volumes.enabled = effects.light_volumes;
+        }
+        if let Some(volumes) = &mut volumes
+            && volumes.live != effects.live_light
+        {
+            volumes.live = effects.live_light;
         }
         if let Some(dof) = &mut dof {
             dof.enabled = effects.depth_of_field != DepthOfFieldQuality::Off;

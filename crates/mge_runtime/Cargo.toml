@@ -8,6 +8,8 @@ license.workspace = true
 default = []
 avian3d = ["dep:avian3d"]
 avian2d = ["dep:avian2d"]
+# raytraced light of bevy_solari, a spike: vulkan or dx12 with ray queries
+solari = ["bevy/bevy_solari"]
 # pointing at and clicking entities, see the `interact` module
 picking = ["bevy/bevy_picking", "bevy/mesh_picking", "bevy/sprite_picking"]
 # interfaces made in the editor, see the `ui` module
