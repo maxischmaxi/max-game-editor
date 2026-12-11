@@ -647,6 +647,14 @@ fn nav_path(ctx: &mut Ctx, args: Value) -> OpResult {
             map.name
         )));
     };
+    let inside = std::path::Path::new(file)
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)));
+    if !inside {
+        return Err(OpError::invalid(format!(
+            "{file} is not a file of the project"
+        )));
+    }
     let bytes = std::fs::read(editor.project.root.join(file))
         .map_err(|error| OpError::failed(format!("{file} cannot be read: {error}")))?;
     let def = NavMeshDef::decode(&bytes)

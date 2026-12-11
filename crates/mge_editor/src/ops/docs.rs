@@ -440,6 +440,12 @@ fn open(ctx: &mut Ctx, args: Value) -> OpResult {
         return Err(OpError::invalid("time is for a clip"));
     }
     if args.kind == "clip" {
+        if !ctx.editor.project.kinds.clips.contains(&args.name) {
+            return Err(OpError::not_found(format!(
+                "there is no clip {:?}",
+                args.name
+            )));
+        }
         let path = mge_format::AssetRef::new(args.name.as_str());
         let index = (ctx.editor.project.clip(&path)).map_err(|error| {
             OpError::not_found(format!(

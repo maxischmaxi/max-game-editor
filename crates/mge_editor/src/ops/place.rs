@@ -84,16 +84,19 @@ fn path_sample(ctx: &mut Ctx, args: Value) -> OpResult {
         .unwrap_or(length / 19.0)
         .max(length / MOST as f32)
         .max(0.001);
+    if !length.is_finite() {
+        return Err(OpError::failed("the path has no finite length"));
+    }
+    let count = ((length + 1e-4) / spacing).floor() as usize;
     let mut points = Vec::new();
-    let mut distance = 0.0;
-    while distance <= length + 1e-4 {
+    for step in 0..=count.min(MOST) {
+        let distance = step as f32 * spacing;
         let at = world.transform_point3(path.position(distance));
         let along = world
             .transform_vector3(path.tangent(distance))
             .normalize_or_zero();
         let round = |v: Vec3| [v.x, v.y, v.z].map(|n| (n * 1000.0).round() / 1000.0);
         points.push(json!({"distance": distance, "at": round(at), "along": round(along)}));
-        distance += spacing;
     }
     Ok(Reply::data(json!({
         "length": length,
