@@ -22,7 +22,7 @@ use mge_format::{
 };
 use mge_runtime::{SKY_TEMPLATE_SHADER, TEMPLATE_SHADER, terrain::TerrainField};
 
-use crate::history::History;
+use crate::history::{History, Snapshots};
 use crate::jobs::Job;
 use crate::save::{self, Key, Saved, Unit};
 use crate::scan::{self, FileMeta, Scan};
@@ -30,6 +30,7 @@ use crate::undo_tree::UndoTree;
 
 mod trash;
 pub use trash::Taken;
+pub(crate) use trash::collect_files;
 
 const MODEL_EXTENSIONS: [&str; 2] = ["glb", "gltf"];
 const IMAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "webp", "ktx2", "hdr", "exr"];
@@ -228,9 +229,7 @@ pub struct TableDoc {
     pub dirty: bool,
     /// Counts up with every change.
     pub revision: u32,
-    undo: Vec<TableDef>,
-    redo: Vec<TableDef>,
-    edited: Option<Instant>,
+    steps: Snapshots<TableDef>,
 }
 
 impl TableDoc {
@@ -242,29 +241,14 @@ impl TableDoc {
             def,
             dirty: false,
             revision: 0,
-            undo: Vec::new(),
-            redo: Vec::new(),
-            edited: None,
+            steps: Snapshots::new(TABLE_UNDO),
         }
     }
 
     /// Remembers the state before a change. Changes in quick succession
     /// form one undo step when `coalesce` is set.
     pub fn checkpoint(&mut self, coalesce: bool) {
-        let now = Instant::now();
-        let joins = coalesce
-            && self
-                .edited
-                .is_some_and(|edited| now.duration_since(edited) < crate::history::COALESCE_WINDOW);
-        self.edited = Some(now);
-        if joins && !self.undo.is_empty() {
-            return;
-        }
-        self.undo.push(self.def.clone());
-        if self.undo.len() > TABLE_UNDO {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
+        self.steps.checkpoint(&self.def, coalesce);
     }
 
     pub fn touch(&mut self) {
@@ -273,30 +257,38 @@ impl TableDoc {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        self.steps.depth().0 > 0
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        self.steps.depth().1 > 0
     }
 
     /// How many steps can be taken back and brought back.
     pub fn depth(&self) -> (usize, usize) {
-        (self.undo.len(), self.redo.len())
+        self.steps.depth()
     }
 
     pub fn undo(&mut self) {
-        if let Some(before) = self.undo.pop() {
-            self.redo.push(std::mem::replace(&mut self.def, before));
-            self.edited = None;
+        if self.steps.undo(&mut self.def) {
             self.touch();
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(after) = self.redo.pop() {
-            self.undo.push(std::mem::replace(&mut self.def, after));
-            self.edited = None;
+        if self.steps.redo(&mut self.def) {
+            self.touch();
+        }
+    }
+
+    /// The stamps of its steps, as [`Snapshots::stamps`] gives them.
+    pub fn stamps(&self) -> (&[u64], &[u64]) {
+        self.steps.stamps()
+    }
+
+    /// Takes back the steps from `mark` on for good.
+    pub fn drop_after(&mut self, mark: u64) {
+        if self.steps.drop_after(mark, &mut self.def) {
             self.touch();
         }
     }
@@ -310,9 +302,7 @@ pub struct CueDoc {
     pub dirty: bool,
     /// Counts the changes, the recovery folder follows it.
     edits: u64,
-    undo: Vec<CueDef>,
-    redo: Vec<CueDef>,
-    edited: Option<Instant>,
+    steps: Snapshots<CueDef>,
 }
 
 impl CueDoc {
@@ -323,9 +313,7 @@ impl CueDoc {
             def,
             dirty: false,
             edits: 0,
-            undo: Vec::new(),
-            redo: Vec::new(),
-            edited: None,
+            steps: Snapshots::new(UI_UNDO),
         }
     }
 
@@ -338,48 +326,48 @@ impl CueDoc {
     /// form one undo step when `coalesce` is set.
     pub fn checkpoint(&mut self, coalesce: bool) {
         self.edits += 1;
-        let now = Instant::now();
-        let joins = coalesce
-            && self
-                .edited
-                .is_some_and(|edited| now.duration_since(edited) < crate::history::COALESCE_WINDOW);
-        self.edited = Some(now);
-        if joins && !self.undo.is_empty() {
-            return;
-        }
-        self.undo.push(self.def.clone());
-        if self.undo.len() > UI_UNDO {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
+        self.steps.checkpoint(&self.def, coalesce);
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        self.steps.depth().0 > 0
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        self.steps.depth().1 > 0
     }
 
     /// How many steps can be taken back and brought back.
     pub fn depth(&self) -> (usize, usize) {
-        (self.undo.len(), self.redo.len())
+        self.steps.depth()
     }
 
     pub fn undo(&mut self) {
-        if let Some(before) = self.undo.pop() {
-            self.redo.push(std::mem::replace(&mut self.def, before));
-            self.edited = None;
+        if self.steps.undo(&mut self.def) {
             self.dirty = true;
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(after) = self.redo.pop() {
-            self.undo.push(std::mem::replace(&mut self.def, after));
-            self.edited = None;
+        if self.steps.redo(&mut self.def) {
             self.dirty = true;
+        }
+    }
+
+    /// The stamps of its steps, as [`Snapshots::stamps`] gives them.
+    pub fn stamps(&self) -> (&[u64], &[u64]) {
+        self.steps.stamps()
+    }
+
+    /// Forgets the steps from `mark` on, answers the cue before them.
+    pub fn forget_after(&mut self, mark: u64) -> Option<CueDef> {
+        self.steps.forget_after(mark)
+    }
+
+    /// Takes back the steps from `mark` on for good.
+    pub fn drop_after(&mut self, mark: u64) {
+        if self.steps.drop_after(mark, &mut self.def) {
+            self.touch();
         }
     }
 }
@@ -392,9 +380,7 @@ pub struct EffectDoc {
     pub dirty: bool,
     /// Goes up with every change, the stage follows it.
     pub revision: u64,
-    undo: Vec<EffectDef>,
-    redo: Vec<EffectDef>,
-    edited: Option<Instant>,
+    steps: Snapshots<EffectDef>,
 }
 
 impl EffectDoc {
@@ -405,29 +391,14 @@ impl EffectDoc {
             def,
             dirty: false,
             revision: 0,
-            undo: Vec::new(),
-            redo: Vec::new(),
-            edited: None,
+            steps: Snapshots::new(UI_UNDO),
         }
     }
 
     /// Remembers the state before a change. Changes in quick succession
     /// form one undo step when `coalesce` is set.
     pub fn checkpoint(&mut self, coalesce: bool) {
-        let now = Instant::now();
-        let joins = coalesce
-            && self
-                .edited
-                .is_some_and(|edited| now.duration_since(edited) < crate::history::COALESCE_WINDOW);
-        self.edited = Some(now);
-        if joins && !self.undo.is_empty() {
-            return;
-        }
-        self.undo.push(self.def.clone());
-        if self.undo.len() > UI_UNDO {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
+        self.steps.checkpoint(&self.def, coalesce);
     }
 
     /// Marks the effect changed.
@@ -437,30 +408,38 @@ impl EffectDoc {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        self.steps.depth().0 > 0
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        self.steps.depth().1 > 0
     }
 
     /// How many steps can be taken back and brought back.
     pub fn depth(&self) -> (usize, usize) {
-        (self.undo.len(), self.redo.len())
+        self.steps.depth()
     }
 
     pub fn undo(&mut self) {
-        if let Some(before) = self.undo.pop() {
-            self.redo.push(std::mem::replace(&mut self.def, before));
-            self.edited = None;
+        if self.steps.undo(&mut self.def) {
             self.touch();
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(after) = self.redo.pop() {
-            self.undo.push(std::mem::replace(&mut self.def, after));
-            self.edited = None;
+        if self.steps.redo(&mut self.def) {
+            self.touch();
+        }
+    }
+
+    /// The stamps of its steps, as [`Snapshots::stamps`] gives them.
+    pub fn stamps(&self) -> (&[u64], &[u64]) {
+        self.steps.stamps()
+    }
+
+    /// Takes back the steps from `mark` on for good.
+    pub fn drop_after(&mut self, mark: u64) {
+        if self.steps.drop_after(mark, &mut self.def) {
             self.touch();
         }
     }
@@ -474,9 +453,7 @@ pub struct SheetDoc {
     pub dirty: bool,
     /// Goes up with every change.
     pub revision: u64,
-    undo: Vec<SpriteSheetDef>,
-    redo: Vec<SpriteSheetDef>,
-    edited: Option<Instant>,
+    steps: Snapshots<SpriteSheetDef>,
 }
 
 impl SheetDoc {
@@ -487,29 +464,14 @@ impl SheetDoc {
             def,
             dirty: false,
             revision: 0,
-            undo: Vec::new(),
-            redo: Vec::new(),
-            edited: None,
+            steps: Snapshots::new(UI_UNDO),
         }
     }
 
     /// Remembers the state before a change. Changes in quick succession
     /// form one undo step when `coalesce` is set.
     pub fn checkpoint(&mut self, coalesce: bool) {
-        let now = Instant::now();
-        let joins = coalesce
-            && self
-                .edited
-                .is_some_and(|edited| now.duration_since(edited) < crate::history::COALESCE_WINDOW);
-        self.edited = Some(now);
-        if joins && !self.undo.is_empty() {
-            return;
-        }
-        self.undo.push(self.def.clone());
-        if self.undo.len() > UI_UNDO {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
+        self.steps.checkpoint(&self.def, coalesce);
     }
 
     /// Marks the sheet changed.
@@ -519,30 +481,38 @@ impl SheetDoc {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        self.steps.depth().0 > 0
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        self.steps.depth().1 > 0
     }
 
     /// How many steps can be taken back and brought back.
     pub fn depth(&self) -> (usize, usize) {
-        (self.undo.len(), self.redo.len())
+        self.steps.depth()
     }
 
     pub fn undo(&mut self) {
-        if let Some(before) = self.undo.pop() {
-            self.redo.push(std::mem::replace(&mut self.def, before));
-            self.edited = None;
+        if self.steps.undo(&mut self.def) {
             self.touch();
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(after) = self.redo.pop() {
-            self.undo.push(std::mem::replace(&mut self.def, after));
-            self.edited = None;
+        if self.steps.redo(&mut self.def) {
+            self.touch();
+        }
+    }
+
+    /// The stamps of its steps, as [`Snapshots::stamps`] gives them.
+    pub fn stamps(&self) -> (&[u64], &[u64]) {
+        self.steps.stamps()
+    }
+
+    /// Takes back the steps from `mark` on for good.
+    pub fn drop_after(&mut self, mark: u64) {
+        if self.steps.drop_after(mark, &mut self.def) {
             self.touch();
         }
     }
@@ -556,9 +526,7 @@ pub struct TextDoc {
     pub dirty: bool,
     /// Goes up with every change, the key index follows it.
     pub revision: u64,
-    undo: Vec<TextDef>,
-    redo: Vec<TextDef>,
-    edited: Option<Instant>,
+    steps: Snapshots<TextDef>,
 }
 
 impl TextDoc {
@@ -569,29 +537,14 @@ impl TextDoc {
             def,
             dirty: false,
             revision: 0,
-            undo: Vec::new(),
-            redo: Vec::new(),
-            edited: None,
+            steps: Snapshots::new(UI_UNDO),
         }
     }
 
     /// Remembers the state before a change. Changes in quick succession
     /// form one undo step when `coalesce` is set.
     pub fn checkpoint(&mut self, coalesce: bool) {
-        let now = Instant::now();
-        let joins = coalesce
-            && self
-                .edited
-                .is_some_and(|edited| now.duration_since(edited) < crate::history::COALESCE_WINDOW);
-        self.edited = Some(now);
-        if joins && !self.undo.is_empty() {
-            return;
-        }
-        self.undo.push(self.def.clone());
-        if self.undo.len() > UI_UNDO {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
+        self.steps.checkpoint(&self.def, coalesce);
     }
 
     /// Marks the texts changed.
@@ -601,30 +554,38 @@ impl TextDoc {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        self.steps.depth().0 > 0
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        self.steps.depth().1 > 0
     }
 
     /// How many steps can be taken back and brought back.
     pub fn depth(&self) -> (usize, usize) {
-        (self.undo.len(), self.redo.len())
+        self.steps.depth()
     }
 
     pub fn undo(&mut self) {
-        if let Some(before) = self.undo.pop() {
-            self.redo.push(std::mem::replace(&mut self.def, before));
-            self.edited = None;
+        if self.steps.undo(&mut self.def) {
             self.touch();
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(after) = self.redo.pop() {
-            self.undo.push(std::mem::replace(&mut self.def, after));
-            self.edited = None;
+        if self.steps.redo(&mut self.def) {
+            self.touch();
+        }
+    }
+
+    /// The stamps of its steps, as [`Snapshots::stamps`] gives them.
+    pub fn stamps(&self) -> (&[u64], &[u64]) {
+        self.steps.stamps()
+    }
+
+    /// Takes back the steps from `mark` on for good.
+    pub fn drop_after(&mut self, mark: u64) {
+        if self.steps.drop_after(mark, &mut self.def) {
             self.touch();
         }
     }
@@ -638,9 +599,7 @@ pub struct UiDoc {
     pub dirty: bool,
     /// Counts up with every change.
     pub revision: u32,
-    undo: Vec<UiDef>,
-    redo: Vec<UiDef>,
-    edited: Option<Instant>,
+    steps: Snapshots<UiDef>,
 }
 
 impl UiDoc {
@@ -651,29 +610,14 @@ impl UiDoc {
             def,
             dirty: false,
             revision: 0,
-            undo: Vec::new(),
-            redo: Vec::new(),
-            edited: None,
+            steps: Snapshots::new(UI_UNDO),
         }
     }
 
     /// Remembers the state before a change. Changes in quick succession
     /// form one undo step when `coalesce` is set.
     pub fn checkpoint(&mut self, coalesce: bool) {
-        let now = Instant::now();
-        let joins = coalesce
-            && self
-                .edited
-                .is_some_and(|edited| now.duration_since(edited) < crate::history::COALESCE_WINDOW);
-        self.edited = Some(now);
-        if joins && !self.undo.is_empty() {
-            return;
-        }
-        self.undo.push(self.def.clone());
-        if self.undo.len() > UI_UNDO {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
+        self.steps.checkpoint(&self.def, coalesce);
     }
 
     pub fn touch(&mut self) {
@@ -682,30 +626,38 @@ impl UiDoc {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        self.steps.depth().0 > 0
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        self.steps.depth().1 > 0
     }
 
     /// How many steps can be taken back and brought back.
     pub fn depth(&self) -> (usize, usize) {
-        (self.undo.len(), self.redo.len())
+        self.steps.depth()
     }
 
     pub fn undo(&mut self) {
-        if let Some(before) = self.undo.pop() {
-            self.redo.push(std::mem::replace(&mut self.def, before));
-            self.edited = None;
+        if self.steps.undo(&mut self.def) {
             self.touch();
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(after) = self.redo.pop() {
-            self.undo.push(std::mem::replace(&mut self.def, after));
-            self.edited = None;
+        if self.steps.redo(&mut self.def) {
+            self.touch();
+        }
+    }
+
+    /// The stamps of its steps, as [`Snapshots::stamps`] gives them.
+    pub fn stamps(&self) -> (&[u64], &[u64]) {
+        self.steps.stamps()
+    }
+
+    /// Takes back the steps from `mark` on for good.
+    pub fn drop_after(&mut self, mark: u64) {
+        if self.steps.drop_after(mark, &mut self.def) {
             self.touch();
         }
     }

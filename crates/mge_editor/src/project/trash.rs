@@ -256,7 +256,7 @@ impl Project {
 }
 
 /// The files below `folder`, relative to `base`.
-fn collect_files(base: &Path, folder: &Path, files: &mut Vec<PathBuf>) {
+pub(crate) fn collect_files(base: &Path, folder: &Path, files: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(folder) else {
         return;
     };

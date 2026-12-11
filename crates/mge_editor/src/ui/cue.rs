@@ -168,6 +168,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         doc.def = after.clone();
         doc.dirty = true;
     }
+    let mark = crate::history::next_stamp();
     let world = act.is_some().then(|| editor.project.world.clone());
     let project = &mut editor.project;
     match act {
@@ -191,7 +192,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
         None => {}
     }
     if let Some(world) = world {
-        editor.record_world(world);
+        editor.record_world_since(world, mark);
     }
     if listen {
         editor.sound.toggle_cue(&path, &after);

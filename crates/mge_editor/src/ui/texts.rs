@@ -142,18 +142,12 @@ pub fn list(ui: &mut egui::Ui, editor: &mut Editor) {
     }
     match wish {
         Some(Wish::Rename(index, name)) if name != names[index] => {
-            let open = editor.data.text.as_deref() == Some(&names[index]);
-            match editor.project.rename_text(index, &name) {
-                Ok(()) => {
-                    if open {
-                        editor.data.text = Some(name.clone());
-                    }
-                    editor.status = format!("renamed {} to {name}", names[index]);
-                }
-                Err(error) => {
-                    editor.status = format!("could not rename {}: {error}", names[index]);
-                }
-            }
+            editor.rename = Some(crate::state::Rename {
+                target: crate::state::RenameTarget::Text(index),
+                text: name,
+                fresh: false,
+            });
+            editor.finish_rename(true);
         }
         Some(Wish::Delete(index)) => editor.confirm = Some(Doomed::Text(index)),
         _ => {}

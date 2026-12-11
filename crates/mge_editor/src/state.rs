@@ -15,7 +15,7 @@ use mge_runtime::with_overrides;
 use crate::{
     anim::AnimState,
     collider::ColliderState,
-    history::{Again, Edit, ProjectEdit, ProjectHistory},
+    history::{Again, Edit, Named, ProjectEdit, ProjectHistory},
     import_plan::Plan,
     lod::LodState,
     project::{Disk, MapDoc, Project},
@@ -187,6 +187,8 @@ pub struct Editor {
     /// Steps of the project history before `begin_group`, a failed group
     /// takes back what came after.
     project_mark: usize,
+    /// The first stamp of the open group, steps of documents with steps of their own count from it.
+    own_mark: u64,
     /// Material shown in the inspector instead of the selected entity.
     pub selected_material: Option<usize>,
     /// Name of the sound cue the inspector shows.
@@ -287,6 +289,8 @@ pub enum RenameTarget {
     Cue(usize),
     Effect(usize),
     Sheet(usize),
+    Table(usize),
+    Text(usize),
     File(String),
     Layer(usize),
     Scatter(usize),
@@ -299,6 +303,17 @@ pub struct Rename {
     pub text: String,
     /// The field was not drawn yet and still has to take the focus.
     pub fresh: bool,
+}
+
+/// A document that keeps steps of undo of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Own {
+    Table(usize),
+    Interface(usize),
+    Cue(usize),
+    Effect(usize),
+    Sheet(usize),
+    Text(usize),
 }
 
 /// Something that is deleted, its files go into the trash of the project.
@@ -684,6 +699,7 @@ impl Editor {
             group: None,
             grouped: Vec::new(),
             project_mark: 0,
+            own_mark: 0,
             messages_gone: 0,
             show_game_settings: false,
             show_output: false,
@@ -899,6 +915,8 @@ impl Editor {
             RenameTarget::Cue(index) => project.cues.get(*index).map(|doc| doc.name.clone()),
             RenameTarget::Effect(index) => project.effects.get(*index).map(|doc| doc.name.clone()),
             RenameTarget::Sheet(index) => project.sheets.get(*index).map(|doc| doc.name.clone()),
+            RenameTarget::Table(index) => project.tables.get(*index).map(|doc| doc.name.clone()),
+            RenameTarget::Text(index) => project.texts.get(*index).map(|doc| doc.name.clone()),
             RenameTarget::File(file) => {
                 let base = file
                     .rsplit_once('/')
@@ -935,24 +953,106 @@ impl Editor {
         if !commit || name.is_empty() || self.name_of(&rename.target).as_deref() == Some(name) {
             return;
         }
-        match rename.target {
+        let renamed = self.named(&rename.target);
+        if let Some(to) = self.rename_now(rename.target, name)
+            && let Some((kind, from)) = renamed
+        {
+            self.record_project(ProjectEdit::Renamed { kind, from, to });
+        }
+    }
+
+    /// What `target` is called in a step of undo, by its kind and its name or path.
+    fn named(&self, target: &RenameTarget) -> Option<(Named, String)> {
+        let kind = match target {
+            RenameTarget::Map(_) => Named::Map,
+            RenameTarget::Material(_) => Named::Material,
+            RenameTarget::Prefab(_) => Named::Prefab,
+            RenameTarget::Interface(_) => Named::Interface,
+            RenameTarget::Cue(_) => Named::Cue,
+            RenameTarget::Effect(_) => Named::Effect,
+            RenameTarget::Sheet(_) => Named::Sheet,
+            RenameTarget::Table(_) => Named::Table,
+            RenameTarget::Text(_) => Named::Text,
+            RenameTarget::File(file) => return Some((Named::File, file.clone())),
+            // steps of the map itself
+            RenameTarget::Entity(_) | RenameTarget::Layer(_) | RenameTarget::Scatter(_) => {
+                return None;
+            }
+        };
+        Some((kind, self.name_of(target)?))
+    }
+
+    /// What has the name or path `name` of kind `kind` right now.
+    fn target_named(&self, kind: Named, name: &str) -> Option<RenameTarget> {
+        let project = &self.project;
+        fn at<'a>(mut names: impl Iterator<Item = &'a String>, name: &str) -> Option<usize> {
+            names.position(|known| known == name)
+        }
+        Some(match kind {
+            Named::Map => RenameTarget::Map(at(project.maps.iter().map(|d| &d.name), name)?),
+            Named::Material => {
+                RenameTarget::Material(at(project.materials.iter().map(|d| &d.name), name)?)
+            }
+            Named::Prefab => {
+                RenameTarget::Prefab(at(project.prefabs.iter().map(|d| &d.name), name)?)
+            }
+            Named::Interface => {
+                RenameTarget::Interface(at(project.interfaces.iter().map(|d| &d.name), name)?)
+            }
+            Named::Cue => RenameTarget::Cue(at(project.cues.iter().map(|d| &d.name), name)?),
+            Named::Effect => {
+                RenameTarget::Effect(at(project.effects.iter().map(|d| &d.name), name)?)
+            }
+            Named::Sheet => RenameTarget::Sheet(at(project.sheets.iter().map(|d| &d.name), name)?),
+            Named::Table => RenameTarget::Table(at(project.tables.iter().map(|d| &d.name), name)?),
+            Named::Text => RenameTarget::Text(at(project.texts.iter().map(|d| &d.name), name)?),
+            Named::File => {
+                let file = project.assets.iter().find(|file| *file == name)?;
+                RenameTarget::File(file.clone())
+            }
+        })
+    }
+
+    /// Gives a step of renaming one direction: what is called `from` is called after `to` again.
+    fn rename_back(&mut self, kind: Named, from: &str, to: &str) {
+        let Some(target) = self.target_named(kind, from) else {
+            self.status = format!("{from} is no longer there to rename");
+            return;
+        };
+        let name = match kind {
+            // a file is renamed by its name without folder and ending
+            Named::File => {
+                let base = to.rsplit_once('/').map_or(to, |(_, base)| base);
+                crate::project::split_file_name(base).0.to_owned()
+            }
+            _ => to.to_owned(),
+        };
+        self.rename_now(target, &name);
+    }
+
+    /// Renames without a step of undo. Answers the new name, or path for a file.
+    fn rename_now(&mut self, target: RenameTarget, name: &str) -> Option<String> {
+        match target {
             RenameTarget::Entity(id) => {
                 if let Some(mut entity) = self.entity(id).cloned() {
                     entity.name = name.to_owned();
                     self.set_entity(entity, false);
                 }
+                None
             }
             RenameTarget::Layer(index) => {
                 if let Some(mut terrain) = self.terrain().cloned() {
                     terrain.layers[index].name = name.to_owned();
                     self.set_terrain(terrain, false);
                 }
+                None
             }
             RenameTarget::Scatter(index) => {
                 if let Some(mut terrain) = self.terrain().cloned() {
                     terrain.scatter[index].name = name.to_owned();
                     self.set_terrain(terrain, false);
                 }
+                None
             }
             RenameTarget::Map(index) => {
                 let old = self.project.maps[index].name.clone();
@@ -960,21 +1060,27 @@ impl Editor {
                     Ok(()) => {
                         self.project_history.rename_map(&old, name);
                         self.status = format!("renamed {old} to {name}");
+                        Some(name.to_owned())
                     }
-                    Err(error) => self.status = format!("could not rename {old}: {error}"),
+                    Err(error) => {
+                        self.status = format!("could not rename {old}: {error}");
+                        None
+                    }
                 }
             }
             RenameTarget::Material(index) => {
                 let old = self.project.materials[index].path.clone();
                 let result = self.project.rename_material(index, name);
                 let new = self.project.materials[index].path.clone();
-                self.renamed_file(&old, &new, result);
+                self.renamed_file(&old, &new, result)
+                    .then(|| name.to_owned())
             }
             RenameTarget::Prefab(index) => {
                 let old = self.project.prefabs[index].path.clone();
                 let result = self.project.rename_prefab(index, name);
                 let new = self.project.prefabs[index].path.clone();
-                self.renamed_file(&old, &new, result);
+                self.renamed_file(&old, &new, result)
+                    .then(|| name.to_owned())
             }
             RenameTarget::Interface(index) => {
                 let old = self.project.interfaces[index].path.clone();
@@ -985,7 +1091,8 @@ impl Editor {
                     self.ui_edit.doc = Some(doc.name.clone());
                 }
                 let new = doc.path.clone();
-                self.renamed_file(&old, &new, result);
+                self.renamed_file(&old, &new, result)
+                    .then(|| name.to_owned())
             }
             RenameTarget::Cue(index) => {
                 let old = self.project.cues[index].path.clone();
@@ -996,7 +1103,8 @@ impl Editor {
                     self.selected_cue = Some(doc.name.clone());
                 }
                 let new = doc.path.clone();
-                self.renamed_file(&old, &new, result);
+                self.renamed_file(&old, &new, result)
+                    .then(|| name.to_owned())
             }
             RenameTarget::Sheet(index) => {
                 let old = self.project.sheets[index].path.clone();
@@ -1007,7 +1115,8 @@ impl Editor {
                     self.sheet.doc = Some(doc.name.clone());
                 }
                 let new = doc.path.clone();
-                self.renamed_file(&old, &new, result);
+                self.renamed_file(&old, &new, result)
+                    .then(|| name.to_owned())
             }
             RenameTarget::Effect(index) => {
                 let old = self.project.effects[index].path.clone();
@@ -1018,28 +1127,64 @@ impl Editor {
                     self.vfx.doc = Some(doc.name.clone());
                 }
                 let new = doc.path.clone();
-                self.renamed_file(&old, &new, result);
+                self.renamed_file(&old, &new, result)
+                    .then(|| name.to_owned())
+            }
+            RenameTarget::Table(index) => {
+                let old = self.project.tables[index].path.clone();
+                let before = self.project.tables[index].name.clone();
+                let result = self.project.rename_table(index, name);
+                if result.is_ok() && self.data.table.as_deref() == Some(before.as_str()) {
+                    self.data.table = Some(name.to_owned());
+                }
+                let new = self.project.tables[index].path.clone();
+                self.renamed_file(&old, &new, result)
+                    .then(|| name.to_owned())
+            }
+            RenameTarget::Text(index) => {
+                let old = self.project.texts[index].path.clone();
+                let before = self.project.texts[index].name.clone();
+                let result = self.project.rename_text(index, name);
+                if result.is_ok() && self.data.text.as_deref() == Some(before.as_str()) {
+                    self.data.text = Some(name.to_owned());
+                }
+                let new = self.project.texts[index].path.clone();
+                self.renamed_file(&old, &new, result)
+                    .then(|| name.to_owned())
             }
             RenameTarget::File(file) => {
                 let old = AssetRef::new(file.as_str());
                 match self.project.rename_asset(&file, name) {
-                    Ok(new) => self.renamed_file(&old, &AssetRef::new(new), Ok(())),
-                    Err(error) => self.renamed_file(&old, &old, Err(error)),
+                    Ok(new) => {
+                        let new = AssetRef::new(new);
+                        self.renamed_file(&old, &new, Ok(())).then(|| new.0.clone())
+                    }
+                    Err(error) => {
+                        self.renamed_file(&old, &old, Err(error));
+                        None
+                    }
                 }
             }
         }
     }
 
     /// Follows a moved file in the views and the undo steps.
-    fn renamed_file(&mut self, old: &AssetRef, new: &AssetRef, result: crate::project::Result<()>) {
+    fn renamed_file(
+        &mut self,
+        old: &AssetRef,
+        new: &AssetRef,
+        result: crate::project::Result<()>,
+    ) -> bool {
         match result {
             Ok(()) => {
                 self.project_history.redirect(old, new);
                 self.sync = Sync::Rebuild;
                 self.status = format!("renamed {} to {}", old.as_str(), new.as_str());
+                true
             }
             Err(error) => {
                 self.status = format!("could not rename {}: {error}", old.as_str());
+                false
             }
         }
     }
@@ -1358,6 +1503,7 @@ impl Editor {
             // a material edit of the group never grows a step from before it
             self.project_history.seal();
             self.project_mark = self.project_history.mark();
+            self.own_mark = crate::history::next_stamp();
         }
     }
 
@@ -1411,6 +1557,16 @@ impl Editor {
         // materials and the default map the group changed get their old state
         for edit in self.project_history.drop_after(self.project_mark) {
             self.put_project(&edit, false);
+        }
+        // tables, texts and the like the group changed
+        let mark = self.own_mark;
+        for own in self
+            .own_docs()
+            .into_iter()
+            .map(|(own, ..)| own)
+            .collect::<Vec<_>>()
+        {
+            self.own_drop(own, mark);
         }
         self.drop_stale_selection();
     }
@@ -1805,7 +1961,125 @@ impl Editor {
     /// The steps of the open map or prefab and of the project, see
     /// [`crate::history::timeline`].
     pub fn timeline(&self) -> (Vec<crate::history::Step>, Vec<crate::history::Step>) {
-        crate::history::timeline(&self.map().history, &self.project_history)
+        let (mut undo, mut redo) =
+            crate::history::timeline(&self.map().history, &self.project_history);
+        for (_, label, (done, undone)) in self.own_docs() {
+            let step = |stamp: &u64| crate::history::Step {
+                stamp: *stamp,
+                label: label.clone(),
+                project: true,
+            };
+            undo.extend(done.iter().map(step));
+            redo.extend(undone.iter().map(step));
+        }
+        undo.sort_by_key(|step| step.stamp);
+        redo.sort_by_key(|step| step.stamp);
+        (undo, redo)
+    }
+
+    /// The documents with steps of their own and their stamps, see [`Snapshots::stamps`].
+    ///
+    /// [`Snapshots::stamps`]: crate::history::Snapshots::stamps
+    fn own_docs(&self) -> Vec<(Own, String, (&[u64], &[u64]))> {
+        let project = &self.project;
+        let mut docs = Vec::new();
+        macro_rules! own {
+            ($list:ident, $own:ident, $what:literal) => {
+                for (index, doc) in project.$list.iter().enumerate() {
+                    let stamps = doc.stamps();
+                    if !stamps.0.is_empty() || !stamps.1.is_empty() {
+                        let label = format!(concat!("Change ", $what, " {}"), doc.name);
+                        docs.push((Own::$own(index), label, stamps));
+                    }
+                }
+            };
+        }
+        own!(tables, Table, "table");
+        own!(interfaces, Interface, "interface");
+        own!(cues, Cue, "cue");
+        own!(effects, Effect, "effect");
+        own!(sheets, Sheet, "sheet");
+        own!(texts, Text, "texts");
+        docs
+    }
+
+    /// Takes back or brings back a step of a document with steps of its own.
+    fn own_step(&mut self, own: Own, forward: bool) {
+        let project = &mut self.project;
+        macro_rules! step {
+            ($list:ident, $index:expr) => {
+                if let Some(doc) = project.$list.get_mut($index) {
+                    match forward {
+                        true => doc.redo(),
+                        false => doc.undo(),
+                    }
+                }
+            };
+        }
+        match own {
+            Own::Table(index) => step!(tables, index),
+            Own::Interface(index) => step!(interfaces, index),
+            Own::Cue(index) => step!(cues, index),
+            Own::Effect(index) => step!(effects, index),
+            Own::Sheet(index) => step!(sheets, index),
+            Own::Text(index) => step!(texts, index),
+        }
+    }
+
+    /// Takes back the steps of a document with steps of its own from `mark` on for good.
+    fn own_drop(&mut self, own: Own, mark: u64) {
+        let project = &mut self.project;
+        macro_rules! drop {
+            ($list:ident, $index:expr) => {
+                if let Some(doc) = project.$list.get_mut($index) {
+                    doc.drop_after(mark);
+                }
+            };
+        }
+        match own {
+            Own::Table(index) => drop!(tables, index),
+            Own::Interface(index) => drop!(interfaces, index),
+            Own::Cue(index) => drop!(cues, index),
+            Own::Effect(index) => drop!(effects, index),
+            Own::Sheet(index) => drop!(sheets, index),
+            Own::Text(index) => drop!(texts, index),
+        }
+    }
+
+    /// Takes back the newest step of all, of whichever document it is.
+    fn undo_newest(&mut self) -> bool {
+        let scene = (self.project_history.undo_stamp()).max(self.map().history.undo_stamp());
+        let own = (self.own_docs().into_iter())
+            .filter_map(|(own, _, (done, _))| done.last().map(|stamp| (*stamp, own)))
+            .max();
+        match own {
+            Some((stamp, own)) if Some(stamp) > scene => {
+                self.own_step(own, false);
+                true
+            }
+            _ => self.undo_scene(),
+        }
+    }
+
+    /// Brings back the oldest step that was taken back, of whichever document it is.
+    fn redo_oldest(&mut self) -> bool {
+        let scene = match (
+            self.project_history.redo_stamp(),
+            self.map().history.redo_stamp(),
+        ) {
+            (Some(one), Some(other)) => Some(one.min(other)),
+            (one, other) => one.or(other),
+        };
+        let own = (self.own_docs().into_iter())
+            .filter_map(|(own, _, (_, undone))| undone.last().map(|stamp| (*stamp, own)))
+            .min();
+        match own {
+            Some((stamp, own)) if scene.is_none_or(|scene| stamp < scene) => {
+                self.own_step(own, true);
+                true
+            }
+            _ => self.redo_scene(),
+        }
     }
 
     /// Takes back or brings back steps until the step `stamp` is the newest
@@ -1819,13 +2093,13 @@ impl Editor {
             .count();
         let mut moved = 0;
         for _ in 0..back {
-            if !self.undo_scene() {
+            if !self.undo_newest() {
                 break;
             }
             moved += 1;
         }
         for _ in 0..forward {
-            if !self.redo_scene() {
+            if !self.redo_oldest() {
                 break;
             }
             moved += 1;
@@ -1882,15 +2156,33 @@ impl Editor {
     /// Makes what changed of the settings of the world since `before` a step of undo.
     /// The lists of documents follow their own steps.
     pub fn record_world(&mut self, before: WorldDef) {
+        self.record_world_since(before, u64::MAX);
+    }
+
+    /// Like `record_world`, cues that got a step from `mark` on
+    /// (see [`crate::history::next_stamp`]) are part of it.
+    pub fn record_world_since(&mut self, before: WorldDef, mark: u64) {
         let after = settings_of(&self.project.world, &before);
-        if after != before {
+        let mut cues = Vec::new();
+        for doc in &mut self.project.cues {
+            if let Some(old) = doc.forget_after(mark) {
+                cues.push((doc.path.clone(), old, doc.def.clone()));
+            }
+        }
+        if after != before || !cues.is_empty() {
             self.project.world_dirty = true;
             let edit = ProjectEdit::World {
                 before: Box::new(before),
                 after: Box::new(after),
+                cues,
             };
             self.record_project(edit);
         }
+    }
+
+    /// An import brought `paths` into the project, a step of undo.
+    pub fn record_import(&mut self, paths: Vec<String>) {
+        self.record_project(ProjectEdit::Imported { paths, taken: None });
     }
 
     fn record_project(&mut self, edit: ProjectEdit) {
@@ -1925,9 +2217,49 @@ impl Editor {
                 self.project.world.default_map = if forward { after } else { before }.clone();
                 self.project.world_dirty = true;
             }
-            ProjectEdit::World { before, after } => {
+            ProjectEdit::Imported { taken, .. } if forward => {
+                let Some(taken) = taken else { return };
+                if let Err(error) = self.project.bring_back(taken) {
+                    self.status = format!("could not bring the import back: {error}");
+                }
+                self.sync = Sync::Rebuild;
+            }
+            ProjectEdit::Imported { paths, .. } => {
+                let before = self.project.begin_trash(self.project.trash_slot());
+                let result = self.delete_now(&Doomed::Paths(paths.clone()));
+                (self.project.world.imports).retain(|file, _| !paths.contains(&file.0));
+                self.project.world_dirty = true;
+                let taken = self.project.end_trash(before).map(Box::new);
+                if let Some(ProjectEdit::Imported {
+                    paths: next,
+                    taken: kept,
+                }) = self.project_history.next_mut()
+                    && next == paths
+                {
+                    *kept = taken;
+                }
+                if let Err(error) = result {
+                    self.status = format!("could not take the import back: {error}");
+                }
+                self.sync = Sync::Rebuild;
+            }
+            ProjectEdit::Renamed { kind, from, to } => {
+                let (now, then) = if forward { (from, to) } else { (to, from) };
+                self.rename_back(*kind, now, then);
+            }
+            ProjectEdit::World {
+                before,
+                after,
+                cues,
+            } => {
                 let side = if forward { after } else { before };
                 self.project.world = settings_of(side, &self.project.world);
+                for (path, old, new) in cues {
+                    if let Some(doc) = self.project.cues.iter_mut().find(|doc| doc.path == *path) {
+                        doc.def = if forward { new.clone() } else { old.clone() };
+                        doc.dirty = true;
+                    }
+                }
                 self.project.world_dirty = true;
                 self.project.touch();
             }
@@ -3029,6 +3361,157 @@ mod tests {
     }
 
     #[test]
+    fn steps_of_a_table_are_in_the_timeline() {
+        let root = std::env::temp_dir().join(format!("mge_editor_timeline_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        let index = editor.project.add_table("loot").unwrap();
+        let start = editor.project.world.default_map.clone();
+        let doc = &mut editor.project.tables[index];
+        doc.checkpoint(false);
+        doc.def.row_type = "changed".into();
+        doc.touch();
+        editor.set_default_map(Some("elsewhere".into()));
+        let (done, _) = editor.timeline();
+        let labels: Vec<_> = done.iter().map(|step| step.label.as_str()).collect();
+        assert_eq!(labels, ["Change table loot", "Start with map elsewhere"]);
+        // one step back takes the newer one
+        editor.step_to(Some(done[0].stamp));
+        assert_eq!(editor.project.tables[index].def.row_type, "changed");
+        assert_eq!(editor.project.world.default_map, start);
+        editor.step_to(None);
+        assert_eq!(editor.project.tables[index].def.row_type, "");
+        let (done, undone) = editor.timeline();
+        assert!(done.is_empty());
+        assert_eq!(undone.len(), 2);
+        editor.step_to(Some(undone[1].stamp));
+        assert_eq!(editor.project.tables[index].def.row_type, "changed");
+        assert_eq!(
+            editor.project.world.default_map.as_deref(),
+            Some("elsewhere")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_dropped_group_takes_back_tables_and_deletes() {
+        let root = std::env::temp_dir().join(format!("mge_editor_drop_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        let index = editor.project.add_table("loot").unwrap();
+        let other = editor.project.add_table("gone").unwrap();
+        let gone = editor.project.tables[other].path.clone();
+        editor.project.save().unwrap();
+        editor.begin_group();
+        let doc = &mut editor.project.tables[index];
+        doc.checkpoint(false);
+        doc.def.row_type = "changed".into();
+        editor.delete_doomed(Doomed::Table(other));
+        assert!(!root.join(gone.as_str()).exists());
+        editor.drop_group();
+        assert!(
+            editor
+                .project
+                .tables
+                .iter()
+                .all(|doc| doc.def.row_type.is_empty())
+        );
+        assert!(root.join(gone.as_str()).exists());
+        assert!(editor.timeline().0.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_import_is_a_step_of_undo() {
+        let root = std::env::temp_dir().join(format!("mge_editor_import_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        let file = root.join("assets/in/brick.png");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "x").unwrap();
+        editor.project.scan_assets();
+        editor.record_import(vec!["assets/in/brick.png".into()]);
+        editor.undo();
+        assert!(!file.exists());
+        editor.redo();
+        assert!(file.exists());
+        editor.undo();
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn renames_are_steps_of_undo() {
+        let root = std::env::temp_dir().join(format!("mge_editor_rename_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        let index = editor.project.add_table("loot").unwrap();
+        editor.project.save().unwrap();
+        let file = root.join("assets/notes.txt");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "x").unwrap();
+        editor.project.scan_assets();
+        let rename = |editor: &mut Editor, target: RenameTarget, text: &str| {
+            editor.rename = Some(Rename {
+                target,
+                text: text.to_owned(),
+                fresh: false,
+            });
+            editor.finish_rename(true);
+        };
+        rename(&mut editor, RenameTarget::Table(index), "prices");
+        rename(
+            &mut editor,
+            RenameTarget::File("assets/notes.txt".into()),
+            "todo",
+        );
+        assert!(root.join("assets/todo.txt").exists());
+        let names = |editor: &Editor| -> Vec<String> {
+            editor
+                .project
+                .tables
+                .iter()
+                .map(|doc| doc.name.clone())
+                .collect()
+        };
+        assert!(names(&editor).contains(&"prices".to_owned()));
+        editor.undo();
+        assert!(file.exists() && !root.join("assets/todo.txt").exists());
+        editor.undo();
+        assert!(names(&editor).contains(&"loot".to_owned()));
+        assert!(!names(&editor).contains(&"prices".to_owned()));
+        editor.redo();
+        editor.redo();
+        assert!(names(&editor).contains(&"prices".to_owned()));
+        assert!(root.join("assets/todo.txt").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_renamed_bus_takes_its_cues_back_along() {
+        let root = std::env::temp_dir().join(format!("mge_editor_bus_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        let bus = editor.project.add_bus();
+        let name = editor.project.world.audio.buses[bus].name.clone();
+        let cue = editor.project.add_cue("step", Vec::new()).unwrap();
+        editor.project.cues[cue].def.bus = mge_format::AudioBus::Named(name.clone());
+        let mark = crate::history::next_stamp();
+        let before = editor.project.world.clone();
+        editor.project.rename_bus(bus, "steps").unwrap();
+        editor.record_world_since(before, mark);
+        let named = |editor: &Editor| editor.project.cues[cue].def.bus.clone();
+        assert_eq!(named(&editor), mge_format::AudioBus::Named("steps".into()));
+        assert_eq!(editor.timeline().0.len(), 1);
+        editor.undo();
+        assert_eq!(editor.project.world.audio.buses[bus].name, name);
+        assert_eq!(named(&editor), mge_format::AudioBus::Named(name));
+        editor.redo();
+        assert_eq!(named(&editor), mge_format::AudioBus::Named("steps".into()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn world_settings_are_steps_of_undo() {
         let root = std::env::temp_dir().join(format!("mge_editor_world_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -3482,9 +3965,13 @@ mod tests {
         assert!(!root.join(old.as_str()).exists());
         assert!(root.join(new.as_str()).exists());
         assert_eq!(material_of(&editor), Some(new.clone()));
-        // steps recorded before the rename follow it too
+        // the rename is a step, steps recorded before it follow it
+        editor.undo();
+        assert!(root.join(old.as_str()).exists());
+        assert_eq!(material_of(&editor), Some(old.clone()));
         editor.undo();
         assert!(editor.entity(EntityId(40)).is_none());
+        editor.redo();
         editor.redo();
         assert_eq!(material_of(&editor), Some(new.clone()));
 

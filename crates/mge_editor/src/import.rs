@@ -284,6 +284,42 @@ pub struct Conversion {
     clips: usize,
     materials: usize,
     failed: Vec<String>,
+    /// What the project had before, the import becomes a step of undo.
+    present: Option<Present>,
+}
+
+/// The files and materials of a project before an import.
+struct Present {
+    files: std::collections::HashSet<String>,
+    materials: Vec<AssetRef>,
+}
+
+impl Present {
+    fn of(project: &crate::project::Project) -> Self {
+        Self {
+            files: asset_files(&project.root).into_iter().collect(),
+            materials: project.materials.iter().map(|m| m.path.clone()).collect(),
+        }
+    }
+
+    /// What came in since, materials first: they name the pictures.
+    fn new_in(&self, project: &crate::project::Project) -> Vec<String> {
+        let materials = (project.materials.iter())
+            .filter(|m| !self.materials.contains(&m.path))
+            .map(|m| m.path.0.clone());
+        let files =
+            (asset_files(&project.root).into_iter()).filter(|file| !self.files.contains(file));
+        materials.chain(files).collect()
+    }
+}
+
+/// The files below the assets folder of `root`, relative to it.
+fn asset_files(root: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    crate::project::collect_files(root, &root.join("assets"), &mut files);
+    (files.into_iter())
+        .map(|file| file.to_string_lossy().replace('\\', "/"))
+        .collect()
 }
 
 impl Conversion {
@@ -327,6 +363,7 @@ impl Conversion {
             clips: 0,
             materials: 0,
             failed: Vec::new(),
+            present: None,
         }
     }
 
@@ -544,7 +581,14 @@ pub fn follow_conversion(editor: &mut Editor) {
         editor.project.request_scan();
     }
     if let Some(report) = report {
-        editor.conversion = None;
+        let present = editor
+            .conversion
+            .take()
+            .and_then(|conversion| conversion.present);
+        let came = present.map(|present| present.new_in(&editor.project));
+        if let Some(paths) = came.filter(|paths| !paths.is_empty()) {
+            editor.record_import(paths);
+        }
         editor.status = report;
     }
 }
@@ -648,6 +692,10 @@ pub fn run(editor: &mut Editor, plan: &Plan) {
         return;
     }
 
+    let present = editor
+        .conversion
+        .is_none()
+        .then(|| Present::of(&editor.project));
     // a reimport reads the files again from where they came from
     for (source, target, _) in files.iter().chain(&models) {
         if reimported(target) {
@@ -655,6 +703,9 @@ pub fn run(editor: &mut Editor, plan: &Plan) {
         }
     }
     let conversion = editor.conversion.get_or_insert_with(Conversion::start);
+    if present.is_some() {
+        conversion.present = present;
+    }
     let count = files.len() + models.len();
     for (source, target, work) in files {
         conversion.add(&root, source, target, work);

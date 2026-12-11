@@ -253,18 +253,12 @@ pub fn tables(ui: &mut egui::Ui, editor: &mut Editor) {
 
     match wish {
         Some(Wish::Rename(index, name)) if name != names[index] => {
-            let open = editor.data.table.as_deref() == Some(&names[index]);
-            match editor.project.rename_table(index, &name) {
-                Ok(()) => {
-                    if open {
-                        editor.data.table = Some(name.clone());
-                    }
-                    editor.status = format!("renamed {} to {name}", names[index]);
-                }
-                Err(error) => {
-                    editor.status = format!("could not rename {}: {error}", names[index]);
-                }
-            }
+            editor.rename = Some(crate::state::Rename {
+                target: crate::state::RenameTarget::Table(index),
+                text: name,
+                fresh: false,
+            });
+            editor.finish_rename(true);
         }
         Some(Wish::Duplicate(index)) => {
             let name = editor

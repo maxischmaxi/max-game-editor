@@ -472,7 +472,6 @@ fn rename(ctx: &mut Ctx, args: Value) -> OpResult {
     }
     let project = &mut editor.project;
     let at = |names: Vec<&String>| names.iter().position(|known| *known == name);
-    let renamed = failed("rename it");
     let target = match kind {
         "map" => at(project.maps.iter().map(|doc| &doc.name).collect()).map(RenameTarget::Map),
         "prefab" => {
@@ -495,22 +494,8 @@ fn rename(ctx: &mut Ctx, args: Value) -> OpResult {
             .iter()
             .any(|file| file == name)
             .then(|| RenameTarget::File(name.to_owned())),
-        "table" => {
-            let index = project.table(name).ok_or_else(|| missing(kind, name))?;
-            project.rename_table(index, to).map_err(&renamed)?;
-            if editor.data.table.as_deref() == Some(name) {
-                editor.data.table = Some(to.to_owned());
-            }
-            return Ok(said_renamed(kind, name, to));
-        }
-        "text" => {
-            let index = project.text(name).ok_or_else(|| missing(kind, name))?;
-            project.rename_text(index, to).map_err(&renamed)?;
-            if editor.data.text.as_deref() == Some(name) {
-                editor.data.text = Some(to.to_owned());
-            }
-            return Ok(said_renamed(kind, name, to));
-        }
+        "table" => project.table(name).map(RenameTarget::Table),
+        "text" => project.text(name).map(RenameTarget::Text),
         "world" => {
             return Err(OpError::invalid(
                 "the world is renamed with doc_update, its name is a setting",

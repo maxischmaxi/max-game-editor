@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use bevy::math::IVec2;
 use mge_format::{
-    AssetRef, ColliderShape, ComponentDef, EntityDef, EntityId, MapDef, MapSettings, MaterialDef,
-    References, SkyDef, TerrainDef, WorldDef,
+    AssetRef, ColliderShape, ComponentDef, CueDef, EntityDef, EntityId, MapDef, MapSettings,
+    MaterialDef, References, SkyDef, TerrainDef, WorldDef,
 };
 use mge_runtime::terrain::{TerrainField, TerrainPatch};
 
@@ -412,9 +412,15 @@ fn replace(map: &mut MapDef, entity: &EntityDef) {
 }
 
 /// Number that orders the steps of all histories.
+static NEXT_STAMP: AtomicU64 = AtomicU64::new(1);
+
 fn stamp() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
+    NEXT_STAMP.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The stamp the next step gets.
+pub fn next_stamp() -> u64 {
+    NEXT_STAMP.load(Ordering::Relaxed)
 }
 
 #[derive(Debug, Default)]
@@ -619,10 +625,24 @@ pub enum ProjectEdit {
         before: Option<String>,
         after: Option<String>,
     },
+    /// Files and materials an import brought in, undo puts them into the trash.
+    Imported {
+        paths: Vec<String>,
+        /// What undo took away, for redo.
+        taken: Option<Box<crate::project::Taken>>,
+    },
+    /// A document or file got a new name: `from` and `to` are names, paths for a file.
+    Renamed {
+        kind: Named,
+        from: String,
+        to: String,
+    },
     /// Settings of the world: name, layers, languages, fonts, audio buses and the like.
     World {
         before: Box<WorldDef>,
         after: Box<WorldDef>,
+        /// Cues the change moved to other buses, by path, before and after.
+        cues: Vec<(AssetRef, CueDef, CueDef)>,
     },
     /// Files and documents that went into the trash.
     Deleted {
@@ -630,6 +650,21 @@ pub enum ProjectEdit {
         again: Again,
         taken: Box<crate::project::Taken>,
     },
+}
+
+/// The kinds of things a rename step names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Named {
+    Map,
+    Material,
+    Prefab,
+    Interface,
+    Cue,
+    Effect,
+    Sheet,
+    Table,
+    Text,
+    File,
 }
 
 /// What redo deletes once more.
@@ -655,7 +690,116 @@ impl ProjectEdit {
             ProjectEdit::DefaultMap { after: None, .. } => "Clear the start map".to_owned(),
             ProjectEdit::Deleted { label, .. } => label.clone(),
             ProjectEdit::World { .. } => "Change world settings".to_owned(),
+            ProjectEdit::Imported { paths, .. } if paths.len() == 1 => {
+                let name = paths[0].rsplit('/').next().unwrap_or(&paths[0]);
+                format!("Import {name}")
+            }
+            ProjectEdit::Imported { paths, .. } => format!("Import {} files", paths.len()),
+            ProjectEdit::Renamed { from, to, .. } => {
+                let short = |name: &str| name.rsplit('/').next().unwrap_or(name).to_owned();
+                format!("Rename {} to {}", short(from), short(to))
+            }
         }
+    }
+}
+
+/// Steps of undo of a document that is kept whole before each change.
+#[derive(Debug)]
+pub struct Snapshots<T> {
+    undo: Vec<T>,
+    redo: Vec<T>,
+    undo_stamps: Vec<u64>,
+    redo_stamps: Vec<u64>,
+    edited: Option<Instant>,
+    limit: usize,
+}
+
+impl<T: Clone> Snapshots<T> {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            undo: Vec::new(),
+            redo: Vec::new(),
+            undo_stamps: Vec::new(),
+            redo_stamps: Vec::new(),
+            edited: None,
+            limit,
+        }
+    }
+
+    /// Remembers `now` before a change. Changes in quick succession form
+    /// one step when `coalesce` is set.
+    pub fn checkpoint(&mut self, now: &T, coalesce: bool) {
+        let time = Instant::now();
+        let joins = coalesce
+            && (self.edited).is_some_and(|edited| time.duration_since(edited) < COALESCE_WINDOW);
+        self.edited = Some(time);
+        if joins && !self.undo.is_empty() {
+            return;
+        }
+        self.undo.push(now.clone());
+        self.undo_stamps.push(stamp());
+        if self.undo.len() > self.limit {
+            self.undo.remove(0);
+            self.undo_stamps.remove(0);
+        }
+        self.redo.clear();
+        self.redo_stamps.clear();
+    }
+
+    /// Takes the newest step back into `def`, false when there is none.
+    pub fn undo(&mut self, def: &mut T) -> bool {
+        let Some(before) = self.undo.pop() else {
+            return false;
+        };
+        self.redo.push(std::mem::replace(def, before));
+        self.redo_stamps.extend(self.undo_stamps.pop());
+        self.edited = None;
+        true
+    }
+
+    /// Brings the next step back into `def`, false when there is none.
+    pub fn redo(&mut self, def: &mut T) -> bool {
+        let Some(after) = self.redo.pop() else {
+            return false;
+        };
+        self.undo.push(std::mem::replace(def, after));
+        self.undo_stamps.extend(self.redo_stamps.pop());
+        self.edited = None;
+        true
+    }
+
+    /// How many steps can be taken back and brought back.
+    pub fn depth(&self) -> (usize, usize) {
+        (self.undo.len(), self.redo.len())
+    }
+
+    /// Takes back the steps from `mark` on for good. Answers whether there were any.
+    pub fn drop_after(&mut self, mark: u64, def: &mut T) -> bool {
+        let mut dropped = false;
+        while self.undo_stamps.last().is_some_and(|stamp| *stamp >= mark) {
+            dropped |= self.undo(def);
+        }
+        if dropped {
+            self.redo.clear();
+            self.redo_stamps.clear();
+        }
+        dropped
+    }
+}
+
+impl<T> Snapshots<T> {
+    /// Forgets the steps from `mark` on and leaves the document as it is.
+    /// Answers the state before the first of them.
+    pub fn forget_after(&mut self, mark: u64) -> Option<T> {
+        let from = self.undo_stamps.iter().position(|stamp| *stamp >= mark)?;
+        self.undo_stamps.truncate(from);
+        self.undo.drain(from..).next()
+    }
+
+    /// The stamps of the steps that can be taken back, oldest first, and of
+    /// those that can be brought back, the next one last.
+    pub fn stamps(&self) -> (&[u64], &[u64]) {
+        (&self.undo_stamps, &self.redo_stamps)
     }
 }
 
@@ -758,6 +902,11 @@ impl ProjectHistory {
         self.last_push = None;
         self.redo.push(step.clone());
         Some(step.1)
+    }
+
+    /// The step that redo brings back next, undo of an import keeps what it took.
+    pub fn next_mut(&mut self) -> Option<&mut ProjectEdit> {
+        self.redo.last_mut().map(|(_, edit)| edit)
     }
 
     /// The step that was done last, redo of a delete renews what it took.
