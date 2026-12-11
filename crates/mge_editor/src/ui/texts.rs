@@ -550,6 +550,11 @@ pub fn grid(ui: &mut egui::Ui, editor: &mut Editor) {
 }
 
 fn apply(editor: &mut Editor, index: usize, acts: Vec<Act>) {
+    if acts.is_empty() {
+        return;
+    }
+    // languages and fonts are settings of the world
+    let world = editor.project.world.clone();
     for act in acts {
         let Editor { project, data, .. } = editor;
         let state = &mut data.texts;
@@ -689,6 +694,7 @@ fn apply(editor: &mut Editor, index: usize, acts: Vec<Act>) {
             Act::Check => state.report = Some(edit::check_texts(project)),
         }
     }
+    editor.record_world(world);
 }
 
 /// Takes the CSV that waits into the open texts.

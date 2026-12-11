@@ -28,6 +28,9 @@ use crate::save::{self, Key, Saved, Unit};
 use crate::scan::{self, FileMeta, Scan};
 use crate::undo_tree::UndoTree;
 
+mod trash;
+pub use trash::Taken;
+
 const MODEL_EXTENSIONS: [&str; 2] = ["glb", "gltf"];
 const IMAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "webp", "ktx2", "hdr", "exr"];
 const SHADER_EXTENSIONS: [&str; 2] = ["wesl", "wgsl"];
@@ -277,6 +280,11 @@ impl TableDoc {
         !self.redo.is_empty()
     }
 
+    /// How many steps can be taken back and brought back.
+    pub fn depth(&self) -> (usize, usize) {
+        (self.undo.len(), self.redo.len())
+    }
+
     pub fn undo(&mut self) {
         if let Some(before) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.def, before));
@@ -352,6 +360,11 @@ impl CueDoc {
 
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
+    }
+
+    /// How many steps can be taken back and brought back.
+    pub fn depth(&self) -> (usize, usize) {
+        (self.undo.len(), self.redo.len())
     }
 
     pub fn undo(&mut self) {
@@ -431,6 +444,11 @@ impl EffectDoc {
         !self.redo.is_empty()
     }
 
+    /// How many steps can be taken back and brought back.
+    pub fn depth(&self) -> (usize, usize) {
+        (self.undo.len(), self.redo.len())
+    }
+
     pub fn undo(&mut self) {
         if let Some(before) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.def, before));
@@ -506,6 +524,11 @@ impl SheetDoc {
 
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
+    }
+
+    /// How many steps can be taken back and brought back.
+    pub fn depth(&self) -> (usize, usize) {
+        (self.undo.len(), self.redo.len())
     }
 
     pub fn undo(&mut self) {
@@ -585,6 +608,11 @@ impl TextDoc {
         !self.redo.is_empty()
     }
 
+    /// How many steps can be taken back and brought back.
+    pub fn depth(&self) -> (usize, usize) {
+        (self.undo.len(), self.redo.len())
+    }
+
     pub fn undo(&mut self) {
         if let Some(before) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.def, before));
@@ -659,6 +687,11 @@ impl UiDoc {
 
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
+    }
+
+    /// How many steps can be taken back and brought back.
+    pub fn depth(&self) -> (usize, usize) {
+        (self.undo.len(), self.redo.len())
     }
 
     pub fn undo(&mut self) {
@@ -1398,6 +1431,8 @@ pub struct Project {
     pub outside: Vec<(save::Kind, String)>,
     /// How the files of the documents looked when the editor last read or wrote them.
     seen: HashMap<String, FileStamp>,
+    /// Where deleted files go while a delete that can be undone runs.
+    trash: Option<PathBuf>,
 }
 
 impl Project {
@@ -1441,48 +1476,21 @@ impl Project {
             let label = format!("Reading {}", map.name);
             let start = index as f32 * share;
             report(start, &label);
-            let def = MapDef::decode(&fs::read(root.join(map.path.as_str()))?)?;
-            let mut doc = MapDoc::new(map.name.clone(), map.path.clone(), def, false);
-            if let Some(terrain) = &doc.def.terrain {
-                doc.field = TerrainField::new(terrain);
-                let total = terrain.tiles.len().max(1) as f32;
-                for (at, tile) in terrain.tiles.iter().enumerate() {
-                    if at % TILE_BLOCK == 0 {
-                        report(start + share * at as f32 / total, &label);
-                    }
-                    let data = TerrainTile::decode(&fs::read(root.join(tile.path.as_str()))?)?;
-                    if data.fits(terrain.cells.max(1)) {
-                        doc.field.load(tile.coord, data);
-                    }
+            let doc = read_map(&root, map, &mut |at, total| {
+                if at % TILE_BLOCK == 0 {
+                    report(start + share * at as f32 / total.max(1) as f32, &label);
                 }
-                doc.settle_terrain(&[]);
-            }
+            })?;
             maps.push(doc);
         }
         report(0.9, "Reading prefabs and materials");
         let mut prefabs = Vec::new();
         for prefab in &world.prefabs {
-            let def = PrefabDef::decode(&fs::read(root.join(prefab.path.as_str()))?)?;
-            let def = MapDef {
-                entities: def.entities,
-                ..Default::default()
-            };
-            prefabs.push(MapDoc::new(
-                prefab.name.clone(),
-                prefab.path.clone(),
-                def,
-                false,
-            ));
+            prefabs.push(read_prefab(&root, prefab)?);
         }
         let mut materials = Vec::new();
         for material in &world.materials {
-            let def = MaterialDef::decode(&fs::read(root.join(material.path.as_str()))?)?;
-            materials.push(MaterialDoc {
-                name: material.name.clone(),
-                path: material.path.clone(),
-                def,
-                edited: None,
-            });
+            materials.push(read_material(&root, material)?);
         }
         let mut tables = Vec::new();
         for table in &world.documents {
@@ -1565,6 +1573,7 @@ impl Project {
             world_dirty: false,
             outside: Vec::new(),
             seen: HashMap::new(),
+            trash: None,
         };
         if project.maps.is_empty() {
             project.add_map(MapKind::D3);
@@ -1574,6 +1583,7 @@ impl Project {
         project.scan_assets();
         // how the files look now, later changes come from something else
         project.check_disk();
+        trash::clear_trash(&project.root);
         Ok(project)
     }
 
@@ -1633,6 +1643,7 @@ impl Project {
             world_dirty: true,
             outside: Vec::new(),
             seen: HashMap::new(),
+            trash: None,
         };
         project.add_map(MapKind::D3);
         project.save()?;
@@ -1732,14 +1743,14 @@ impl Project {
         }
         let file = self.root.join(map.path.as_str());
         if file.exists() {
-            fs::remove_file(file)?;
+            self.discard(&file)?;
         }
         for coord in map.field.coords().into_iter().chain(map.dirty_tiles) {
             let tile = self
                 .root
                 .join(TerrainDef::tile_path(&map.name, coord).as_str());
             if tile.exists() {
-                fs::remove_file(tile)?;
+                self.discard(&tile)?;
             }
         }
         write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
@@ -2541,7 +2552,7 @@ impl Project {
                 return Err(format!("it is still used by {other}").into());
             }
         }
-        fs::remove_file(self.root.join(file))?;
+        self.discard(&self.root.join(file))?;
         // what is open of it must not come back with the next save
         for doc in &mut self.clips {
             if doc.path.as_str() == file {
@@ -2861,7 +2872,7 @@ impl Project {
         self.world_dirty = true;
         let file = self.root.join(path.as_str());
         if file.exists() {
-            fs::remove_file(file)?;
+            self.discard(&file)?;
         }
         write(&self.root.join(&self.world_file), &self.world.to_ron()?)?;
         self.world_dirty = false;
@@ -4094,6 +4105,47 @@ fn written_here(path: &Path, stamp: FileStamp) -> bool {
         .as_ref()
         .and_then(|written| written.get(path))
         .is_some_and(|ours| *ours == stamp)
+}
+
+/// Reads a map with its terrain, `tick` hears of each tile and how many there are.
+fn read_map(root: &Path, entry: &NamedRef, tick: &mut dyn FnMut(usize, usize)) -> Result<MapDoc> {
+    let def = MapDef::decode(&fs::read(root.join(entry.path.as_str()))?)?;
+    let mut doc = MapDoc::new(entry.name.clone(), entry.path.clone(), def, false);
+    if let Some(terrain) = &doc.def.terrain {
+        doc.field = TerrainField::new(terrain);
+        for (at, tile) in terrain.tiles.iter().enumerate() {
+            tick(at, terrain.tiles.len());
+            let data = TerrainTile::decode(&fs::read(root.join(tile.path.as_str()))?)?;
+            if data.fits(terrain.cells.max(1)) {
+                doc.field.load(tile.coord, data);
+            }
+        }
+        doc.settle_terrain(&[]);
+    }
+    Ok(doc)
+}
+
+fn read_prefab(root: &Path, entry: &NamedRef) -> Result<MapDoc> {
+    let def = PrefabDef::decode(&fs::read(root.join(entry.path.as_str()))?)?;
+    let def = MapDef {
+        entities: def.entities,
+        ..Default::default()
+    };
+    Ok(MapDoc::new(
+        entry.name.clone(),
+        entry.path.clone(),
+        def,
+        false,
+    ))
+}
+
+fn read_material(root: &Path, entry: &NamedRef) -> Result<MaterialDoc> {
+    Ok(MaterialDoc {
+        name: entry.name.clone(),
+        path: entry.path.clone(),
+        def: MaterialDef::decode(&fs::read(root.join(entry.path.as_str()))?)?,
+        edited: None,
+    })
 }
 
 /// Takes away the siblings that writes left behind when the editor ended in the middle.

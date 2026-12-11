@@ -391,7 +391,14 @@ mod tests {
             .unwrap();
         assert_eq!(table.def.rows.len(), 2);
 
-        run(&mut editor, "undo", json!({"doc": "table:items"})).ok();
+        let rows = |editor: &crate::Editor| {
+            let table = editor.project.tables.iter().find(|t| t.name == "items");
+            table.unwrap().def.rows.len()
+        };
+        run(&mut editor, "undo", json!({"doc": "table:items"})).unwrap();
+        assert_ne!(rows(&editor), 2);
+        run(&mut editor, "redo", json!({"doc": "table:items"})).unwrap();
+        assert_eq!(rows(&editor), 2);
         let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -224,8 +224,9 @@ fn window(
         }
     });
     if compress != editor.project.world.compress_textures {
+        let before = editor.project.world.clone();
         editor.project.world.compress_textures = compress;
-        editor.project.world_dirty = true;
+        editor.record_world(before);
     }
     match action {
         Some(Action::Build) => start(&mut editor, view, &mut output, &draft),

@@ -3,6 +3,8 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::state::Editor;
+
 use super::{
     Ctx, OpError, OpResult, OpSpec, Outcome, Reply, doc_property, done, object, open_for_edit,
     parse, start,
@@ -18,8 +20,10 @@ pub const OPS: &[OpSpec] = &[
         verb: "undo",
         title: "Undo",
         description: "Takes back the newest steps of a map or prefab, or of the project \
-                      (added, renamed and deleted documents), whichever is newer. Steps of \
-                      the user count like those of an agent.",
+                      (added, renamed and deleted documents and files), whichever is newer. \
+                      Tables, interfaces, cues, effects, sheets and texts have steps of their \
+                      own, named as \"table:<name>\" and so on. Steps of the user count like \
+                      those of an agent.",
         input_schema: steps_schema,
         live_only: false,
         read_only: false,
@@ -142,10 +146,71 @@ struct Steps {
     count: Option<usize>,
 }
 
+/// Kinds of documents with a history of their own, beside maps and prefabs.
+const OWN: [&str; 6] = ["table", "interface", "cue", "effect", "sheet", "text"];
+
+/// The kind and name of a document with a history of its own.
+fn own(doc: Option<&str>) -> Option<(&str, &str)> {
+    let (kind, name) = doc?.split_once(':')?;
+    OWN.contains(&kind).then_some((kind, name))
+}
+
+/// One step of undo or redo of such a document, `None` when there was none.
+/// Answers the steps left to take back and to bring back.
+fn own_step(
+    editor: &mut Editor,
+    kind: &str,
+    name: &str,
+    step: Option<bool>,
+) -> Result<(bool, (usize, usize)), OpError> {
+    macro_rules! step {
+        ($docs:ident) => {{
+            let doc = (editor.project.$docs.iter_mut())
+                .find(|doc| doc.name == name)
+                .ok_or_else(|| OpError::not_found(format!("the project has no {kind}:{name}")))?;
+            let stepped = match step {
+                Some(true) if doc.can_undo() => {
+                    doc.undo();
+                    true
+                }
+                Some(false) if doc.can_redo() => {
+                    doc.redo();
+                    true
+                }
+                _ => false,
+            };
+            (stepped, doc.depth())
+        }};
+    }
+    Ok(match kind {
+        "table" => step!(tables),
+        "interface" => step!(interfaces),
+        "cue" => step!(cues),
+        "effect" => step!(effects),
+        "sheet" => step!(sheets),
+        _ => step!(texts),
+    })
+}
+
 fn steps(ctx: &mut Ctx, args: Value, back: bool) -> OpResult {
     let args: Steps = parse(args)?;
     if ctx.batch {
         return Err(OpError::invalid("undo and redo do not run in a batch"));
+    }
+    if let Some((kind, name)) = own(args.doc.as_deref()) {
+        let asked = args.count.unwrap_or(1).min(MOST_STEPS);
+        let mut done = 0;
+        while done < asked && own_step(ctx.editor, kind, name, Some(back))?.0 {
+            done += 1;
+        }
+        let doc = format!("{kind}:{name}");
+        let text = match (done, back) {
+            (0, true) => format!("there is nothing to undo in {doc}"),
+            (0, false) => format!("there is nothing to redo in {doc}"),
+            (done, true) => format!("took back {done} steps in {doc}"),
+            (done, false) => format!("brought back {done} steps in {doc}"),
+        };
+        return Ok(Reply::said(text, json!({"doc": doc, "steps": done})));
     }
     let doc = open_for_edit(ctx.editor, args.doc.as_deref())?;
     let asked = args.count.unwrap_or(1).min(MOST_STEPS);
@@ -187,6 +252,14 @@ fn steps_json(steps: &[crate::history::Step]) -> Value {
 
 fn history(ctx: &mut Ctx, args: Value) -> OpResult {
     let args: HistoryArgs = parse(args)?;
+    if let Some((kind, name)) = own(args.doc.as_deref()) {
+        let (_, (done, undone)) = own_step(ctx.editor, kind, name, None)?;
+        let doc = format!("{kind}:{name}");
+        return Ok(Reply::said(
+            format!("{done} steps done, {undone} undone in {doc}, undo and redo go one by one"),
+            json!({"doc": doc, "done": done, "undone": undone}),
+        ));
+    }
     let doc = open_for_edit(ctx.editor, args.doc.as_deref())?;
     let (done, undone) = ctx.editor.timeline();
     let mut text = format!(

@@ -109,7 +109,7 @@ fn confirm(mut canvases: Query<(&mut Canvas, &mut EguiContext)>, mut editor: Res
     };
     windows::show(Kind::Confirm, &mut canvases, 16, |ui| {
         let title = format!("Delete {name}?");
-        let detail = format!("{detail} This cannot be undone.");
+        let detail = format!("{detail} Undo brings it back.");
         question(ui, &title, &detail, |ui| {
             if theme::danger_button(ui, theme::icon::TRASH, "Delete").clicked() {
                 editor.confirm = None;

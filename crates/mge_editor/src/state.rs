@@ -7,7 +7,7 @@ use bevy_egui::egui;
 use mge_format::{
     AssetRef, BodyLight, CameraDef, ColliderDef, ComponentDef, DepthOfFieldDef, EntityDef,
     EntityId, MapKind, MapSettings, MaterialDef, PrefabInstanceDef, SkyBodyKind, SkyDef,
-    TerrainDef, TileInk, TilemapLayerDef, next_entity_id,
+    TerrainDef, TileInk, TilemapLayerDef, WorldDef, next_entity_id,
 };
 use mge_runtime::terrain::{TerrainField, brush};
 use mge_runtime::with_overrides;
@@ -15,7 +15,7 @@ use mge_runtime::with_overrides;
 use crate::{
     anim::AnimState,
     collider::ColliderState,
-    history::{Edit, ProjectEdit, ProjectHistory},
+    history::{Again, Edit, ProjectEdit, ProjectHistory},
     import_plan::Plan,
     lod::LodState,
     project::{Disk, MapDoc, Project},
@@ -301,7 +301,7 @@ pub struct Rename {
     pub fresh: bool,
 }
 
-/// Something that is deleted from disk and cannot be undone.
+/// Something that is deleted, its files go into the trash of the project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Doomed {
     Material(usize),
@@ -354,12 +354,51 @@ impl Editor {
         }
     }
 
-    /// Deletes what was confirmed, including its file.
+    /// Deletes what was confirmed, its files go into the trash as a step of undo.
     pub fn delete_doomed(&mut self, doomed: Doomed) {
         let Some(name) = self.doomed_name(&doomed) else {
             return;
         };
-        let result = match &doomed {
+        let paths = self.doomed_paths(&doomed);
+        let slot = self.project.trash_slot();
+        let before = self.project.begin_trash(slot);
+        let result = self.delete_now(&doomed);
+        if let Some(taken) = self.project.end_trash(before) {
+            self.record_project(ProjectEdit::Deleted {
+                label: format!("Delete {name}"),
+                again: Again::Paths(paths),
+                taken: Box::new(taken),
+            });
+        }
+        self.sync = Sync::Rebuild;
+        self.status = match result {
+            Ok(()) => format!("deleted {name}"),
+            Err(error) => format!("could not delete {name}: {error}"),
+        };
+    }
+
+    /// The paths of what `doomed` names.
+    fn doomed_paths(&self, doomed: &Doomed) -> Vec<String> {
+        let project = &self.project;
+        let path = match doomed {
+            Doomed::Material(index) => project.materials.get(*index).map(|doc| &doc.path),
+            Doomed::Prefab(index) => project.prefabs.get(*index).map(|doc| &doc.path),
+            Doomed::Table(index) => project.tables.get(*index).map(|doc| &doc.path),
+            Doomed::Interface(index) => project.interfaces.get(*index).map(|doc| &doc.path),
+            Doomed::Cue(index) => project.cues.get(*index).map(|doc| &doc.path),
+            Doomed::Effect(index) => project.effects.get(*index).map(|doc| &doc.path),
+            Doomed::Sheet(index) => project.sheets.get(*index).map(|doc| &doc.path),
+            Doomed::Text(index) => project.texts.get(*index).map(|doc| &doc.path),
+            Doomed::File(file) => return vec![file.clone()],
+            Doomed::Paths(paths) => return paths.clone(),
+        };
+        path.map(|path| vec![path.as_str().to_owned()])
+            .unwrap_or_default()
+    }
+
+    /// Removes what `doomed` names, without a step of undo.
+    fn delete_now(&mut self, doomed: &Doomed) -> crate::project::Result<()> {
+        match doomed {
             Doomed::Paths(paths) => {
                 let mut failed = Vec::new();
                 for path in paths {
@@ -378,12 +417,7 @@ impl Editor {
                 }
             }
             one => self.remove(one),
-        };
-        self.sync = Sync::Rebuild;
-        self.status = match result {
-            Ok(()) => format!("deleted {name}"),
-            Err(error) => format!("could not delete {name}: {error}"),
-        };
+        }
     }
 
     /// What lives at `path`: a material, a prefab or a plain file.
@@ -410,6 +444,12 @@ impl Editor {
         }
         if let Some(index) = (project.sheets.iter()).position(|doc| doc.path.as_str() == path) {
             return Some(Doomed::Sheet(index));
+        }
+        if let Some(index) = (project.tables.iter()).position(|doc| doc.path.as_str() == path) {
+            return Some(Doomed::Table(index));
+        }
+        if let Some(index) = (project.texts.iter()).position(|doc| doc.path.as_str() == path) {
+            return Some(Doomed::Text(index));
         }
         project
             .assets
@@ -1023,20 +1063,37 @@ impl Editor {
     /// Deletes the open map and shows the one before it.
     pub fn delete_map(&mut self) {
         let name = self.project.maps[self.active_map].name.clone();
-        let before = self.project.maps.len();
-        let result = self.project.remove_map(self.active_map);
-        // a file that could not be removed still took the map out
-        if self.project.maps.len() < before {
-            self.active_map = self.active_map.saturating_sub(1);
-            // the places of the maps behind it moved
-            self.shown_maps.clear();
-            self.selection = None;
-            self.sync = Sync::Rebuild;
+        let slot = self.project.trash_slot();
+        let before = self.project.begin_trash(slot);
+        let result = self.remove_map_at(self.active_map);
+        if let Some(taken) = self.project.end_trash(before) {
+            self.record_project(ProjectEdit::Deleted {
+                label: format!("Delete map {name}"),
+                again: Again::Map(name.clone()),
+                taken: Box::new(taken),
+            });
         }
         self.status = match result {
             Ok(()) => format!("deleted map {name}"),
             Err(error) => format!("could not delete the map: {error}"),
         };
+    }
+
+    fn remove_map_at(&mut self, index: usize) -> crate::project::Result<()> {
+        let open = self.project.maps[self.active_map].name.clone();
+        let before = self.project.maps.len();
+        let result = self.project.remove_map(index);
+        // a file that could not be removed still took the map out
+        if self.project.maps.len() < before {
+            self.active_map = (self.project.maps.iter())
+                .position(|map| map.name == open)
+                .unwrap_or(index.saturating_sub(1));
+            // the places of the maps behind it moved
+            self.shown_maps.clear();
+            self.selection = None;
+            self.sync = Sync::Rebuild;
+        }
+        result
     }
 
     /// Edits a prefab instead of the map.
@@ -1822,6 +1879,20 @@ impl Editor {
         }
     }
 
+    /// Makes what changed of the settings of the world since `before` a step of undo.
+    /// The lists of documents follow their own steps.
+    pub fn record_world(&mut self, before: WorldDef) {
+        let after = settings_of(&self.project.world, &before);
+        if after != before {
+            self.project.world_dirty = true;
+            let edit = ProjectEdit::World {
+                before: Box::new(before),
+                after: Box::new(after),
+            };
+            self.record_project(edit);
+        }
+    }
+
     fn record_project(&mut self, edit: ProjectEdit) {
         self.project_history.push(edit);
         self.map_mut().history.clear_redo();
@@ -1853,6 +1924,63 @@ impl Editor {
             ProjectEdit::DefaultMap { before, after } => {
                 self.project.world.default_map = if forward { after } else { before }.clone();
                 self.project.world_dirty = true;
+            }
+            ProjectEdit::World { before, after } => {
+                let side = if forward { after } else { before };
+                self.project.world = settings_of(side, &self.project.world);
+                self.project.world_dirty = true;
+                self.project.touch();
+            }
+            ProjectEdit::Deleted { again, taken, .. } if forward => {
+                let before = self.project.begin_trash(taken.slot.clone());
+                let result = match again {
+                    Again::Paths(paths) => self.delete_now(&Doomed::Paths(paths.clone())),
+                    Again::Map(name) => {
+                        let index = self.project.maps.iter().position(|map| map.name == *name);
+                        index.map_or(Ok(()), |index| self.remove_map_at(index))
+                    }
+                };
+                let renewed = self.project.end_trash(before);
+                if let Some(ProjectEdit::Deleted { taken, .. }) = self.project_history.last_mut()
+                    && let Some(renewed) = renewed
+                {
+                    **taken = renewed;
+                }
+                if let Err(error) = result {
+                    self.status = format!("could not delete again: {error}");
+                }
+                self.sync = Sync::Rebuild;
+            }
+            ProjectEdit::Deleted { taken, label, .. } => {
+                let open_map = self.project.maps[self.active_map].name.clone();
+                let open_prefab = (self.active_prefab)
+                    .and_then(|index| self.project.prefabs.get(index))
+                    .map(|doc| doc.path.clone());
+                let material = (self.selected_material)
+                    .and_then(|index| self.project.materials.get(index))
+                    .map(|doc| doc.path.clone());
+                if let Err(error) = self.project.bring_back(taken) {
+                    self.status = format!("could not take back {label}: {error}");
+                }
+                // documents came back in their places, the open ones keep theirs
+                if let Some(index) = self
+                    .project
+                    .maps
+                    .iter()
+                    .position(|map| map.name == open_map)
+                {
+                    self.active_map = index;
+                }
+                self.active_prefab = open_prefab
+                    .and_then(|path| self.project.prefabs.iter().position(|doc| doc.path == path));
+                self.selected_material = material.and_then(|path| {
+                    self.project
+                        .materials
+                        .iter()
+                        .position(|doc| doc.path == path)
+                });
+                self.shown_maps.clear();
+                self.sync = Sync::Rebuild;
             }
         }
     }
@@ -2666,6 +2794,19 @@ fn point_at_copies(copy: &mut EntityDef, ids: &HashMap<EntityId, EntityId>) {
     });
 }
 
+/// The settings of `from` with the documents and the start map of `lists`.
+fn settings_of(from: &WorldDef, lists: &WorldDef) -> WorldDef {
+    WorldDef {
+        maps: lists.maps.clone(),
+        prefabs: lists.prefabs.clone(),
+        materials: lists.materials.clone(),
+        documents: lists.documents.clone(),
+        default_map: lists.default_map.clone(),
+        imports: lists.imports.clone(),
+        ..from.clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2853,6 +2994,64 @@ mod tests {
         let mut entity = EntityDef::new(EntityId(7), "pillar");
         entity.transform.translation.x = 3.0;
         entity
+    }
+
+    #[test]
+    fn a_deleted_table_and_map_come_back_with_undo() {
+        let root = std::env::temp_dir().join(format!("mge_editor_trash_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        let index = editor.project.add_table("loot").unwrap();
+        let path = editor.project.tables[index].path.clone();
+        editor.project.save().unwrap();
+        editor.delete_doomed(Doomed::Table(index));
+        assert!(!root.join(path.as_str()).exists());
+        editor.undo();
+        assert!(root.join(path.as_str()).exists());
+        assert!(editor.project.tables.iter().any(|doc| doc.path == path));
+        editor.redo();
+        assert!(!root.join(path.as_str()).exists());
+        editor.undo();
+        assert!(root.join(path.as_str()).exists());
+
+        editor.project.add_map(MapKind::D3);
+        editor.project.save().unwrap();
+        let maps = editor.project.maps.len();
+        editor.active_map = maps - 1;
+        let name = editor.project.maps[maps - 1].name.clone();
+        editor.delete_map();
+        assert_eq!(editor.project.maps.len(), maps - 1);
+        editor.undo();
+        assert_eq!(editor.project.maps.len(), maps);
+        assert_eq!(editor.project.maps[maps - 1].name, name);
+        assert!(editor.project.root.join(".mge/trash/.gitignore").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn world_settings_are_steps_of_undo() {
+        let root = std::env::temp_dir().join(format!("mge_editor_world_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut editor = Editor::new(Project::open(&root).unwrap());
+        let before = editor.project.world.clone();
+        editor.project.world.languages.push("fr".into());
+        editor.record_world(before.clone());
+        editor.project.add_map(MapKind::D3);
+        let maps = editor.project.world.maps.clone();
+        editor.undo();
+        assert_eq!(editor.project.world.languages, before.languages);
+        // the lists of documents are not settings
+        assert_eq!(editor.project.world.maps, maps);
+        editor.redo();
+        assert!(
+            editor
+                .project
+                .world
+                .languages
+                .iter()
+                .any(|code| code == "fr")
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

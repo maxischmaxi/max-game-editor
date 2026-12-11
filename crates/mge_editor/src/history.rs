@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use bevy::math::IVec2;
 use mge_format::{
     AssetRef, ColliderShape, ComponentDef, EntityDef, EntityId, MapDef, MapSettings, MaterialDef,
-    References, SkyDef, TerrainDef,
+    References, SkyDef, TerrainDef, WorldDef,
 };
 use mge_runtime::terrain::{TerrainField, TerrainPatch};
 
@@ -19,6 +19,8 @@ fn same_kind(a: &Edit, b: &Edit) -> bool {
 
 /// Memory the terrain snapshots of the undo steps may take, older steps go first.
 const TERRAIN_BUDGET: usize = 256 << 20;
+/// Most steps a document keeps, the oldest go first.
+const MOST_STEPS: usize = 2000;
 
 #[derive(Debug, Clone)]
 pub enum Edit {
@@ -539,6 +541,11 @@ impl History {
                 self.undo_stamps.remove(0);
             }
         }
+        if self.undo.len() > MOST_STEPS {
+            let over = self.undo.len() - MOST_STEPS;
+            self.undo.drain(..over);
+            self.undo_stamps.drain(..over);
+        }
     }
 
     pub fn undo(&mut self, map: &mut MapDef, field: &mut TerrainField) -> Option<&Edit> {
@@ -612,6 +619,26 @@ pub enum ProjectEdit {
         before: Option<String>,
         after: Option<String>,
     },
+    /// Settings of the world: name, layers, languages, fonts, audio buses and the like.
+    World {
+        before: Box<WorldDef>,
+        after: Box<WorldDef>,
+    },
+    /// Files and documents that went into the trash.
+    Deleted {
+        label: String,
+        again: Again,
+        taken: Box<crate::project::Taken>,
+    },
+}
+
+/// What redo deletes once more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Again {
+    /// Files and documents by their path in the project.
+    Paths(Vec<String>),
+    /// A map by its name.
+    Map(String),
 }
 
 impl ProjectEdit {
@@ -626,6 +653,8 @@ impl ProjectEdit {
                 after: Some(map), ..
             } => format!("Start with map {map}"),
             ProjectEdit::DefaultMap { after: None, .. } => "Clear the start map".to_owned(),
+            ProjectEdit::Deleted { label, .. } => label.clone(),
+            ProjectEdit::World { .. } => "Change world settings".to_owned(),
         }
     }
 }
@@ -718,6 +747,9 @@ impl ProjectHistory {
             return;
         }
         self.undo.push((stamp(), edit));
+        if self.undo.len() > MOST_STEPS {
+            self.undo.remove(0);
+        }
     }
 
     /// Moves the newest step to the redo side and returns it.
@@ -726,6 +758,11 @@ impl ProjectHistory {
         self.last_push = None;
         self.redo.push(step.clone());
         Some(step.1)
+    }
+
+    /// The step that was done last, redo of a delete renews what it took.
+    pub fn last_mut(&mut self) -> Option<&mut ProjectEdit> {
+        self.undo.last_mut().map(|(_, edit)| edit)
     }
 
     pub fn redo(&mut self) -> Option<ProjectEdit> {

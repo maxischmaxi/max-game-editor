@@ -274,8 +274,9 @@ fn text_edit(ctx: &mut Ctx, args: Value) -> OpResult {
         .map_err(|error| OpError::failed(format!("the texts could not be written: {error}")))?;
     let mut changed = put(ctx.editor, "text", &args.name, value)?;
     if scratch.languages != ctx.editor.project.world.languages {
+        let before = ctx.editor.project.world.clone();
         ctx.editor.project.world.languages = scratch.languages.clone();
-        ctx.editor.project.world_dirty = true;
+        ctx.editor.record_world(before);
         changed = true;
     }
     let followed = follow(ctx, &scratch.renamed)?;

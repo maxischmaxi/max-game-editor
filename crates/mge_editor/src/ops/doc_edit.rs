@@ -107,7 +107,7 @@ pub const OPS: &[OpSpec] = &[
         group: "doc",
         verb: "delete",
         title: "Delete a document",
-        description: "Deletes a document together with its file. This cannot be undone.",
+        description: "Deletes a document together with its file. The file goes into the trash of the project, undo brings it back.",
         input_schema: || {
             object(
                 json!({
@@ -195,9 +195,9 @@ pub(super) fn put(
             if same(world, &after) {
                 return Ok(false);
             }
-            editor.project.world = after;
-            editor.project.world_dirty = true;
+            let before = std::mem::replace(&mut editor.project.world, after);
             editor.project.touch();
+            editor.record_world(before);
         }
         "material" => {
             let at = editor

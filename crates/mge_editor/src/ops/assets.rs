@@ -170,7 +170,7 @@ pub const OPS: &[OpSpec] = &[
         verb: "delete",
         title: "Delete files",
         description: "Deletes files of the project. A file that is still named by a map, prefab or material stays, \
-                      the answer says which and why. This cannot be undone.",
+                      the answer says which and why. The files go into the trash of the project, undo brings them back.",
         input_schema: || {
             object(
                 json!({"paths": {"type": "array", "items": {"type": "string"}, "description": "Paths inside the project."}}),
