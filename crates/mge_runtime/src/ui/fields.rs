@@ -7,11 +7,11 @@ use bevy::text::{EditableText, TextEdit, TextEditChange, TextReadWriteMode};
 use bevy::ui::InteractionDisabled;
 use bevy::ui_widgets::Activate;
 
-use super::UiAction;
 use super::bind::Rebind;
 use super::spawn::UiNode;
 use super::values::{Found, UiInItem, UiValue, Values};
 use super::widgets::{Paint, StateLook, TextTint};
+use super::{Clicked, UiAction};
 
 /// A text field that follows a text value and sends actions with what was
 /// written.
@@ -72,6 +72,7 @@ pub(crate) fn submit(
         &TextReadWriteMode,
     )>,
     mut actions: MessageWriter<UiAction>,
+    mut clicks: MessageWriter<Clicked>,
 ) {
     let entered = keys.is_some_and(|keys| {
         keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter)
@@ -83,6 +84,7 @@ pub(crate) fn submit(
     let disabled = *mode != TextReadWriteMode::Editable;
     if entered && !disabled && !input.submit.is_empty() && !text.is_composing() {
         actions.write(told(&input.submit, &text.value().to_string(), item));
+        clicks.write(Clicked);
     }
 }
 
@@ -184,6 +186,7 @@ pub(crate) fn open(
     buttons: Query<(&UiTab, Option<&UiInItem>, Has<InteractionDisabled>)>,
     mut tabs: Query<&mut UiTabs>,
     mut actions: MessageWriter<UiAction>,
+    mut clicks: MessageWriter<Clicked>,
 ) {
     let Ok((tab, item, disabled)) = buttons.get(event.entity) else {
         return;
@@ -205,6 +208,7 @@ pub(crate) fn open(
             value: tab.index as f32,
             item: item.map(|item| item.id.clone()).unwrap_or_default(),
         });
+        clicks.write(Clicked);
     }
 }
 

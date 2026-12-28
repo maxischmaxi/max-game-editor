@@ -46,6 +46,12 @@ const MUFFLED_QUIETER: f32 = 0.5;
 /// The slot of the bus sounds go to whose own bus is gone.
 const FALLBACK: usize = 2;
 
+/// A factor as a volume of the backend. Its own linear scale is that of a
+/// slider and squared on the way out, half of it would be a quarter.
+fn factor(level: f32) -> Volume {
+    Volume::Linear(level.max(0.0).sqrt())
+}
+
 /// The sounds of the bus in this slot that have no place.
 #[derive(PoolLabel, PartialEq, Eq, Debug, Hash, Clone)]
 struct Flat(u32);
@@ -559,8 +565,7 @@ impl Desk<'_, '_> {
         fade_in: Option<f32>,
     ) {
         let slot = self.mixer.slot(&take.bus) as u32;
-        let mut player = SamplePlayer::new(take.file)
-            .with_volume(Volume::Linear((take.volume * volume).max(0.0)));
+        let mut player = SamplePlayer::new(take.file).with_volume(factor(take.volume * volume));
         if looping {
             player = player.looping();
         }
@@ -873,6 +878,7 @@ fn fade(
         let from = *fade.from.get_or_insert(level.volume.linear());
         fade.elapsed += time.delta_secs();
         let share = (fade.elapsed / fade.seconds.max(0.001)).min(1.0);
+        // even on the scale of a slider, as a factor it would end abruptly
         level.volume = Volume::Linear(from + (fade.to - from) * share);
         if share < 1.0 {
             continue;
@@ -945,7 +951,7 @@ fn volumes(
         let Ok(mut node) = nodes.get_mut(channel.node) else {
             continue;
         };
-        let volume = Volume::Linear(level);
+        let volume = factor(level);
         if node.volume != volume {
             node.volume = volume;
         }
@@ -953,7 +959,7 @@ fn volumes(
     // the reverb plays into the master, so a send carries what the buses on the way there would do
     let wet = room.weight * room.level.max(0.0);
     for (mut send, slot) in &mut sends {
-        let volume = Volume::Linear(wet * below.get(slot.0).copied().unwrap_or(1.0));
+        let volume = factor(wet * below.get(slot.0).copied().unwrap_or(1.0));
         if send.send_volume != volume {
             send.send_volume = volume;
         }
@@ -1054,7 +1060,7 @@ fn muffle(
         };
         let (cutoff, volume) = muffling(muffled.now);
         node.muffle_cutoff_hz = cutoff;
-        node.volume = Volume::Linear(volume);
+        node.volume = factor(volume);
     }
 }
 
@@ -1097,10 +1103,10 @@ fn anim_sounds(event: On<AnimEvent>, places: Query<&GlobalTransform>, mut audio:
     }
 }
 
-/// Every action of an interface clicks, when the world has a cue `ui_click`.
+/// What is pressed in an interface clicks, when the world has a cue `ui_click`.
 #[cfg(feature = "ui")]
-fn ui_click(mut actions: MessageReader<crate::ui::UiAction>, mut audio: super::Audio) {
-    if actions.read().count() > 0 {
+fn ui_click(mut clicks: MessageReader<crate::ui::Clicked>, mut audio: super::Audio) {
+    if clicks.read().count() > 0 {
         audio.play_optional("ui_click");
     }
 }
@@ -1160,6 +1166,49 @@ mod tests {
         mixer.channels[4].parent = Some(5);
         mixer.channels[5].parent = Some(4);
         let _ = mixer.levels(&settings, 1.0);
+    }
+
+    #[test]
+    fn a_factor_reaches_the_backend_as_it_is() {
+        for level in [0.0, 0.05, 0.25, 0.5, 1.0, 1.7] {
+            let heard = factor(level).amp();
+            assert!((heard - level).abs() < 1e-6, "{level}: {heard}");
+        }
+        assert_eq!(factor(-1.0).amp(), 0.0);
+    }
+
+    #[test]
+    fn a_bus_is_as_loud_as_its_slider_and_its_world_say() {
+        let mut app = App::new();
+        let voices = AudioBus::Named("voices".to_owned());
+        let mut mixer = mixer(&[
+            (AudioBus::Master, None, 1.0),
+            (AudioBus::Music, Some(0), 1.0),
+            (AudioBus::Effects, Some(0), 1.0),
+            (AudioBus::Ui, Some(0), 1.0),
+            (voices, Some(2), 0.5),
+        ]);
+        for channel in &mut mixer.channels {
+            channel.node = app.world_mut().spawn(VolumeNode::default()).id();
+        }
+        let nodes: Vec<Entity> = mixer.channels.iter().map(|channel| channel.node).collect();
+        app.insert_resource(mixer)
+            .insert_resource(AudioSettings {
+                music: 0.7,
+                effects: 0.4,
+                ..default()
+            })
+            .init_resource::<Room>()
+            .init_resource::<Time<Real>>()
+            .add_systems(Update, volumes);
+        app.update();
+        let heard = |slot: usize| {
+            let node = app.world().get::<VolumeNode>(nodes[slot]).unwrap();
+            node.volume.amp()
+        };
+        for (slot, level) in [(0, 1.0), (1, gain(0.7)), (2, gain(0.4)), (3, 1.0), (4, 0.5)] {
+            assert!((heard(slot) - level).abs() < 1e-5, "bus {slot}: {level}");
+        }
     }
 
     #[test]

@@ -60,6 +60,11 @@ pub struct UiAction {
     pub item: String,
 }
 
+/// Something was pressed, and clicks. An [`UiAction`] also tells of every
+/// letter that is written and every step of a slider, those are silent.
+#[derive(Message, Debug, Clone, Copy)]
+pub(crate) struct Clicked;
+
 /// Loads and runs interfaces. Part of [`crate::MgePlugin`].
 ///
 /// Buttons, sliders and toggles are those of `bevy::ui_widgets`, whose
@@ -87,6 +92,7 @@ impl Plugin for InterfacePlugin {
             .init_resource::<UiFocus>()
             .init_resource::<UiMotionEnabled>()
             .add_message::<UiAction>()
+            .add_message::<Clicked>()
             .add_observer(widgets::activate)
             .add_observer(widgets::slide)
             .add_observer(widgets::switch)
@@ -156,5 +162,90 @@ impl Plugin for InterfacePlugin {
             );
         #[cfg(feature = "picking")]
         app.add_systems(Update, screens::gate_world.after(screens::block));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::text::{EditableText, FontCx, LayoutCx, apply_text_edits};
+    use bevy::ui_widgets::{Activate, ValueChange};
+
+    use super::*;
+
+    /// How many actions and how many clicks there were since the last look.
+    fn heard(app: &mut App) -> (usize, usize) {
+        app.world_mut().flush();
+        let actions = app.world_mut().resource_mut::<Messages<UiAction>>();
+        let actions = actions.into_inner().drain().count();
+        let clicks = app.world_mut().resource_mut::<Messages<Clicked>>();
+        (actions, clicks.into_inner().drain().count())
+    }
+
+    #[test]
+    fn what_is_pressed_clicks_what_is_dragged_or_written_does_not() {
+        let mut app = App::new();
+        app.add_message::<UiAction>()
+            .add_message::<Clicked>()
+            .init_resource::<UiValues>()
+            .init_resource::<UiNumberFormat>()
+            .init_resource::<FontCx>()
+            .init_resource::<LayoutCx>()
+            .init_resource::<bevy::clipboard::Clipboard>()
+            .add_observer(widgets::activate)
+            .add_observer(widgets::slide)
+            .add_observer(widgets::switch)
+            .add_observer(fields::written)
+            .add_systems(Update, apply_text_edits);
+        let action = || "act".to_owned();
+
+        let button = widgets::UiButton {
+            action: action(),
+            argument: Vec::new(),
+            repeat: 0.0,
+            held: 0.0,
+            shortcut: String::new(),
+        };
+        let of = UiNode {
+            id: 1,
+            interface: Entity::PLACEHOLDER,
+        };
+        let entity = app.world_mut().spawn((of, button)).id();
+        app.world_mut().trigger(Activate { entity });
+        assert_eq!(heard(&mut app), (1, 1));
+
+        let (value, action) = (String::new(), action());
+        let toggle = widgets::BoundToggle {
+            value: value.clone(),
+            action: action.clone(),
+        };
+        let source = app.world_mut().spawn(toggle).id();
+        app.world_mut().trigger(ValueChange {
+            source,
+            value: true,
+            is_final: true,
+        });
+        assert_eq!(heard(&mut app), (1, 1));
+
+        let slider = widgets::BoundSlider {
+            value,
+            action: action.clone(),
+        };
+        let source = app.world_mut().spawn(slider).id();
+        for step in 1..=5 {
+            app.world_mut().trigger(ValueChange {
+                source,
+                value: step as f32 / 5.0,
+                is_final: step == 5,
+            });
+        }
+        assert_eq!(heard(&mut app), (5, 0));
+
+        let input = fields::BoundInput {
+            action,
+            ..default()
+        };
+        app.world_mut().spawn((input, EditableText::new("a")));
+        app.update();
+        assert_eq!(heard(&mut app), (1, 0));
     }
 }

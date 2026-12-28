@@ -8,10 +8,10 @@ use bevy::ui::{Checked, InteractionDisabled, Pressed};
 use bevy::ui_widgets::{Activate, SliderRange, SliderValue, ValueChange};
 use mge_format::TemplatePart;
 
-use super::UiAction;
 use super::bind::Rebind;
 use super::spawn::UiNode;
 use super::values::{UiInItem, UiNumberFormat, UiValues, Values, render};
+use super::{Clicked, UiAction};
 
 /// What fills a node.
 #[derive(Debug, Clone, PartialEq)]
@@ -469,12 +469,14 @@ pub(crate) fn activate(
     values: Values,
     format: Res<UiNumberFormat>,
     mut actions: MessageWriter<UiAction>,
+    mut clicks: MessageWriter<Clicked>,
 ) {
     let Ok((of, button, item, disabled)) = buttons.get(event.entity) else {
         return;
     };
     if !disabled && !button.action.is_empty() {
         actions.write(action(button, item, values.of(of.interface), &format));
+        clicks.write(Clicked);
     }
 }
 
@@ -491,6 +493,7 @@ pub(crate) fn repeat(
     values: Values,
     format: Res<UiNumberFormat>,
     mut actions: MessageWriter<UiAction>,
+    mut clicks: MessageWriter<Clicked>,
 ) {
     for (of, mut button, item, pressed, disabled) in &mut buttons {
         if button.repeat <= 0.0 || button.action.is_empty() {
@@ -508,6 +511,7 @@ pub(crate) fn repeat(
         while button.held >= wait {
             button.held -= button.repeat.max(0.02);
             actions.write(action(&button, item, values.of(of.interface), &format));
+            clicks.write(Clicked);
         }
     }
 }
@@ -571,6 +575,7 @@ pub(crate) fn switch(
     event: On<ValueChange<bool>>,
     toggles: Query<(&BoundToggle, Option<&UiInItem>, Has<InteractionDisabled>)>,
     mut actions: MessageWriter<UiAction>,
+    mut clicks: MessageWriter<Clicked>,
     mut commands: Commands,
 ) {
     let Ok((toggle, item, disabled)) = toggles.get(event.source) else {
@@ -594,6 +599,7 @@ pub(crate) fn switch(
             value: if event.value { 1.0 } else { 0.0 },
             item: item.map(|item| item.id.clone()).unwrap_or_default(),
         });
+        clicks.write(Clicked);
     }
 }
 
